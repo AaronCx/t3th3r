@@ -6,6 +6,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import MagicMock, patch
 
@@ -301,6 +302,52 @@ class CaptureTests(unittest.TestCase):
             for value in values:
                 with patch.object(observer, "prompt", return_value=value), self.assertRaises(gate.InputError):
                     reader()
+
+    def test_observe_shares_one_timeout_between_read_and_wait(self):
+        # Adding five seconds to this tick and subtracting the tick rounds above five.
+        start = 123.002
+        for submitted_at, read_at, read_timeout, wait_timeout in (
+            (0, 0, 5, 5),
+            (1, 3, 4, 2),
+            (1, 6, 4, 0),
+            (6, 6, 0, 0),
+        ):
+            tick = start
+            agent = MagicMock()
+            agent.__enter__.return_value = agent
+            agent.poll.return_value = agent.wait.return_value = 0
+            reader = MagicMock()
+            reader.__enter__.return_value = reader
+            pending = reader.submit.return_value
+
+            def monotonic():
+                self.assertEqual(mark.call_count, 2)
+                return tick
+
+            def submit(*args):
+                nonlocal tick
+                tick = start + submitted_at
+                return pending
+
+            def result(*, timeout):
+                nonlocal tick
+                tick = start + read_at
+                return b"{}"
+
+            reader.submit.side_effect = submit
+            pending.result.side_effect = result
+            with (
+                self.subTest(submitted_at=submitted_at, read_at=read_at),
+                patch.object(observer, "time", SimpleNamespace(monotonic=monotonic)),
+                patch.object(observer, "mark", side_effect=[1, 1001]) as mark,
+                patch.object(observer.subprocess, "Popen", return_value=agent),
+                patch.object(observer, "ThreadPoolExecutor", return_value=reader),
+                patch.object(observer, "selected_metrics", return_value={}),
+                patch.object(observer, "transcribe", return_value={}),
+            ):
+                observer.observe("macos", "CPU")
+                agent.wait.assert_called_once_with(timeout=wait_timeout)
+                pending.result.assert_called_once_with(timeout=read_timeout)
 
     def test_uncertain_refresh_timeout_and_interrupt_reap_the_child(self):
         for failure in (observer.Incomplete(), KeyboardInterrupt(), TimeoutError(), subprocess.TimeoutExpired("local", 5)):

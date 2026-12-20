@@ -151,6 +151,13 @@ def selected_metrics(data, platform, pane):
     return selected
 
 
+def remaining_timeout(started):
+    # Subtract elapsed time first. Adding the budget to a large clock value
+    # can round the remaining wait above the limit even on the same tick.
+    elapsed = time.monotonic() - started
+    return max(0, AGENT_TIMEOUT_SECONDS - elapsed)
+
+
 def observe(platform, pane):
     binary = ROOT / "target" / "debug" / ("t3th3r.exe" if platform == "windows" else "t3th3r")
     start = mark("Enter at the first refresh.")
@@ -166,12 +173,12 @@ def observe(platform, pane):
                 raise Incomplete
             # A bounded pipe read works on both Windows and macOS. Kill the child
             # before joining the reader if the deadline or byte limit is hit.
-            deadline = time.monotonic() + AGENT_TIMEOUT_SECONDS
+            started = time.monotonic()
             pending = reader.submit(agent.stdout.read, MAX_SNAPSHOT_BYTES + 1)
-            data = pending.result(timeout=AGENT_TIMEOUT_SECONDS)
+            data = pending.result(timeout=remaining_timeout(started))
             if len(data) > MAX_SNAPSHOT_BYTES:
                 raise gate.InputError("agent response too large")
-            if agent.wait(timeout=max(0, deadline - time.monotonic())):
+            if agent.wait(timeout=remaining_timeout(started)):
                 raise gate.InputError("local agent failed")
         finally:
             if agent.poll() is None:

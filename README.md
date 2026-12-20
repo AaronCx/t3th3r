@@ -75,7 +75,9 @@ The Python tests cover the observer and offline comparison tools using synthetic
 
 ## What’s next
 
-The next gate is **within 5% of the corresponding UI readings** on both macOS and Windows. The [M1 accuracy procedure](docs/m1-accuracy.md) covers the one-terminal observer, aligned idle and steady samples, equivalent UI definitions and offline replay. The observer uses independent one-shot calls and keeps readings in memory by default. Its comparison file uses format v2. Agent snapshots remain v1. Synthetic fixtures, CI and resource checks cannot establish physical accuracy.
+The next gate is **within 5% of the corresponding UI readings** on both macOS and Windows. The [M1 accuracy procedure](docs/m1-accuracy.md) covers the one-terminal observer, aligned idle and steady samples, equivalent UI definitions and offline replay. Synthetic fixtures, CI and resource checks cannot establish physical accuracy.
+
+The observer starts a separate `--once` call at the first refresh. After you mark the second refresh, reading the response and waiting for the agent to exit share a five-second budget. A timeout or a response larger than 64 KiB makes the attempt invalid. The observer keeps readings in memory by default. Its comparison file uses format v2. Agent snapshots remain v1.
 
 After acceptance, the roadmap includes a hub and dashboard, Linux collectors and adapters for oMLX, LM Studio, llama.cpp, Ollama and vLLM. Other planned work includes optional local inference routing, vendor API spending and electricity cost estimates where measured power and throughput are available. The standalone agent has no provider or account integration. Planned subscription readings would use documented Claude Code and Codex interfaces. Direct usage from the Claude and ChatGPT apps is outside that coverage. A versioned API for optional consumers is planned for M5.
 
