@@ -1,0 +1,7 @@
+{
+  "name": "t3th3r-schema-check",
+  "private": true,
+  "devDependencies": {
+    "ajv": "8.20.0"
+  }
+}

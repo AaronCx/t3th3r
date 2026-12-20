@@ -1,0 +1,374 @@
+use serde::Serialize;
+use serde_json::{Value, json};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+pub const SAMPLE_INTERVAL: Duration = Duration::from_secs(1);
+
+pub trait Collector {
+    fn collect(&self) -> Snapshot;
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Platform {
+    Macos,
+    Windows,
+    Linux,
+}
+
+#[derive(Clone, Copy, Debug, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Unit {
+    Percent,
+    Count,
+    Bytes,
+    Seconds,
+    Watts,
+    Celsius,
+    Rpm,
+    Level,
+}
+
+#[derive(Clone, Copy, Debug, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Source {
+    MachCpu,
+    MachVm,
+    MacosSysctl,
+    MacosProcessInfo,
+    WindowsPdh,
+    WindowsMemory,
+    WindowsSystemInfo,
+    WindowsTickCount,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct SampleWindow {
+    start_ms: u64,
+    end_ms: u64,
+}
+
+impl SampleWindow {
+    pub fn new(start_ms: u64, end_ms: u64, elapsed: Duration) -> Option<Self> {
+        let wall_ms = end_ms.checked_sub(start_ms)?;
+        // Suppress a rate when a clock change makes its wall timestamps
+        // unsuitable for matching a reference observation.
+        (start_ms > 0 && wall_ms > 0 && elapsed.as_millis().abs_diff(wall_ms.into()) <= 100)
+            .then_some(Self { start_ms, end_ms })
+    }
+}
+
+#[derive(Debug, Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum Metric<T> {
+    Measured {
+        value: T,
+        unit: Unit,
+        source: Source,
+        observed_at_unix_ms: u64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        window_start_unix_ms: Option<u64>,
+    },
+    Estimated {
+        value: T,
+        unit: Unit,
+        source: Source,
+        observed_at_unix_ms: u64,
+    },
+    Unavailable {
+        unit: Unit,
+        source: Source,
+        attempted_at_unix_ms: u64,
+    },
+    Unsupported {
+        unit: Unit,
+        source: (),
+    },
+}
+
+impl<T> Metric<T> {
+    pub fn measured(value: T, unit: Unit, source: Source, observed_at_unix_ms: u64) -> Self {
+        Self::Measured {
+            value,
+            unit,
+            source,
+            observed_at_unix_ms,
+            window_start_unix_ms: None,
+        }
+    }
+
+    pub fn measured_over(value: T, unit: Unit, source: Source, window: SampleWindow) -> Self {
+        Self::Measured {
+            value,
+            unit,
+            source,
+            observed_at_unix_ms: window.end_ms,
+            window_start_unix_ms: Some(window.start_ms),
+        }
+    }
+
+    pub fn estimated(value: T, unit: Unit, source: Source, observed_at_unix_ms: u64) -> Self {
+        Self::Estimated {
+            value,
+            unit,
+            source,
+            observed_at_unix_ms,
+        }
+    }
+
+    pub fn unavailable(unit: Unit, source: Source, attempted_at_unix_ms: u64) -> Self {
+        Self::Unavailable {
+            unit,
+            source,
+            attempted_at_unix_ms,
+        }
+    }
+
+    pub fn unsupported(unit: Unit) -> Self {
+        Self::Unsupported { unit, source: () }
+    }
+}
+
+enum Observation {
+    Measured,
+    PositiveInteger,
+    Estimated,
+    Rate,
+}
+
+macro_rules! metric_slots {
+    ($($field:ident: $ty:ty => $unit:ident $(, $platform:ident($source:ident, $observation:ident))*);+ $(;)?) => {
+        #[derive(Debug, Serialize)]
+        pub struct Metrics {
+            $(pub $field: Metric<$ty>),+
+        }
+
+        impl Default for Metrics {
+            fn default() -> Self {
+                Self {
+                    $($field: Metric::unsupported(Unit::$unit)),+
+                }
+            }
+        }
+
+        fn metrics_schema(platform: Platform) -> Value {
+            json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": [$(stringify!($field)),+],
+                "properties": {
+                    $(stringify!($field): metric_schema(Unit::$unit, platform, &[
+                        $((Platform::$platform, Source::$source, Observation::$observation)),*
+                    ])),+
+                },
+            })
+        }
+    };
+}
+
+metric_slots! {
+    cpu_usage: f64 => Percent, Macos(MachCpu, Rate), Windows(WindowsPdh, Rate);
+    cpu_logical_cores: u64 => Count, Macos(MacosSysctl, PositiveInteger), Windows(WindowsSystemInfo, PositiveInteger);
+    memory_total: u64 => Bytes, Macos(MacosSysctl, PositiveInteger), Windows(WindowsMemory, PositiveInteger);
+    memory_used: u64 => Bytes, Macos(MachVm, Estimated), Windows(WindowsMemory, Measured);
+    memory_pressure: u64 => Level;
+    swap_used: u64 => Bytes, Macos(MacosSysctl, Measured);
+    uptime: u64 => Seconds, Macos(MacosProcessInfo, Measured), Windows(WindowsTickCount, Measured);
+    gpu_usage: f64 => Percent, Windows(WindowsPdh, Rate);
+    gpu_memory_used: u64 => Bytes, Windows(WindowsPdh, Measured);
+    gpu_memory_total: u64 => Bytes;
+    gpu_wired_limit: u64 => Bytes;
+    cpu_power: f64 => Watts;
+    gpu_power: f64 => Watts;
+    ane_power: f64 => Watts;
+    package_power: f64 => Watts;
+    temperature: f64 => Celsius;
+    thermal_state: u64 => Level, Macos(MacosProcessInfo, Measured);
+    fan_speed: u64 => Rpm;
+}
+
+#[derive(Debug, Serialize)]
+pub struct Snapshot {
+    version: u8,
+    platform: Platform,
+    agent_version: &'static str,
+    pub metrics: Metrics,
+}
+
+impl Snapshot {
+    pub fn new(platform: Platform) -> Self {
+        Self {
+            version: 1,
+            platform,
+            agent_version: env!("CARGO_PKG_VERSION"),
+            metrics: Metrics::default(),
+        }
+    }
+}
+
+pub fn unix_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+
+fn metric_schema(
+    unit: Unit,
+    platform: Platform,
+    supported: &[(Platform, Source, Observation)],
+) -> Value {
+    let unsupported = json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["status", "unit", "source"],
+        "properties": {
+            "status": {"const": "unsupported"},
+            "unit": {"const": unit},
+            "source": {"type": "null"}
+        }
+    });
+    let Some((_, source, observation)) = supported.iter().find(|(owner, _, _)| *owner == platform)
+    else {
+        return json!({"oneOf": [unsupported]});
+    };
+
+    let value = match unit {
+        Unit::Percent => json!({"type": "number", "minimum": 0, "maximum": 100}),
+        Unit::Watts => json!({"type": "number", "minimum": 0}),
+        Unit::Celsius => json!({"type": "number"}),
+        Unit::Level => json!({"type": "integer", "minimum": 0, "maximum": 3}),
+        _ if matches!(observation, Observation::PositiveInteger) => {
+            json!({"type": "integer", "minimum": 1})
+        }
+        _ => json!({"type": "integer", "minimum": 0}),
+    };
+    let timestamp = json!({"type": "integer", "minimum": 1});
+    let status = match observation {
+        Observation::Measured | Observation::PositiveInteger | Observation::Rate => "measured",
+        Observation::Estimated => "estimated",
+    };
+    let mut reading = json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["status", "value", "unit", "source", "observed_at_unix_ms"],
+        "properties": {
+            "status": {"const": status},
+            "value": value,
+            "unit": {"const": unit},
+            "source": {"const": source},
+            "observed_at_unix_ms": timestamp
+        }
+    });
+    if matches!(observation, Observation::Rate) {
+        reading["required"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!("window_start_unix_ms"));
+        reading["properties"]["window_start_unix_ms"] = timestamp.clone();
+    }
+    json!({
+        "oneOf": [
+            unsupported,
+            reading,
+            {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["status", "unit", "source", "attempted_at_unix_ms"],
+                "properties": {
+                    "status": {"const": "unavailable"},
+                    "unit": {"const": unit},
+                    "source": {"const": source},
+                    "attempted_at_unix_ms": timestamp
+                }
+            }
+        ]
+    })
+}
+
+fn platform_schema(platform: Platform) -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "platform": {"const": platform},
+            "metrics": metrics_schema(platform)
+        }
+    })
+}
+
+pub fn schema() -> Value {
+    let platforms = [Platform::Macos, Platform::Windows, Platform::Linux];
+    json!({
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "T3TH3R snapshot v1",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["version", "platform", "agent_version", "metrics"],
+        "properties": {
+            "version": {"const": 1},
+            "platform": {"enum": platforms},
+            "agent_version": {"type": "string", "minLength": 1},
+            "metrics": {"type": "object"}
+        },
+        "oneOf": platforms.map(platform_schema)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn schema_and_default_slots_match() {
+        for platform in [Platform::Macos, Platform::Windows, Platform::Linux] {
+            let snapshot = serde_json::to_value(Snapshot::new(platform)).unwrap();
+            let metrics = snapshot["metrics"].as_object().unwrap();
+            let schema = metrics_schema(platform);
+            let properties = schema["properties"].as_object().unwrap();
+            assert_eq!(metrics.len(), properties.len());
+            for (slot, metric) in metrics {
+                assert_eq!(metric["status"], "unsupported");
+                assert_eq!(metric.as_object().unwrap().len(), 3);
+                assert!(metric["source"].is_null());
+                assert_eq!(
+                    metric["unit"],
+                    properties[slot]["oneOf"][0]["properties"]["unit"]["const"]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn metric_statuses_carry_only_applicable_fields() {
+        let measured = json!(Metric::measured(0, Unit::Bytes, Source::MachVm, 101));
+        let estimated = json!(Metric::estimated(10, Unit::Bytes, Source::MachVm, 102));
+        let unavailable = json!(Metric::<u64>::unavailable(Unit::Bytes, Source::MachVm, 103));
+        assert_eq!(
+            measured,
+            json!({"status": "measured", "value": 0, "unit": "bytes", "source": "mach_vm", "observed_at_unix_ms": 101})
+        );
+        assert_eq!(estimated["status"], "estimated");
+        assert_eq!(estimated["observed_at_unix_ms"], 102);
+        assert_eq!(
+            unavailable,
+            json!({"status": "unavailable", "unit": "bytes", "source": "mach_vm", "attempted_at_unix_ms": 103})
+        );
+    }
+
+    #[test]
+    fn rate_window_tracks_start_and_end_and_rejects_clock_discontinuities() {
+        let window = SampleWindow::new(1_000, 2_005, SAMPLE_INTERVAL).unwrap();
+        let metric = json!(Metric::measured_over(
+            42.0,
+            Unit::Percent,
+            Source::MachCpu,
+            window
+        ));
+        assert_eq!(metric["window_start_unix_ms"], 1_000);
+        assert_eq!(metric["observed_at_unix_ms"], 2_005);
+        assert!(SampleWindow::new(2_000, 1_000, SAMPLE_INTERVAL).is_none());
+        assert!(SampleWindow::new(1_000, 1_000, SAMPLE_INTERVAL).is_none());
+        assert!(SampleWindow::new(0, 1_000, SAMPLE_INTERVAL).is_none());
+        assert!(SampleWindow::new(1_000, 2_101, SAMPLE_INTERVAL).is_none());
+    }
+}

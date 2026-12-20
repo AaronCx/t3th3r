@@ -1,0 +1,443 @@
+from contextlib import redirect_stderr, redirect_stdout
+import io
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import MagicMock, patch
+
+import capture_m1_accuracy as observer
+import check_m1_accuracy as gate
+
+
+class Terminal(io.StringIO):
+    def isatty(self):
+        return True
+
+
+def session(platform):
+    """Replay each fixture pane at its own pair of consecutive simulated refreshes."""
+    path = observer.ROOT / "tests" / "fixtures" / "m1-accuracy" / f"{platform}-synthetic.json"
+    samples = json.loads(path.read_bytes())["samples"]
+    lines, snapshots, ticks = [], [], []
+    for group in (samples[:3], samples[3:]):
+        for pane in ("CPU", "Memory", "GPU"):
+            if pane == "GPU" and platform == "macos":
+                continue
+            for row in group:
+                start = 1700000000000 + 3000 * len(snapshots)
+                ticks.extend([start * 1_000_000, (start + 1000) * 1_000_000])
+                lines.extend(["", ""])
+                reference = row["reference"]
+                if pane == "CPU":
+                    usage = reference["cpu_usage"]["value"]
+                    lines.append(str(100 - usage if platform == "macos" else usage))
+                    if platform == "windows":
+                        days, remainder = divmod(reference["uptime"]["value"], 86400)
+                        hours, remainder = divmod(remainder, 3600)
+                        minutes, seconds = divmod(remainder, 60)
+                        lines.extend([f"{days}:{hours:02}:{minutes:02}:{seconds:02}", "8"])
+                elif pane == "Memory":
+                    if platform == "macos":
+                        lines.extend(["8.1 GB", "256 MiB", "16 GiB"])
+                    else:
+                        lines.extend(["9079869184 B", "16 GiB"])
+                else:
+                    lines.extend([str(reference["gpu_usage"]["value"]), "500 MB"])
+                metrics = {name: dict(metric) for name, metric in row["agent"].items()}
+                for metric in metrics.values():
+                    metric["observed_at_unix_ms"] = start + 1020
+                    if "window_start_unix_ms" in metric:
+                        metric["window_start_unix_ms"] = start + 20
+                metrics["unselected"] = {"value": "private-extra"}
+                snapshots.append({
+                    "platform": platform, "version": 1, "agent_version": "test-build",
+                    "metrics": metrics,
+                })
+    return lines, snapshots, ticks
+
+
+class CaptureTests(unittest.TestCase):
+    def run_session(self, platform, lines, snapshots, ticks, *, folder=None, code=0):
+        stdout, stderr = io.StringIO(), Terminal()
+        tty = Terminal("\n".join(lines) + "\n")
+        processes = []
+        events = []
+
+        def launch(command, **kwargs):
+            suffix = "t3th3r.exe" if platform == "windows" else "t3th3r"
+            self.assertEqual(command, [
+                str(observer.ROOT / "target" / "debug" / suffix), "agent", "--once", "--json",
+            ])
+            self.assertEqual(kwargs["cwd"], observer.ROOT)
+            self.assertIs(kwargs["stdin"], subprocess.DEVNULL)
+            self.assertIs(kwargs["stderr"], subprocess.DEVNULL)
+            self.assertIs(kwargs["stdout"], subprocess.PIPE)
+            self.assertFalse(kwargs.get("shell"))
+            data = json.dumps(snapshots[len(processes)]).encode()
+            agent = MagicMock()
+            agent.__enter__.return_value = agent
+            agent.poll.return_value = agent.wait.return_value = 0
+
+            def read(limit):
+                self.assertEqual(limit, observer.MAX_SNAPSHOT_BYTES + 1)
+                self.assertEqual(stdout.getvalue(), "")
+                events.append("read")
+                return data[:limit]
+
+            agent.stdout.read.side_effect = read
+            processes.append(agent)
+            events.append("launch")
+            return agent
+
+        clock = iter(ticks)
+
+        def refresh():
+            events.append("mark")
+            return next(clock)
+
+        args = ["capture"] if folder is None else ["capture", "--save"]
+        with (
+            patch.object(sys, "argv", args), patch.object(sys, "stdin", tty),
+            patch.dict(observer.PLATFORMS, {sys.platform: platform}),
+            patch.object(Path, "cwd", return_value=folder or observer.ROOT),
+            patch.object(observer.time, "time_ns", side_effect=refresh),
+            patch.object(observer.subprocess, "Popen", side_effect=launch),
+            redirect_stdout(stdout), redirect_stderr(stderr),
+        ):
+            actual = observer.main()
+        self.assertEqual(actual, code, (stdout.getvalue(), stderr.getvalue()))
+        self.assertEqual(events, ["mark", "launch", "mark", "read"] * len(processes))
+        if code != 2:
+            self.assertEqual(len(processes), 12 if platform == "macos" else 18)
+        for process in processes:
+            process.kill.assert_not_called()
+            process.__exit__.assert_called_once()
+            self.assertTrue(0 <= process.wait.call_args.kwargs["timeout"] <= 5)
+        for raw in ("private-extra", "1700000000000", "17179869184", "9079869184"):
+            self.assertNotIn(raw, stdout.getvalue() + stderr.getvalue())
+        return stdout.getvalue(), stderr.getvalue()
+
+    def test_complete_observations_in_memory_by_default(self):
+        with patch.object(observer, "save_capture") as save:
+            for platform in ("macos", "windows"):
+                with self.subTest(platform=platform):
+                    out, _ = self.run_session(platform, *session(platform))
+                    self.assertIn("PASS (declared physical evidence)", out)
+                    self.assertIn("steady memory_used passed=3", out)
+            save.assert_not_called()
+
+    def test_saved_capture_is_minimal_replayable_and_keeps_failures(self):
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            for platform in ("macos", "windows"):
+                lines, snapshots, ticks = session(platform)
+                snapshots[0]["metrics"]["cpu_usage"]["value"] = 9
+                out, err = self.run_session(platform, lines, snapshots, ticks, folder=folder, code=1)
+                path, = folder.glob(f"m1-{platform}-*.json")
+                self.assertIn(path.name, err)
+                self.assertNotIn(str(folder), err)
+                if os.name == "posix":
+                    self.assertEqual(path.stat().st_mode & 0o077, 0)
+                self.assertNotIn(b"private-extra", path.read_bytes())
+                with path.open("rb") as file:
+                    capture = gate.read_capture(file)
+                self.assertEqual(capture["version"], 2)
+                row = capture["samples"][0]
+                self.assertEqual(set(row["agent"]), set(gate.METRICS[platform]))
+                self.assertEqual(row["reference"]["cpu_usage"]["value"], 5)
+                self.assertEqual(row["reference"]["memory_used"]["value"], 8100000000)
+                if platform == "macos":
+                    self.assertEqual(row["reference"]["swap_used"]["value"], 256 * 1024**2)
+                else:
+                    self.assertEqual(row["reference"]["cpu_logical_cores"]["value"], 8)
+                    self.assertEqual(row["reference"]["uptime"]["value"], 86400)
+                self.assertNotEqual(row["reference"]["cpu_usage"]["observed_at_unix_ms"],
+                                    row["reference"]["memory_used"]["observed_at_unix_ms"])
+                with redirect_stdout(io.StringIO()) as replay:
+                    self.assertEqual(gate.report(capture, *gate.compare(capture)), 1)
+                self.assertEqual(out, replay.getvalue())
+
+    def test_unaligned_and_unavailable_are_retained(self):
+        lines, snapshots, ticks = session("windows")
+        ticks[1] += 300_000_000
+        snapshots[6]["metrics"]["gpu_usage"] = {
+            "unit": "percent", "source": "windows_pdh", "status": "unavailable",
+            "attempted_at_unix_ms": 1700000019000,
+        }
+        out, _ = self.run_session("windows", lines, snapshots, ticks, code=3)
+        self.assertIn("idle cpu_usage passed=2 outside_tolerance=0 unaligned=1", out)
+        self.assertIn("idle gpu_usage passed=2 outside_tolerance=0 unaligned=0 unavailable=1", out)
+
+    def test_reject_checkout_directory_before_launch(self):
+        for folder in (observer.ROOT, observer.ROOT / "scripts"):
+            out, err = self.run_session("macos", [], [], [], folder=folder, code=2)
+            self.assertEqual(out, "")
+            self.assertIn("private local directory", err)
+
+    def test_replaced_directory_or_existing_file_cannot_receive_a_capture(self):
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory) / "private"
+            folder.mkdir(mode=0o700)
+            with patch.object(Path, "cwd", return_value=folder):
+                original = observer.private_directory()
+                folder.rename(folder.with_name("previous"))
+                folder.mkdir(mode=0o700)
+                with self.assertRaisesRegex(gate.InputError, "directory changed"):
+                    observer.save_capture(original, "macos", b"synthetic")
+                self.assertEqual(list(folder.iterdir()), [])
+                destination = observer.private_directory()
+                existing = folder / "m1-macos-fixed.json"
+                existing.write_bytes(b"original")
+                with patch.object(observer, "uuid4") as unique, self.assertRaises(FileExistsError):
+                    unique.return_value.hex = "fixed"
+                    observer.save_capture(destination, "macos", b"synthetic")
+                self.assertEqual(existing.read_bytes(), b"original")
+
+    @unittest.skipUnless(os.name == "posix", "POSIX directory modes")
+    def test_directory_permission_change_cancels_save(self):
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory) / "private"
+            folder.mkdir(mode=0o700)
+            with patch.object(Path, "cwd", return_value=folder):
+                destination = observer.private_directory()
+                folder.chmod(0o750)
+                with self.assertRaisesRegex(gate.InputError, "private directory"):
+                    observer.save_capture(destination, "macos", b"synthetic")
+                self.assertEqual(list(folder.iterdir()), [])
+
+    def test_noninteractive_input_cannot_launch_an_agent(self):
+        with (
+            patch.object(sys, "argv", ["capture"]), patch.object(sys, "stdin", io.StringIO()),
+            redirect_stderr(Terminal()), patch.object(observer.subprocess, "Popen") as launch,
+        ):
+            self.assertEqual(observer.main(), 2)
+            launch.assert_not_called()
+
+    def test_untrusted_fields_do_not_reach_file_or_diagnostics(self):
+        lines, snapshots, ticks = session("macos")
+        snapshots[0]["metrics"]["cpu_usage"]["private-extra"] = "private-extra"
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            out, err = self.run_session("macos", lines, snapshots, ticks, folder=folder, code=2)
+            self.assertEqual(list(folder.iterdir()), [])
+            self.assertEqual(out, "")
+            self.assertIn("INVALID", err)
+
+    def test_nested_metric_is_rejected_before_transcription_and_serialization(self):
+        nested = b"[" * 500 + b'"private-extra"' + b"]" * 500
+        agent = MagicMock()
+        agent.__enter__.return_value = agent
+        agent.wait.return_value = agent.poll.return_value = 0
+        agent.stdout.read.return_value = (
+            b'{"version":1,"platform":"macos","agent_version":"test","metrics":{"cpu_usage":'
+            + nested + b"}}"
+        )
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch.object(Path, "cwd", return_value=Path(directory)),
+            patch.object(sys, "argv", ["capture", "--save"]),
+            patch.object(sys, "stdin", Terminal("\n\n")),
+            patch.dict(observer.PLATFORMS, {sys.platform: "macos"}),
+            patch.object(observer.subprocess, "Popen", return_value=agent),
+            patch.object(observer, "transcribe") as transcribe,
+            patch.object(observer.json, "dumps") as serialize,
+            redirect_stdout(io.StringIO()) as out, redirect_stderr(Terminal()) as err,
+        ):
+            self.assertEqual(observer.main(), 2)
+            transcribe.assert_not_called()
+            serialize.assert_not_called()
+            self.assertEqual(list(Path(directory).iterdir()), [])
+            self.assertEqual(out.getvalue(), "")
+            self.assertIn("M1 accuracy INVALID", err.getvalue())
+            for private in ("private-extra", "Traceback", directory, str(observer.ROOT)):
+                self.assertNotIn(private, err.getvalue())
+
+    def test_snapshot_envelope_and_number_validation(self):
+        _, snapshots, _ = session("macos")
+        sample = json.dumps(snapshots[0]).encode()
+        for bad in (
+            b"\xff", b"[]", b"{}" * (observer.MAX_SNAPSHOT_BYTES // 2 + 1),
+            sample.replace(b'"macos"', b'"windows"'),
+            sample.replace(b'"version": 1', b'"version": true'),
+            sample.replace(b'"version": 1', b'"version": 1, "version": 1'),
+            sample.replace(b'"test-build"', b'null'),
+            sample.replace(b'"test-build"', b'""'),
+            sample.replace(b'"cpu_usage"', b'"missing"'),
+            sample.replace(b"5.25", b"NaN"),
+            sample.replace(b"5.25", b"5.2500000000000000001"),
+        ):
+            with self.assertRaises(gate.InputError):
+                observer.selected_metrics(bad, "macos", "CPU")
+
+    def test_strict_display_conversions(self):
+        for text, expected in (("1.5 KiB", 1536), ("1.5KB", 1500), ("0.5 B", 1),
+                               ("2 GiB", 2147483648), ("0.001 MiB", 1049)):
+            with patch.object(observer, "prompt", return_value=text):
+                self.assertEqual(observer.byte_count("unit"), expected)
+        with patch.object(observer, "prompt", return_value="99.123456"):
+            self.assertEqual(observer.percent("Idle", idle=True), 0.876544)
+        for parser, values in (
+            (observer.byte_count, ("8", "1 GB extra", "-1 GB", "inf B", "1,5 MB", "1 gb")),
+            (observer.percent, ("NaN", "3%", "-2", "1e1", "100.001", "5.0000001")),
+        ):
+            for text in values:
+                with patch.object(observer, "prompt", return_value=text), self.assertRaises(gate.InputError):
+                    parser("display")
+
+    def test_windows_cpu_pane_counts_and_elapsed_time(self):
+        for text, expected in (
+            ("00:00:00", 0), ("02:03:04", 7384), ("1:23:59:59", 172799), ("15:0:00:01", 1296001),
+        ):
+            with patch.object(observer, "prompt", return_value=text):
+                self.assertEqual(observer.uptime_seconds(), expected)
+        for reader, values in (
+            (observer.uptime_seconds, ("", "10", "24:00:00", "1:12:60:00", "1:00:00:60", "-1:09:03:00")),
+            (observer.logical_processors, ("-1", "0", "1.5", "eight", "9007199254740992")),
+        ):
+            for value in values:
+                with patch.object(observer, "prompt", return_value=value), self.assertRaises(gate.InputError):
+                    reader()
+
+    def test_uncertain_refresh_timeout_and_interrupt_reap_the_child(self):
+        for failure in (observer.Incomplete(), KeyboardInterrupt(), TimeoutError(), subprocess.TimeoutExpired("local", 5)):
+            agent = MagicMock()
+            agent.__enter__.return_value = agent
+            agent.poll.return_value = None
+            marks = [1, 1001] if isinstance(failure, (TimeoutError, subprocess.TimeoutExpired)) else [1, failure]
+            agent.stdout.read.return_value = b"{}"
+            if isinstance(failure, TimeoutError):
+                agent.stdout.read.side_effect = failure
+            agent.wait.side_effect = failure
+            with (
+                patch.object(observer, "mark", side_effect=marks),
+                patch.object(observer.subprocess, "Popen", return_value=agent),
+                self.assertRaises(type(failure)),
+            ):
+                observer.observe("macos", "CPU")
+            agent.kill.assert_called_once()
+            agent.__exit__.assert_called_once()
+
+    def test_memory_requires_consecutive_marks_even_when_the_agent_finishes_early(self):
+        for interval in (0, 520, 749, 750, 1500, 1501):
+            agent = MagicMock()
+            agent.__enter__.return_value = agent
+            agent.poll.return_value = agent.wait.return_value = 0
+            agent.stdout.read.return_value = b"{}"
+            with (
+                self.subTest(interval=interval),
+                patch.object(observer.subprocess, "Popen", return_value=agent),
+                patch.object(observer, "mark", side_effect=[1000, 1000 + interval]),
+                patch.object(observer, "selected_metrics", return_value={}),
+                patch.object(observer, "transcribe", return_value={}) as transcribe,
+            ):
+                if 750 <= interval <= 1500:
+                    observer.observe("macos", "Memory")
+                    transcribe.assert_called_once()
+                else:
+                    with self.assertRaises(observer.Incomplete):
+                        observer.observe("macos", "Memory")
+                    transcribe.assert_not_called()
+                agent.__exit__.assert_called_once()
+
+    def test_mistimed_memory_pane_ends_attempt_as_incomplete(self):
+        lines, snapshots, ticks = session("macos")
+        ticks[7] = ticks[6] + 520_000_000
+        with (
+            patch.object(sys, "argv", ["capture"]),
+            patch.object(sys, "stdin", Terminal("\n".join(lines) + "\n")),
+            patch.dict(observer.PLATFORMS, {sys.platform: "macos"}),
+            patch.object(observer.subprocess, "Popen") as launch,
+            patch.object(observer.time, "time_ns", side_effect=ticks),
+            redirect_stdout(io.StringIO()) as out, redirect_stderr(Terminal()) as err,
+        ):
+            child = launch.return_value.__enter__.return_value
+            child.poll.return_value = child.wait.return_value = 0
+            child.stdout.read.side_effect = [json.dumps(snapshot).encode() for snapshot in snapshots[:3]]
+            self.assertEqual(observer.main(), 3)
+            self.assertEqual(launch.call_count, 4)
+            self.assertEqual(child.stdout.read.call_count, 3)
+            self.assertEqual(out.getvalue(), "")
+            self.assertIn("INCOMPLETE", err.getvalue())
+
+    def test_oversized_agent_is_stopped_at_the_byte_limit(self):
+        agent = MagicMock()
+        agent.__enter__.return_value = agent
+        agent.poll.return_value = None
+        agent.stdout.read.side_effect = lambda limit: b"x" * limit
+        with (
+            patch.object(observer, "mark", side_effect=[1, 1001]),
+            patch.object(observer.subprocess, "Popen", return_value=agent),
+            self.assertRaisesRegex(gate.InputError, "response too large"),
+        ):
+            observer.observe("macos", "Memory")
+        agent.stdout.read.assert_called_once_with(observer.MAX_SNAPSHOT_BYTES + 1)
+        agent.wait.assert_not_called()
+        agent.kill.assert_called_once()
+        agent.__exit__.assert_called_once()
+
+    def test_nonzero_exit_cannot_be_scored(self):
+        agent = MagicMock()
+        agent.__enter__.return_value = agent
+        agent.stdout.read.return_value = b"private-extra"
+        agent.poll.return_value = agent.wait.return_value = 1
+        with (
+            patch.object(observer, "mark", side_effect=[1, 1001]),
+            patch.object(observer.subprocess, "Popen", return_value=agent),
+            self.assertRaisesRegex(gate.InputError, "^local agent failed$"),
+        ):
+            observer.observe("windows", "GPU")
+        agent.kill.assert_not_called()
+        agent.__exit__.assert_called_once()
+
+    def test_pipe_bounds_and_timeout_with_real_synthetic_children(self):
+        popen = subprocess.Popen
+        children = []
+        _, snapshots, _ = session("macos")
+        payload = json.dumps(snapshots[0])
+        examples = (
+            ("import sys\nprint(sys.argv[1])", None),
+            ("print('x' * 131072)", gate.InputError),
+            ("import time\ntime.sleep(10)", TimeoutError),
+        )
+        for source, error in examples:
+            def synthetic_child(command, **kwargs):
+                self.assertEqual(command[1:], ["agent", "--once", "--json"])
+                child = popen([sys.executable, "-I", "-B", "-c", source, payload], **kwargs)
+                children.append(child)
+                return child
+
+            with (
+                self.subTest(error=error),
+                patch.object(observer, "mark", side_effect=[1700000000000, 1700000001000]),
+                patch.object(observer, "prompt", return_value="95"),
+                patch.object(observer, "AGENT_TIMEOUT_SECONDS", 0.2 if error is TimeoutError else 5),
+                patch.object(observer.subprocess, "Popen", side_effect=synthetic_child),
+            ):
+                if error:
+                    with self.assertRaises(error):
+                        observer.observe("macos", "CPU")
+                else:
+                    selected, reference = observer.observe("macos", "CPU")
+                    self.assertEqual(selected["cpu_usage"], snapshots[0]["metrics"]["cpu_usage"])
+                    self.assertEqual(reference["cpu_usage"]["value"], 5)
+                self.assertIsNotNone(children[-1].returncode)
+                self.assertTrue(children[-1].stdout.closed)
+
+    def test_absent_or_uncertain_observation_is_incomplete(self):
+        for line in ("?", ""):
+            with (
+                patch.object(sys, "argv", ["capture"]), patch.object(sys, "stdin", Terminal(line)),
+                patch.dict(observer.PLATFORMS, {sys.platform: "macos"}),
+                redirect_stderr(Terminal()) as err, patch.object(observer.subprocess, "Popen") as launch,
+            ):
+                self.assertEqual(observer.main(), 3)
+                self.assertIn("INCOMPLETE", err.getvalue())
+                launch.assert_not_called()
+
+
+if __name__ == "__main__":
+    unittest.main()

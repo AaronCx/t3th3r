@@ -1,0 +1,133 @@
+{
+  "version": 2,
+  "platform": "windows",
+  "evidence": "synthetic",
+  "samples": [
+    {
+      "scenario": "idle",
+      "agent": {
+        "cpu_usage": {"status": "measured", "value": 5.25, "unit": "percent", "source": "windows_pdh", "observed_at_unix_ms": 1700000001000, "window_start_unix_ms": 1700000000000},
+        "cpu_logical_cores": {"status": "measured", "value": 8, "unit": "count", "source": "windows_system_info", "observed_at_unix_ms": 1700000001000},
+        "uptime": {"status": "measured", "value": 86400, "unit": "seconds", "source": "windows_tick_count", "observed_at_unix_ms": 1700000001000},
+        "memory_total": {"status": "measured", "value": 17179869184, "unit": "bytes", "source": "windows_memory", "observed_at_unix_ms": 1700000001000},
+        "memory_used": {"status": "measured", "value": 8062115020, "unit": "bytes", "source": "windows_memory", "observed_at_unix_ms": 1700000001000},
+        "gpu_usage": {"status": "measured", "value": 0, "unit": "percent", "source": "windows_pdh", "observed_at_unix_ms": 1700000002500, "window_start_unix_ms": 1700000001500},
+        "gpu_memory_used": {"status": "measured", "value": 508000000, "unit": "bytes", "source": "windows_pdh", "observed_at_unix_ms": 1700000002500}
+      },
+      "reference": {
+        "cpu_usage": {"value": 5, "unit": "percent", "observed_at_unix_ms": 1700000001100, "window_start_unix_ms": 1700000000100},
+        "cpu_logical_cores": {"value": 8, "unit": "count", "observed_at_unix_ms": 1700000001100},
+        "uptime": {"value": 86400, "unit": "seconds", "observed_at_unix_ms": 1700000001100},
+        "memory_total": {"value": 17179869184, "unit": "bytes", "observed_at_unix_ms": 1700000001100},
+        "memory_used": {"value": 8100000000, "unit": "bytes", "observed_at_unix_ms": 1700000001100},
+        "gpu_usage": {"value": 0, "unit": "percent", "observed_at_unix_ms": 1700000002600, "window_start_unix_ms": 1700000001600},
+        "gpu_memory_used": {"value": 500000000, "unit": "bytes", "observed_at_unix_ms": 1700000002600}
+      }
+    },
+    {
+      "scenario": "idle",
+      "agent": {
+        "cpu_usage": {"status": "measured", "value": 5.25, "unit": "percent", "source": "windows_pdh", "observed_at_unix_ms": 1700000004000, "window_start_unix_ms": 1700000003000},
+        "cpu_logical_cores": {"status": "measured", "value": 8, "unit": "count", "source": "windows_system_info", "observed_at_unix_ms": 1700000004000},
+        "uptime": {"status": "measured", "value": 86403, "unit": "seconds", "source": "windows_tick_count", "observed_at_unix_ms": 1700000004000},
+        "memory_total": {"status": "measured", "value": 17179869184, "unit": "bytes", "source": "windows_memory", "observed_at_unix_ms": 1700000004000},
+        "memory_used": {"status": "measured", "value": 8062115020, "unit": "bytes", "source": "windows_memory", "observed_at_unix_ms": 1700000004000},
+        "gpu_usage": {"status": "measured", "value": 0, "unit": "percent", "source": "windows_pdh", "observed_at_unix_ms": 1700000005500, "window_start_unix_ms": 1700000004500},
+        "gpu_memory_used": {"status": "measured", "value": 508000000, "unit": "bytes", "source": "windows_pdh", "observed_at_unix_ms": 1700000005500}
+      },
+      "reference": {
+        "cpu_usage": {"value": 5, "unit": "percent", "observed_at_unix_ms": 1700000004100, "window_start_unix_ms": 1700000003100},
+        "cpu_logical_cores": {"value": 8, "unit": "count", "observed_at_unix_ms": 1700000004100},
+        "uptime": {"value": 86403, "unit": "seconds", "observed_at_unix_ms": 1700000004100},
+        "memory_total": {"value": 17179869184, "unit": "bytes", "observed_at_unix_ms": 1700000004100},
+        "memory_used": {"value": 8100000000, "unit": "bytes", "observed_at_unix_ms": 1700000004100},
+        "gpu_usage": {"value": 0, "unit": "percent", "observed_at_unix_ms": 1700000005600, "window_start_unix_ms": 1700000004600},
+        "gpu_memory_used": {"value": 500000000, "unit": "bytes", "observed_at_unix_ms": 1700000005600}
+      }
+    },
+    {
+      "scenario": "idle",
+      "agent": {
+        "cpu_usage": {"status": "measured", "value": 5.25, "unit": "percent", "source": "windows_pdh", "observed_at_unix_ms": 1700000007000, "window_start_unix_ms": 1700000006000},
+        "cpu_logical_cores": {"status": "measured", "value": 8, "unit": "count", "source": "windows_system_info", "observed_at_unix_ms": 1700000007000},
+        "uptime": {"status": "measured", "value": 86406, "unit": "seconds", "source": "windows_tick_count", "observed_at_unix_ms": 1700000007000},
+        "memory_total": {"status": "measured", "value": 17179869184, "unit": "bytes", "source": "windows_memory", "observed_at_unix_ms": 1700000007000},
+        "memory_used": {"status": "measured", "value": 8062115020, "unit": "bytes", "source": "windows_memory", "observed_at_unix_ms": 1700000007000},
+        "gpu_usage": {"status": "measured", "value": 0, "unit": "percent", "source": "windows_pdh", "observed_at_unix_ms": 1700000008500, "window_start_unix_ms": 1700000007500},
+        "gpu_memory_used": {"status": "measured", "value": 508000000, "unit": "bytes", "source": "windows_pdh", "observed_at_unix_ms": 1700000008500}
+      },
+      "reference": {
+        "cpu_usage": {"value": 5, "unit": "percent", "observed_at_unix_ms": 1700000007100, "window_start_unix_ms": 1700000006100},
+        "cpu_logical_cores": {"value": 8, "unit": "count", "observed_at_unix_ms": 1700000007100},
+        "uptime": {"value": 86406, "unit": "seconds", "observed_at_unix_ms": 1700000007100},
+        "memory_total": {"value": 17179869184, "unit": "bytes", "observed_at_unix_ms": 1700000007100},
+        "memory_used": {"value": 8100000000, "unit": "bytes", "observed_at_unix_ms": 1700000007100},
+        "gpu_usage": {"value": 0, "unit": "percent", "observed_at_unix_ms": 1700000008600, "window_start_unix_ms": 1700000007600},
+        "gpu_memory_used": {"value": 500000000, "unit": "bytes", "observed_at_unix_ms": 1700000008600}
+      }
+    },
+    {
+      "scenario": "steady",
+      "agent": {
+        "cpu_usage": {"status": "measured", "value": 53, "unit": "percent", "source": "windows_pdh", "observed_at_unix_ms": 1700000010000, "window_start_unix_ms": 1700000009000},
+        "cpu_logical_cores": {"status": "measured", "value": 8, "unit": "count", "source": "windows_system_info", "observed_at_unix_ms": 1700000010000},
+        "uptime": {"status": "measured", "value": 86409, "unit": "seconds", "source": "windows_tick_count", "observed_at_unix_ms": 1700000010000},
+        "memory_total": {"status": "measured", "value": 17179869184, "unit": "bytes", "source": "windows_memory", "observed_at_unix_ms": 1700000010000},
+        "memory_used": {"status": "measured", "value": 8062115020, "unit": "bytes", "source": "windows_memory", "observed_at_unix_ms": 1700000010000},
+        "gpu_usage": {"status": "measured", "value": 70, "unit": "percent", "source": "windows_pdh", "observed_at_unix_ms": 1700000011500, "window_start_unix_ms": 1700000010500},
+        "gpu_memory_used": {"status": "measured", "value": 508000000, "unit": "bytes", "source": "windows_pdh", "observed_at_unix_ms": 1700000011500}
+      },
+      "reference": {
+        "cpu_usage": {"value": 54, "unit": "percent", "observed_at_unix_ms": 1700000010100, "window_start_unix_ms": 1700000009100},
+        "cpu_logical_cores": {"value": 8, "unit": "count", "observed_at_unix_ms": 1700000010100},
+        "uptime": {"value": 86409, "unit": "seconds", "observed_at_unix_ms": 1700000010100},
+        "memory_total": {"value": 17179869184, "unit": "bytes", "observed_at_unix_ms": 1700000010100},
+        "memory_used": {"value": 8100000000, "unit": "bytes", "observed_at_unix_ms": 1700000010100},
+        "gpu_usage": {"value": 72, "unit": "percent", "observed_at_unix_ms": 1700000011600, "window_start_unix_ms": 1700000010600},
+        "gpu_memory_used": {"value": 500000000, "unit": "bytes", "observed_at_unix_ms": 1700000011600}
+      }
+    },
+    {
+      "scenario": "steady",
+      "agent": {
+        "cpu_usage": {"status": "measured", "value": 53, "unit": "percent", "source": "windows_pdh", "observed_at_unix_ms": 1700000013000, "window_start_unix_ms": 1700000012000},
+        "cpu_logical_cores": {"status": "measured", "value": 8, "unit": "count", "source": "windows_system_info", "observed_at_unix_ms": 1700000013000},
+        "uptime": {"status": "measured", "value": 86412, "unit": "seconds", "source": "windows_tick_count", "observed_at_unix_ms": 1700000013000},
+        "memory_total": {"status": "measured", "value": 17179869184, "unit": "bytes", "source": "windows_memory", "observed_at_unix_ms": 1700000013000},
+        "memory_used": {"status": "measured", "value": 8062115020, "unit": "bytes", "source": "windows_memory", "observed_at_unix_ms": 1700000013000},
+        "gpu_usage": {"status": "measured", "value": 70, "unit": "percent", "source": "windows_pdh", "observed_at_unix_ms": 1700000014500, "window_start_unix_ms": 1700000013500},
+        "gpu_memory_used": {"status": "measured", "value": 508000000, "unit": "bytes", "source": "windows_pdh", "observed_at_unix_ms": 1700000014500}
+      },
+      "reference": {
+        "cpu_usage": {"value": 54, "unit": "percent", "observed_at_unix_ms": 1700000013100, "window_start_unix_ms": 1700000012100},
+        "cpu_logical_cores": {"value": 8, "unit": "count", "observed_at_unix_ms": 1700000013100},
+        "uptime": {"value": 86412, "unit": "seconds", "observed_at_unix_ms": 1700000013100},
+        "memory_total": {"value": 17179869184, "unit": "bytes", "observed_at_unix_ms": 1700000013100},
+        "memory_used": {"value": 8100000000, "unit": "bytes", "observed_at_unix_ms": 1700000013100},
+        "gpu_usage": {"value": 72, "unit": "percent", "observed_at_unix_ms": 1700000014600, "window_start_unix_ms": 1700000013600},
+        "gpu_memory_used": {"value": 500000000, "unit": "bytes", "observed_at_unix_ms": 1700000014600}
+      }
+    },
+    {
+      "scenario": "steady",
+      "agent": {
+        "cpu_usage": {"status": "measured", "value": 53, "unit": "percent", "source": "windows_pdh", "observed_at_unix_ms": 1700000016000, "window_start_unix_ms": 1700000015000},
+        "cpu_logical_cores": {"status": "measured", "value": 8, "unit": "count", "source": "windows_system_info", "observed_at_unix_ms": 1700000016000},
+        "uptime": {"status": "measured", "value": 86415, "unit": "seconds", "source": "windows_tick_count", "observed_at_unix_ms": 1700000016000},
+        "memory_total": {"status": "measured", "value": 17179869184, "unit": "bytes", "source": "windows_memory", "observed_at_unix_ms": 1700000016000},
+        "memory_used": {"status": "measured", "value": 8062115020, "unit": "bytes", "source": "windows_memory", "observed_at_unix_ms": 1700000016000},
+        "gpu_usage": {"status": "measured", "value": 70, "unit": "percent", "source": "windows_pdh", "observed_at_unix_ms": 1700000017500, "window_start_unix_ms": 1700000016500},
+        "gpu_memory_used": {"status": "measured", "value": 508000000, "unit": "bytes", "source": "windows_pdh", "observed_at_unix_ms": 1700000017500}
+      },
+      "reference": {
+        "cpu_usage": {"value": 54, "unit": "percent", "observed_at_unix_ms": 1700000016100, "window_start_unix_ms": 1700000015100},
+        "cpu_logical_cores": {"value": 8, "unit": "count", "observed_at_unix_ms": 1700000016100},
+        "uptime": {"value": 86415, "unit": "seconds", "observed_at_unix_ms": 1700000016100},
+        "memory_total": {"value": 17179869184, "unit": "bytes", "observed_at_unix_ms": 1700000016100},
+        "memory_used": {"value": 8100000000, "unit": "bytes", "observed_at_unix_ms": 1700000016100},
+        "gpu_usage": {"value": 72, "unit": "percent", "observed_at_unix_ms": 1700000017600, "window_start_unix_ms": 1700000016600},
+        "gpu_memory_used": {"value": 500000000, "unit": "bytes", "observed_at_unix_ms": 1700000017600}
+      }
+    }
+  ]
+}
