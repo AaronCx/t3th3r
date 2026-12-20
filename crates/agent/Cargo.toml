@@ -1,0 +1,20 @@
+[package]
+name = "t3th3r"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+t3th3r-proto.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+t3th3r-collect-macos = { path = "../collect-macos" }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+t3th3r-collect-windows = { path = "../collect-windows" }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+t3th3r-collect-linux = { path = "../collect-linux" }

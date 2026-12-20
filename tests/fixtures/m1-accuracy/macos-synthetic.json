@@ -1,0 +1,97 @@
+{
+  "version": 2,
+  "platform": "macos",
+  "evidence": "synthetic",
+  "samples": [
+    {
+      "scenario": "idle",
+      "agent": {
+        "cpu_usage": {"status": "measured", "value": 5.25, "unit": "percent", "source": "mach_cpu", "observed_at_unix_ms": 1700000001000, "window_start_unix_ms": 1700000000000},
+        "memory_total": {"status": "measured", "value": 17179869184, "unit": "bytes", "source": "macos_sysctl", "observed_at_unix_ms": 1700000001000},
+        "memory_used": {"status": "estimated", "value": 8062115020, "unit": "bytes", "source": "mach_vm", "observed_at_unix_ms": 1700000001000},
+        "swap_used": {"status": "measured", "value": 268435456, "unit": "bytes", "source": "macos_sysctl", "observed_at_unix_ms": 1700000001000}
+      },
+      "reference": {
+        "cpu_usage": {"value": 5, "unit": "percent", "observed_at_unix_ms": 1700000001100, "window_start_unix_ms": 1700000000100},
+        "memory_total": {"value": 17179869184, "unit": "bytes", "observed_at_unix_ms": 1700000001100},
+        "memory_used": {"value": 8100000000, "unit": "bytes", "observed_at_unix_ms": 1700000001100},
+        "swap_used": {"value": 268435456, "unit": "bytes", "observed_at_unix_ms": 1700000001100}
+      }
+    },
+    {
+      "scenario": "idle",
+      "agent": {
+        "cpu_usage": {"status": "measured", "value": 5.25, "unit": "percent", "source": "mach_cpu", "observed_at_unix_ms": 1700000004000, "window_start_unix_ms": 1700000003000},
+        "memory_total": {"status": "measured", "value": 17179869184, "unit": "bytes", "source": "macos_sysctl", "observed_at_unix_ms": 1700000004000},
+        "memory_used": {"status": "estimated", "value": 8062115020, "unit": "bytes", "source": "mach_vm", "observed_at_unix_ms": 1700000004000},
+        "swap_used": {"status": "measured", "value": 268435456, "unit": "bytes", "source": "macos_sysctl", "observed_at_unix_ms": 1700000004000}
+      },
+      "reference": {
+        "cpu_usage": {"value": 5, "unit": "percent", "observed_at_unix_ms": 1700000004100, "window_start_unix_ms": 1700000003100},
+        "memory_total": {"value": 17179869184, "unit": "bytes", "observed_at_unix_ms": 1700000004100},
+        "memory_used": {"value": 8100000000, "unit": "bytes", "observed_at_unix_ms": 1700000004100},
+        "swap_used": {"value": 268435456, "unit": "bytes", "observed_at_unix_ms": 1700000004100}
+      }
+    },
+    {
+      "scenario": "idle",
+      "agent": {
+        "cpu_usage": {"status": "measured", "value": 5.25, "unit": "percent", "source": "mach_cpu", "observed_at_unix_ms": 1700000007000, "window_start_unix_ms": 1700000006000},
+        "memory_total": {"status": "measured", "value": 17179869184, "unit": "bytes", "source": "macos_sysctl", "observed_at_unix_ms": 1700000007000},
+        "memory_used": {"status": "estimated", "value": 8062115020, "unit": "bytes", "source": "mach_vm", "observed_at_unix_ms": 1700000007000},
+        "swap_used": {"status": "measured", "value": 268435456, "unit": "bytes", "source": "macos_sysctl", "observed_at_unix_ms": 1700000007000}
+      },
+      "reference": {
+        "cpu_usage": {"value": 5, "unit": "percent", "observed_at_unix_ms": 1700000007100, "window_start_unix_ms": 1700000006100},
+        "memory_total": {"value": 17179869184, "unit": "bytes", "observed_at_unix_ms": 1700000007100},
+        "memory_used": {"value": 8100000000, "unit": "bytes", "observed_at_unix_ms": 1700000007100},
+        "swap_used": {"value": 268435456, "unit": "bytes", "observed_at_unix_ms": 1700000007100}
+      }
+    },
+    {
+      "scenario": "steady",
+      "agent": {
+        "cpu_usage": {"status": "measured", "value": 53, "unit": "percent", "source": "mach_cpu", "observed_at_unix_ms": 1700000010000, "window_start_unix_ms": 1700000009000},
+        "memory_total": {"status": "measured", "value": 17179869184, "unit": "bytes", "source": "macos_sysctl", "observed_at_unix_ms": 1700000010000},
+        "memory_used": {"status": "estimated", "value": 8062115020, "unit": "bytes", "source": "mach_vm", "observed_at_unix_ms": 1700000010000},
+        "swap_used": {"status": "measured", "value": 268435456, "unit": "bytes", "source": "macos_sysctl", "observed_at_unix_ms": 1700000010000}
+      },
+      "reference": {
+        "cpu_usage": {"value": 54, "unit": "percent", "observed_at_unix_ms": 1700000010100, "window_start_unix_ms": 1700000009100},
+        "memory_total": {"value": 17179869184, "unit": "bytes", "observed_at_unix_ms": 1700000010100},
+        "memory_used": {"value": 8100000000, "unit": "bytes", "observed_at_unix_ms": 1700000010100},
+        "swap_used": {"value": 268435456, "unit": "bytes", "observed_at_unix_ms": 1700000010100}
+      }
+    },
+    {
+      "scenario": "steady",
+      "agent": {
+        "cpu_usage": {"status": "measured", "value": 53, "unit": "percent", "source": "mach_cpu", "observed_at_unix_ms": 1700000013000, "window_start_unix_ms": 1700000012000},
+        "memory_total": {"status": "measured", "value": 17179869184, "unit": "bytes", "source": "macos_sysctl", "observed_at_unix_ms": 1700000013000},
+        "memory_used": {"status": "estimated", "value": 8062115020, "unit": "bytes", "source": "mach_vm", "observed_at_unix_ms": 1700000013000},
+        "swap_used": {"status": "measured", "value": 268435456, "unit": "bytes", "source": "macos_sysctl", "observed_at_unix_ms": 1700000013000}
+      },
+      "reference": {
+        "cpu_usage": {"value": 54, "unit": "percent", "observed_at_unix_ms": 1700000013100, "window_start_unix_ms": 1700000012100},
+        "memory_total": {"value": 17179869184, "unit": "bytes", "observed_at_unix_ms": 1700000013100},
+        "memory_used": {"value": 8100000000, "unit": "bytes", "observed_at_unix_ms": 1700000013100},
+        "swap_used": {"value": 268435456, "unit": "bytes", "observed_at_unix_ms": 1700000013100}
+      }
+    },
+    {
+      "scenario": "steady",
+      "agent": {
+        "cpu_usage": {"status": "measured", "value": 53, "unit": "percent", "source": "mach_cpu", "observed_at_unix_ms": 1700000016000, "window_start_unix_ms": 1700000015000},
+        "memory_total": {"status": "measured", "value": 17179869184, "unit": "bytes", "source": "macos_sysctl", "observed_at_unix_ms": 1700000016000},
+        "memory_used": {"status": "estimated", "value": 8062115020, "unit": "bytes", "source": "mach_vm", "observed_at_unix_ms": 1700000016000},
+        "swap_used": {"status": "measured", "value": 268435456, "unit": "bytes", "source": "macos_sysctl", "observed_at_unix_ms": 1700000016000}
+      },
+      "reference": {
+        "cpu_usage": {"value": 54, "unit": "percent", "observed_at_unix_ms": 1700000016100, "window_start_unix_ms": 1700000015100},
+        "memory_total": {"value": 17179869184, "unit": "bytes", "observed_at_unix_ms": 1700000016100},
+        "memory_used": {"value": 8100000000, "unit": "bytes", "observed_at_unix_ms": 1700000016100},
+        "swap_used": {"value": 268435456, "unit": "bytes", "observed_at_unix_ms": 1700000016100}
+      }
+    }
+  ]
+}

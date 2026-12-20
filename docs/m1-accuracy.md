@@ -1,0 +1,92 @@
+# M1 accuracy acceptance
+
+Run this procedure on one authorized Mac and one authorized Windows machine during an idle and steady-workload validation window. Keep a capture per platform and keep the original observations outside the checkout. Use the existing agent against the local machine only. Schedule physical validation away from active experiments and benchmarks.
+
+## Compare equivalent readings
+
+| Platform | Agent metric | Reference |
+| --- | --- | --- |
+| macOS | `cpu_usage` | Activity Monitor → CPU summary, 100 minus Idle at each update |
+| macOS | `memory_total`, `memory_used`, `swap_used` | Activity Monitor → Memory, Physical Memory, Memory Used and Swap Used |
+| Windows | `cpu_usage` | Task Manager → Performance → CPU, overall usage when the view reports busy time |
+| Windows | `cpu_logical_cores`, `uptime` | Task Manager → Performance → CPU, Logical processors and Up time |
+| Windows | `memory_total`, `memory_used` | Task Manager → Performance → Memory, usable physical capacity and that capacity minus Available |
+| Windows | `gpu_usage`, `gpu_memory_used` | Task Manager → Performance → GPU, busiest overall adapter percentage and sum of dedicated memory in use across the corresponding WDDM adapters |
+
+Use Activity Monitor's one-second update mode. Check the actual Task Manager refresh cadence and select its roughly one-second setting. Windows has used a frequency-weighted CPU Utility calculation in some versions, and later builds changed the default. Record the Windows build, refresh mode and view used. Confirm that the view tracks aggregate Processor Time before scoring. A local comparison to the matching Performance Monitor counter can help resolve ambiguous builds. Task Manager observations are still required. Record unmatched definitions as an open validation item. [Apple Activity Monitor update frequency](https://support.apple.com/guide/activity-monitor/actmntr2224/mac), [Microsoft legacy CPU Utility calculation](https://learn.microsoft.com/en-us/troubleshoot/windows-client/performance/cpu-usage-exceeds-100), [Microsoft Windows 11 Task Manager change](https://support.microsoft.com/en-us/servicing/os/windows-11/2025/03/march-27-2025-kb5053656-os-build-26100-3624-preview)
+
+Confirm the Windows CPU pane shows the system-wide logical processor count and uses the same boot and sleep semantics as the agent's elapsed seconds. Record any uncertainty as incomplete. Enter Up time as `D:HH:MM:SS` or `HH:MM:SS` when no days are displayed. Use a positive integer for Logical processors. [Microsoft GetTickCount64](https://learn.microsoft.com/en-us/windows/win32/api/sysinfoapi/nf-sysinfoapi-gettickcount64)
+
+Windows usable RAM excludes hardware-reserved RAM. Record the displayed usable capacity and available value before converting to bytes. For GPU dedicated memory use the in-use numerator on the same WDDM adapters. A single-WDDM-adapter system makes the GPU comparison easier. If multiple GPU panes cannot be observed in alignment, record the GPU gate as open. macOS Memory Used is compared with the agent's documented kernel-counter estimate. A blocked swap query leaves the macOS comparison incomplete, even when the UI shows zero. [Microsoft physical memory definition](https://learn.microsoft.com/en-us/windows/win32/api/sysinfoapi/nf-sysinfoapi-getphysicallyinstalledsystemmemory), [Microsoft GPU comparison semantics](https://devblogs.microsoft.com/directx/gpus-in-the-task-manager/), [Apple Activity Monitor memory definitions](https://support.apple.com/guide/activity-monitor/view-memory-usage-actmntr1004/mac)
+
+The macOS agent also reports awake uptime, thermal state and logical core count when available. This procedure has no confirmed equivalent numeric Activity Monitor reading for those three slots. Keep them outside the UI score and verify their units, source and status through the native snapshot checks. Unsupported slots have no value to compare.
+
+## Record both sides from one terminal
+
+Build the same revision on each machine with `cargo build --locked --workspace -j 1`. The helper uses the local debug binary at `target/debug/t3th3r` or `target\debug\t3th3r.exe`. Use Python 3.12 or later in a private local terminal with the UI visible beside it. Run from the checkout for an in-memory comparison.
+
+```sh
+python3 -B scripts/capture_m1_accuracy.py
+```
+
+```powershell
+py -3.12 -B scripts/capture_m1_accuracy.py
+```
+
+For replayable evidence, start in an existing private local directory **outside the checkout** and invoke the script by absolute path with `--save`. On macOS use a directory owned by you with no group or other access. On Windows check the directory's access list first. Keep it off shared, remote and synchronized storage. The helper creates a new randomly named JSON file there after validating the complete input. This includes failed and mistimed comparisons. The default run writes no capture file. Terminal input can be visible in scrollback.
+
+1. Start at idle. At each prompt select the named pane and wait for the view to settle. Press Enter at one visible UI refresh and again at the very next refresh. The first mark starts the local one-shot agent. The second mark records the UI observation time before waiting for output. Both marks use the machine's Unix clock in milliseconds. They approximate refresh times and include the observer's reaction time.
+2. Enter the displayed values from the **second** refresh, before seeing the comparison. The helper lists what to note before each sample and prompts for changing values first. On macOS enter Idle directly, then use the Memory pane for Memory Used, Swap Used and Physical Memory. On Windows enter CPU usage, Up time and Logical processors for the CPU pane. The helper computes macOS busy time as 100 minus Idle and Windows RAM used as usable capacity minus Available. For Windows GPU enter the highest overall adapter percentage and combined dedicated memory use observed at that refresh. If you cannot observe the whole set in alignment, leave the gate open.
+3. Enter percentages without a percent sign. Use a decimal point and up to six fractional digits. Supply an explicit memory unit. Use `B` for bytes, `KB`, `MB`, `GB`, `TB` for powers of 1,000 and `KiB`, `MiB`, `GiB`, `TiB` for powers of 1,024. Establish the UI's actual base first. For example, enter `8 GiB` for a binary 8 × 1,073,741,824 bytes. Each displayed amount is rounded to the nearest byte, with ties rounded up. Retain the original displayed precision and conversion notes privately.
+4. Complete three samples per pane. When prompted for `steady`, wait for a preexisting, approved sustained workload to settle. Repeat all panes. The helper runs 12 one-shot commands on macOS and 18 on Windows, one at a time. Each of the six sample rows groups separate pane observations by scenario and ordinal. Each metric keeps its own timestamps.
+5. Type `?` if a refresh was unclear, a reference is unavailable or the units are ambiguous. This ends the attempt as incomplete without saving a partial capture. The Memory pane stores only point timestamps, so the helper checks its first and second marks immediately. A gap outside 750–1,500 ms also ends the attempt as incomplete before transcription. Log the reason and retain any observations privately. Keep every completed attempt, including failures. Restart with a fresh capture after resolving a timing issue. Never discard a comparable miss or replace it with a more favorable reading.
+
+## Alignment and scoring
+
+Manual captures follow the same rules. Run `t3th3r agent --once --json` locally near the first observed refresh. Mark the next refresh independently and record its values. Keep at least three independent samples each for `idle` and `steady`. Copy the selected agent metric objects directly. Use the two observed refreshes for rate windows and the relevant pane's observation time for each point reading. Keep both sides' timestamps independent. For each rate metric, agent windows must be disjoint from other agent windows. The same rule applies separately to reference windows. Adjacent windows may share an endpoint.
+
+The checker requires 750–1,500 ms rate windows on both sides and at most 250 ms skew at each endpoint. Point observations allow up to 500 ms skew. Consecutive observations of the same point metric must be at least 750 ms apart on each side, including across scenarios. Within a single pane, all point readings and any rate's end must fit in a 500 ms span. These checks apply independently to the agent and UI. Separate panes may use separate runs.
+
+Overlapping rate windows, reused observations, insufficient spacing or excessive pane skew make the capture incomplete. Every supplied comparable reading must be within 5% relative error of its reference, inclusive. A zero reference requires a zero reading. No fixed percentage-point or UI rounding allowance is applied. Record unavailability explicitly.
+
+## Capture format and tool
+
+Use the synthetic [macOS](../tests/fixtures/m1-accuracy/macos-synthetic.json) or [Windows](../tests/fixtures/m1-accuracy/windows-synthetic.json) capture as a format example. The offline comparison file uses `version: 2`. Earlier capture files lack the additional pane readings and must be recollected. The Rust snapshot schema stays at v1.
+
+Each `samples` row has a `scenario`, an `agent` map holding the corresponding metric objects copied unchanged from the agent, and a `reference` map with the same metric keys. A reference object has `value`, `unit`, `observed_at_unix_ms`, and for rate metrics `window_start_unix_ms`. Use `percent`, `bytes`, `count` or `seconds` as applicable. Set `evidence` to `physical` only for genuine on-machine observations. The label is operator-supplied. The tool checks the format, internal consistency, timing and accuracy of the submitted values.
+
+Run the checker from the checkout with the capture on stdin.
+
+```sh
+python3 -B scripts/check_m1_accuracy.py < tests/fixtures/m1-accuracy/macos-synthetic.json
+python3 -B scripts/check_m1_accuracy.py < tests/fixtures/m1-accuracy/windows-synthetic.json
+```
+
+```powershell
+Get-Content -Raw -Encoding utf8 tests/fixtures/m1-accuracy/windows-synthetic.json | py -3.12 -B scripts/check_m1_accuracy.py
+```
+
+For authorized local measurements use the private physical capture's path in place of the fixture. Exit codes are `0` for a complete pass, `1` for complete evidence outside tolerance, `2` for invalid input or a collection error, and `3` for incomplete evidence, including missing availability, counts or timing.
+
+The report shows counts for each metric and scenario. `max_error_pct` is the largest aligned relative error with a nonzero reference, rounded **up** to six significant digits for display. The decision uses exact ratios. `n/a` means no such comparison. Zero references and mismatches have separate counts. `max_skew_ms` is the largest absolute endpoint or point difference across available pairs, including mistimed pairs. The first 32 issues identify the one-based sample row, metric and reason. All issues count toward the result. When completeness and accuracy both fail, the result is incomplete and the aligned misses remain visible.
+
+| Bundled synthetic capture | Rows | Metric pairs | Worst aligned error | Maximum skew | Expected exit |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| macOS | 6 | 24 | 5% | 100 ms | 0 |
+| Windows | 6 | 42 | 5% | 100 ms | 0 |
+
+The Windows fixture includes three exact zero-reference GPU comparisons. Both fixtures exercise the inclusive upper limit for CPU. Neither establishes hardware accuracy.
+
+## Evidence to retain
+
+Keep build/revision, OS version or Windows build, UI view and cadence, measurement definitions, conversion and rounding notes, idle or workload context, capture date and comparator summary in the private hardware validation log. Keep the raw numeric capture private, reduce shared notes to sanitized decision summaries, and omit host names, device identifiers, screenshots and unrelated application data.
+
+| Check | Evidence that closes it |
+| --- | --- |
+| Synthetic comparison | Passing fixtures for both platforms and checker regression tests |
+| Native Windows execution | A successful native build/test and agent JSON/schema check on Windows |
+| macOS physical accuracy | Declared physical capture with a passing checker result and independently recorded Activity Monitor observations |
+| Windows physical accuracy | Declared physical capture with a passing checker result and independently recorded Task Manager observations |
+| Hosted CI | Passed macOS, Windows and Linux jobs from the same revision |
+
+Only the first row can be established by fixture data. The physical accuracy rows require independent observations on both platforms.

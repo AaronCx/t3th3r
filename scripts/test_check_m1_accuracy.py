@@ -1,0 +1,451 @@
+import json
+from pathlib import Path
+import subprocess
+import sys
+import unittest
+
+from check_m1_accuracy import CAPTURE_VERSION, MAX_INPUT_BYTES, MAX_ISSUE_LINES, MAX_SAFE_INTEGER
+
+
+SCRIPT = Path(__file__).with_name("check_m1_accuracy.py")
+FIXTURES = SCRIPT.parent.parent / "tests" / "fixtures" / "m1-accuracy"
+NEW_METRICS = (("macos", "swap_used"), ("windows", "cpu_logical_cores"), ("windows", "uptime"))
+
+
+def fixture(platform="macos"):
+    return (FIXTURES / f"{platform}-synthetic.json").read_bytes()
+
+
+class AccuracyCheckTests(unittest.TestCase):
+    def check_capture(self, capture, exit_code):
+        if not isinstance(capture, bytes):
+            capture = json.dumps(capture).encode("utf-8")
+        result = subprocess.run(
+            [sys.executable, str(SCRIPT)], input=capture, capture_output=True, text=False,
+            check=False, timeout=10,
+        )
+        stdout = result.stdout.decode("utf-8")
+        stderr = result.stderr.decode("utf-8")
+        self.assertEqual(result.returncode, exit_code, (stdout, stderr))
+        if exit_code == 2:
+            self.assertEqual(stdout, "")
+            self.assertIn("M1 accuracy INVALID", stderr)
+        else:
+            self.assertEqual(stderr, "")
+        return stdout or stderr
+
+    def test_synthetic_passes_for_both_platforms_without_observations_in_output(self):
+        for platform in ("macos", "windows"):
+            with self.subTest(platform=platform):
+                report = self.check_capture(fixture(platform), 0)
+                self.assertIn("PASS (synthetic evidence, no hardware proof)", report)
+                self.assertIn(f"platform={platform} samples=6", report)
+                self.assertIn("idle cpu_pairs=3 required=3", report)
+                self.assertIn("steady memory_used passed=3", report)
+                self.assertIn("max_error_pct=5 zero_references=0 zero_mismatches=0 max_skew_ms=100", report)
+                self.assertNotIn("1700000001000", report)
+                self.assertNotIn("17179869184", report)
+                if platform == "windows":
+                    self.assertIn("idle cpu_logical_cores passed=3", report)
+                    self.assertIn("steady uptime passed=3", report)
+                    self.assertIn("idle gpu_usage passed=3", report)
+                    self.assertIn("steady gpu_memory_used passed=3", report)
+                    self.assertIn("max_error_pct=n/a zero_references=3 zero_mismatches=0", report)
+                else:
+                    self.assertIn("steady swap_used passed=3", report)
+
+    def test_legacy_capture_requires_recollection(self):
+        for platform in ("macos", "windows"):
+            with self.subTest(platform=platform):
+                capture = json.loads(fixture(platform))
+                capture["version"] = 1
+                capture["evidence"] = "physical"
+                for sample in capture["samples"]:
+                    for side in ("agent", "reference"):
+                        for metric_platform, name in NEW_METRICS:
+                            if platform == metric_platform:
+                                del sample[side][name]
+                report = self.check_capture(capture, 2)
+                self.assertIn(f"Recollect with capture version {CAPTURE_VERSION}", report)
+                self.assertNotIn("1700000001000", report)
+
+    def test_physical_label_uses_same_checks(self):
+        capture = json.loads(fixture())
+        capture["evidence"] = "physical"
+        self.assertIn("PASS (declared physical evidence)", self.check_capture(capture, 0))
+
+    def test_used_memory_requires_the_native_status_on_each_platform(self):
+        for platform, wrong_status in (("macos", "measured"), ("windows", "estimated")):
+            with self.subTest(platform=platform):
+                capture = json.loads(fixture(platform))
+                capture["samples"][0]["agent"]["memory_used"]["status"] = wrong_status
+                report = self.check_capture(capture, 2)
+                self.assertIn("unexpected agent metric status", report)
+
+    def test_exact_five_percent_limits_and_extra_pair(self):
+        capture = fixture().replace(b'"value": 5.25', b'"value": 4.75', 1)
+        self.check_capture(capture, 0)
+        for number in (b"4.7499999999999999999", b"5.2500000000000000001"):
+            with self.subTest(number=number):
+                out_of_tolerance = capture.replace(b'"value": 4.75', b'"value": ' + number, 1)
+                report = self.check_capture(out_of_tolerance, 1)
+                self.assertIn("idle cpu_usage passed=2 outside_tolerance=1", report)
+                self.assertIn("max_error_pct=5.00001 ", report)
+                self.assertIn("sample=1 metric=cpu_usage issue=outside_tolerance", report)
+
+        capture = json.loads(fixture())
+        extra = json.loads(fixture())["samples"][0]
+        for side in ("agent", "reference"):
+            for metric in extra[side].values():
+                for field in ("observed_at_unix_ms", "window_start_unix_ms"):
+                    if field in metric:
+                        metric[field] += 30000
+        extra["agent"]["cpu_usage"]["value"] = 6
+        capture["samples"].append(extra)
+        report = self.check_capture(capture, 1)
+        self.assertIn("idle cpu_usage passed=3 outside_tolerance=1", report)
+        self.assertIn("idle cpu_pairs=4 required=3", report)
+
+    def test_zero_reference_and_subnormal_percent(self):
+        capture = fixture("windows").replace(b'"value": 0, "unit": "percent", "source"',
+                                              b'"value": 5e-324, "unit": "percent", "source"', 1)
+        report = self.check_capture(capture, 1)
+        self.assertIn("idle gpu_usage passed=2 outside_tolerance=1", report)
+        self.assertIn("max_error_pct=n/a zero_references=3 zero_mismatches=1", report)
+
+    def test_mixed_timing_and_accuracy_problems_are_diagnosed_separately(self):
+        capture = json.loads(fixture())
+        first, second = capture["samples"][:2]
+        first["agent"]["cpu_usage"]["value"] = 100
+        first["reference"]["cpu_usage"]["observed_at_unix_ms"] += 201
+        second["agent"]["cpu_usage"]["value"] = 6
+        report = self.check_capture(capture, 3)
+        line = next(line for line in report.splitlines() if line.startswith("idle cpu_usage "))
+        self.assertIn("outside_tolerance=1 unaligned=1", line)
+        self.assertIn("max_skew_ms=301", line)
+        self.assertIn("max_error_pct=20 ", line)
+        self.assertIn("sample=1 metric=cpu_usage issue=unaligned", report)
+        self.assertIn("sample=2 metric=cpu_usage issue=outside_tolerance", report)
+
+    def test_zero_only_and_no_aligned_readings_have_no_relative_error(self):
+        capture = json.loads(fixture())
+        for sample in capture["samples"]:
+            sample["agent"]["cpu_usage"] = {
+                "unit": "percent", "status": "unavailable", "source": "mach_cpu",
+                "attempted_at_unix_ms": 1700000002000,
+            }
+        report = self.check_capture(capture, 3)
+        self.assertIn("max_error_pct=n/a zero_references=0 zero_mismatches=0 max_skew_ms=n/a", report)
+        self.assertIn("sample=6 metric=cpu_usage issue=unavailable", report)
+
+    def test_summary_is_bounded_and_reports_all_counts(self):
+        capture = json.loads(fixture("windows"))
+        capture["samples"] = [capture["samples"][0]] * 12
+        report = self.check_capture(capture, 3)
+        self.assertIn("reused_reference=11 reused_agent=11", report)
+        self.assertIn("sample=2 metric=cpu_usage issue=agent_overlap", report)
+        self.assertIn("sample=2 metric=cpu_usage issue=reference_overlap", report)
+        self.assertEqual(report.count("sample="), MAX_ISSUE_LINES)
+        self.assertIn(f"additional_issues={11 * (14 + 4) - MAX_ISSUE_LINES}", report)
+
+    def test_misaligned_windows_and_instants_are_incomplete(self):
+        for name, field in (("cpu_usage", "window_start_unix_ms"),
+                            ("cpu_usage", "observed_at_unix_ms"),
+                            ("memory_total", "observed_at_unix_ms"),
+                            ("gpu_usage", "window_start_unix_ms"),
+                            ("gpu_memory_used", "observed_at_unix_ms")):
+            with self.subTest(name=name, field=field):
+                capture = json.loads(fixture("windows"))
+                sample = capture["samples"][0]
+                skew = 250 if sample["agent"][name]["unit"] == "percent" else 500
+                sample["reference"][name][field] = sample["agent"][name][field] + skew
+                self.check_capture(capture, 0)
+                sample["reference"][name][field] += 1
+                report = self.check_capture(capture, 3)
+                self.assertIn(f"idle {name} passed=2 outside_tolerance=0 unaligned=1", report)
+
+    def test_window_duration_bounds_apply_to_both_sources(self):
+        for side in ("agent", "reference"):
+            for duration in (749, 750, 1500, 1501):
+                with self.subTest(side=side, duration=duration):
+                    capture = json.loads(fixture("windows"))
+                    sample = capture["samples"][0]
+                    for capture_side in ("agent", "reference"):
+                        metric = sample[capture_side]["cpu_usage"]
+                        endpoint = 1700000001000
+                        metric["observed_at_unix_ms"] = endpoint
+                        metric["window_start_unix_ms"] = endpoint - min(1500, max(750, duration))
+                    sample[side]["cpu_usage"]["window_start_unix_ms"] = endpoint - duration
+                    self.check_capture(capture, 0 if 750 <= duration <= 1500 else 3)
+
+    def test_native_unavailable_and_unsupported_never_pass(self):
+        capture = json.loads(fixture("windows"))
+        sample = capture["samples"][0]
+        sample["agent"]["gpu_usage"] = {
+            "status": "unavailable", "unit": "percent", "source": "windows_pdh",
+            "attempted_at_unix_ms": 1700000001000,
+        }
+        sample["agent"]["gpu_memory_used"] = {
+            "status": "unsupported", "unit": "bytes", "source": None,
+        }
+        report = self.check_capture(capture, 3)
+        self.assertIn("idle gpu_usage passed=2 outside_tolerance=0 unaligned=0 unavailable=1", report)
+        self.assertIn("idle gpu_memory_used passed=2 outside_tolerance=0 unaligned=0 unavailable=0 unsupported=1", report)
+
+    def test_each_scenario_needs_three_pairs(self):
+        capture = json.loads(fixture())
+        capture["samples"].pop(0)
+        report = self.check_capture(capture, 3)
+        self.assertIn("idle cpu_pairs=2 required=3", report)
+
+        capture["samples"] = []
+        report = self.check_capture(capture, 3)
+        self.assertIn("steady cpu_pairs=0 required=3", report)
+
+    def test_missing_required_metric_or_window_is_invalid(self):
+        for side, missing in (("agent", "cpu_usage"), ("reference", "gpu_memory_used")):
+            with self.subTest(side=side):
+                capture = json.loads(fixture("windows"))
+                del capture["samples"][0][side][missing]
+                self.check_capture(capture, 2)
+        capture = json.loads(fixture())
+        del capture["samples"][0]["agent"]["cpu_usage"]["window_start_unix_ms"]
+        self.check_capture(capture, 2)
+
+    def test_new_metrics_are_required_on_both_sides(self):
+        for platform, name in NEW_METRICS:
+            for side in ("agent", "reference"):
+                with self.subTest(name=name, side=side):
+                    capture = json.loads(fixture(platform))
+                    del capture["samples"][0][side][name]
+                    self.assertIn(f"missing {side} metric set fields", self.check_capture(capture, 2))
+
+    def test_new_metrics_require_measured_readings(self):
+        for platform, name in NEW_METRICS:
+            for status in ("estimated", "unavailable", "unsupported"):
+                with self.subTest(name=name, status=status):
+                    capture = json.loads(fixture(platform))
+                    agent = capture["samples"][0]["agent"]
+                    reading = agent[name]
+                    if status == "estimated":
+                        reading["status"] = status
+                        self.assertIn("unexpected agent metric status", self.check_capture(capture, 2))
+                    else:
+                        agent[name] = {"status": status, "unit": reading["unit"], "source": None}
+                        if status == "unavailable":
+                            agent[name]["source"] = reading["source"]
+                            agent[name]["attempted_at_unix_ms"] = reading["observed_at_unix_ms"]
+                        report = self.check_capture(capture, 3)
+                        self.assertIn(f"sample=1 metric={name} issue={status}", report)
+
+    def test_new_metrics_use_exact_relative_tolerance(self):
+        for platform, name in NEW_METRICS:
+            for value, exit_code in ((95, 0), (105, 0), (94, 1), (106, 1)):
+                with self.subTest(name=name, value=value):
+                    capture = json.loads(fixture(platform))
+                    sample = capture["samples"][0]
+                    sample["agent"][name]["value"] = value
+                    sample["reference"][name]["value"] = 100
+                    report = self.check_capture(capture, exit_code)
+                    if exit_code:
+                        self.assertIn(f"sample=1 metric={name} issue=outside_tolerance", report)
+
+    def test_overlapping_rate_windows_are_incomplete(self):
+        for side, metric in (("agent", "cpu_usage"), ("reference", "cpu_usage"),
+                             ("agent", "gpu_usage"), ("reference", "gpu_usage")):
+            with self.subTest(side=side, metric=metric):
+                capture = json.loads(fixture("windows"))
+                first = capture["samples"][0][side][metric]
+                following = capture["samples"][3][side][metric]
+                following["window_start_unix_ms"] = first["observed_at_unix_ms"] - 1
+                following["observed_at_unix_ms"] = first["observed_at_unix_ms"] + 999
+                report = self.check_capture(capture, 3)
+                expected = "agent_overlaps=1 reference_overlaps=0" if side == "agent" else (
+                    "agent_overlaps=0 reference_overlaps=1"
+                )
+                self.assertIn(f"{metric} {expected}", report)
+
+    def test_adjacent_rate_windows_are_independent(self):
+        capture = json.loads(fixture())
+        for side in ("agent", "reference"):
+            first = capture["samples"][0][side]["cpu_usage"]
+            following = capture["samples"][1][side]["cpu_usage"]
+            following["window_start_unix_ms"] = first["observed_at_unix_ms"]
+            following["observed_at_unix_ms"] = first["observed_at_unix_ms"] + 1000
+        self.check_capture(capture, 0)
+
+    def test_reused_reference_is_incomplete_even_if_values_match(self):
+        for name in ("memory_used", "cpu_usage", "gpu_memory_used", "gpu_usage"):
+            with self.subTest(name=name):
+                capture = json.loads(fixture("windows"))
+                first = capture["samples"][0]
+                following = capture["samples"][1]
+                following["reference"][name] = dict(first["reference"][name])
+                following["agent"][name] = dict(first["agent"][name])
+                report = self.check_capture(capture, 3)
+                self.assertIn(f"idle {name} passed=3 outside_tolerance=0 unaligned=0 "
+                              "unavailable=0 unsupported=0 reused_reference=1", report)
+
+    def test_reused_instant_on_agent_side_is_incomplete(self):
+        capture = json.loads(fixture())
+        first, second = capture["samples"][:2]
+        second["agent"]["memory_used"] = dict(first["agent"]["memory_used"])
+        second["reference"]["memory_used"]["observed_at_unix_ms"] = (
+            first["reference"]["memory_used"]["observed_at_unix_ms"] + 1
+        )
+        report = self.check_capture(capture, 3)
+        self.assertIn("reused_reference=0 reused_agent=1", report)
+
+    def test_one_ui_refresh_cannot_supply_six_independent_points(self):
+        capture = json.loads(fixture("windows"))
+        for index, sample in enumerate(capture["samples"]):
+            for side in ("agent", "reference"):
+                for name in ("memory_total", "memory_used", "gpu_memory_used"):
+                    sample[side][name]["observed_at_unix_ms"] = 1700000000000 + index
+        report = self.check_capture(capture, 3)
+        self.assertIn("sample=2 metric=memory_total issue=agent_too_close", report)
+        self.assertIn("agent_too_close=15", report)
+        self.assertIn("reference_too_close=15", report)
+        self.assertIn("additional_issues=10", report)
+
+        capture = json.loads(fixture("windows"))
+        for side in ("agent", "reference"):
+            previous, current = capture["samples"][-2:]
+            current[side]["gpu_memory_used"]["observed_at_unix_ms"] = (
+                previous[side]["gpu_memory_used"]["observed_at_unix_ms"] + 1
+            )
+        report = self.check_capture(capture, 3)
+        self.assertIn("sample=6 metric=gpu_memory_used issue=reference_too_close", report)
+
+    def test_point_spacing_on_each_side_independent_of_row_order(self):
+        for side in ("agent", "reference"):
+            for gap in (749, 750):
+                with self.subTest(side=side, gap=gap):
+                    capture = json.loads(fixture())
+                    first, following = capture["samples"][:2]
+                    for stream in ("agent", "reference"):
+                        for name in ("memory_total", "memory_used", "swap_used"):
+                            time = first[stream][name]["observed_at_unix_ms"]
+                            following[stream][name]["observed_at_unix_ms"] = time + (gap if stream == side else 750)
+                    capture["samples"].reverse()
+                    report = self.check_capture(capture, 3 if gap < 750 else 0)
+                    if gap < 750:
+                        self.assertIn(f"sample=5 metric=memory_used issue={side}_too_close", report)
+                        self.assertIn(f"sample=5 metric=swap_used issue={side}_too_close", report)
+
+    def test_windows_cpu_points_need_the_same_spacing_as_byte_readings(self):
+        for side in ("agent", "reference"):
+            for gap in (749, 750):
+                with self.subTest(side=side, gap=gap):
+                    capture = json.loads(fixture("windows"))
+                    first, following = capture["samples"][:2]
+                    for stream in ("agent", "reference"):
+                        endpoint = first[stream]["cpu_usage"]["observed_at_unix_ms"]
+                        usage = following[stream]["cpu_usage"]
+                        usage["window_start_unix_ms"] = endpoint
+                        usage["observed_at_unix_ms"] = endpoint + 750
+                        for name in ("cpu_logical_cores", "uptime"):
+                            following[stream][name]["observed_at_unix_ms"] = endpoint + (gap if stream == side else 750)
+                    report = self.check_capture(capture, 3 if gap < 750 else 0)
+                    if gap < 750:
+                        for name in ("cpu_logical_cores", "uptime"):
+                            self.assertIn(f"sample=2 metric={name} issue={side}_too_close", report)
+
+    def test_each_pane_must_represent_a_single_refresh(self):
+        for platform, name in (("windows", "memory_used"), ("windows", "gpu_memory_used"), *NEW_METRICS):
+            for drift in (500, 501, 86400000):
+                with self.subTest(name=name, drift=drift):
+                    capture = json.loads(fixture(platform))
+                    for side in ("agent", "reference"):
+                        capture["samples"][0][side][name]["observed_at_unix_ms"] += drift
+                    report = self.check_capture(capture, 3 if drift > 500 else 0)
+                    if drift > 500:
+                        for side in ("agent", "reference"):
+                            self.assertIn(f"sample=1 metric={name} issue={side}_pane_skew", report)
+
+    def test_three_metric_panes_enforce_the_full_timestamp_spread_on_each_side(self):
+        for platform, early, late in (("macos", "memory_used", "swap_used"),
+                                      ("windows", "cpu_logical_cores", "uptime")):
+            for side in ("agent", "reference"):
+                for spread in (500, 501):
+                    with self.subTest(platform=platform, side=side, spread=spread):
+                        capture = json.loads(fixture(platform))
+                        readings = capture["samples"][0][side]
+                        readings[early]["observed_at_unix_ms"] -= 250
+                        readings[late]["observed_at_unix_ms"] += spread - 250
+                        report = self.check_capture(capture, 3 if spread > 500 else 0)
+                        if spread > 500:
+                            self.assertIn(f"sample=1 metric={late} issue={side}_pane_skew", report)
+
+    def test_memory_total_is_positive_and_used_is_bounded(self):
+        for side in ("agent", "reference"):
+            for total in (0, 1):
+                with self.subTest(side=side, total=total):
+                    capture = json.loads(fixture())
+                    capture["samples"][0][side]["memory_total"]["value"] = total
+                    report = self.check_capture(capture, 2)
+                    self.assertIn("inconsistent physical memory readings", report)
+
+    def test_invalid_capture_returns_only_safe_diagnostics(self):
+        secret = b"private-sample-text"
+        for capture in (
+            b"{" + secret,
+            b"\xff" + secret,
+            b'{"' + secret + b'":1,"' + secret + b'":2}',
+            b"[" * 2000 + secret + b"]" * 2000,
+            fixture().replace(b'"source": "mach_cpu"', b'"source": "' + secret + b'"', 1),
+            fixture().replace(b'"source": "mach_cpu"', b'"source": "mach_cpu", "' + secret + b'":0', 1),
+            fixture().replace(b'"status": "measured"', b'"status": "estimated"', 1),
+            fixture().replace(b'"unit": "percent"', b'"unit": "bytes"', 1),
+            fixture().replace(f'"version": {CAPTURE_VERSION}'.encode(), b'"version": true', 1),
+        ):
+            with self.subTest(capture_prefix=capture[:15]):
+                report = self.check_capture(capture, 2)
+                self.assertNotIn(secret.decode(), report)
+                self.assertNotIn("1700000001000", report)
+
+    def test_invalid_numeric_types_and_bounds(self):
+        for number in (b"-1", b"100.1", b"1e10000", b"1e-99999999", b"NaN", b"Infinity", b"true", b'"5"'):
+            with self.subTest(percent=number):
+                self.check_capture(fixture().replace(b'"value": 5.25', b'"value": ' + number, 1), 2)
+        for value in (-1, True, 1.5, MAX_SAFE_INTEGER + 1):
+            with self.subTest(bytes=value):
+                capture = json.loads(fixture())
+                capture["samples"][0]["agent"]["memory_total"]["value"] = value
+                self.check_capture(capture, 2)
+        for value in (0, True, 1.5, MAX_SAFE_INTEGER + 1):
+            with self.subTest(timestamp=value):
+                capture = json.loads(fixture())
+                capture["samples"][0]["agent"]["memory_total"]["observed_at_unix_ms"] = value
+                self.check_capture(capture, 2)
+
+    def test_new_metrics_have_safe_integer_bounds(self):
+        for platform, name in NEW_METRICS:
+            minimum = 1 if name == "cpu_logical_cores" else 0
+            invalid = (minimum - 1, True, 1.0, MAX_SAFE_INTEGER + 1)
+            for side in ("agent", "reference"):
+                for value in invalid:
+                    with self.subTest(name=name, side=side, value=value):
+                        capture = json.loads(fixture(platform))
+                        capture["samples"][0][side][name]["value"] = value
+                        self.assertIn("reading value is out of range", self.check_capture(capture, 2))
+            for value in (minimum, MAX_SAFE_INTEGER):
+                with self.subTest(name=name, value=value):
+                    capture = json.loads(fixture(platform))
+                    for side in ("agent", "reference"):
+                        capture["samples"][0][side][name]["value"] = value
+                    self.check_capture(capture, 0)
+
+    def test_stdin_and_sample_count_are_bounded(self):
+        capture = fixture()
+        self.check_capture(capture.ljust(MAX_INPUT_BYTES, b" "), 0)
+        report = self.check_capture(capture.ljust(MAX_INPUT_BYTES + 1, b" "), 2)
+        self.assertIn("stdin exceeds 1 MiB", report)
+
+        capture = json.loads(capture)
+        capture["samples"] = [{}] * 257
+        self.assertIn("up to 256 samples", self.check_capture(capture, 2))
+
+
+if __name__ == "__main__":
+    unittest.main()
