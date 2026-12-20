@@ -9,42 +9,54 @@ fn run(args: &[&str]) -> Output {
 }
 
 fn json_output(args: &[&str]) -> Value {
+    json_lines(args, 1).pop().unwrap()
+}
+
+fn json_lines(args: &[&str], expected_count: usize) -> Vec<Value> {
     let output = run(args);
     assert!(output.status.success());
     assert!(output.stderr.is_empty());
-    assert_eq!(
-        output.stdout.iter().filter(|&&byte| byte == b'\n').count(),
-        1
-    );
-    serde_json::from_slice(&output.stdout).unwrap()
+    let lines = output
+        .stdout
+        .strip_suffix(b"\n")
+        .expect("JSON output must end with a newline")
+        .split(|&byte| byte == b'\n');
+    assert_eq!(lines.clone().count(), expected_count);
+    lines
+        .enumerate()
+        .map(|(index, line)| {
+            serde_json::from_slice(line)
+                .unwrap_or_else(|_| panic!("invalid JSON on output line {}", index + 1))
+        })
+        .collect()
 }
 
-#[test]
-fn once_outputs_one_snapshot_with_closed_fields_and_honest_status() {
-    let snapshot = json_output(&["agent", "--once", "--json"]);
+fn assert_snapshot(snapshot: &Value, schema: &Value) {
     let metrics = snapshot["metrics"].as_object().unwrap();
-    let schema = json_output(&["schema"]);
     let platform_schema = schema["oneOf"]
         .as_array()
         .unwrap()
         .iter()
         .find(|branch| branch["properties"]["platform"]["const"] == snapshot["platform"])
         .unwrap();
-    let schema_metrics = &platform_schema["properties"]["metrics"]["properties"];
+    let schema_metrics = platform_schema["properties"]["metrics"]["properties"]
+        .as_object()
+        .unwrap();
     assert_eq!(snapshot.as_object().unwrap().len(), 4);
-    assert_eq!(snapshot["version"], 1);
-    assert_eq!(snapshot["platform"], std::env::consts::OS);
-    assert_eq!(snapshot["agent_version"], env!("CARGO_PKG_VERSION"));
-    assert_eq!(metrics.len(), schema_metrics.as_object().unwrap().len());
+    assert!(snapshot["version"] == 1);
+    assert!(snapshot["platform"] == std::env::consts::OS);
+    assert!(snapshot["agent_version"] == env!("CARGO_PKG_VERSION"));
+    assert_eq!(metrics.len(), schema_metrics.len());
 
-    for (name, metric) in metrics {
+    for (name, metric_schema) in schema_metrics {
+        let metric = &metrics[name];
         let status = metric["status"].as_str().unwrap();
-        let branch = schema_metrics[name]["oneOf"]
+        let branch = metric_schema["oneOf"]
             .as_array()
             .unwrap()
             .iter()
             .find(|branch| branch["properties"]["status"]["const"] == status)
-            .unwrap_or_else(|| panic!("unexpected status {status} in {name}"));
+            .unwrap_or_else(|| panic!("unexpected status in {name}"));
         match status {
             "measured" | "estimated" => {
                 assert!(metric["value"].is_number());
@@ -53,7 +65,7 @@ fn once_outputs_one_snapshot_with_closed_fields_and_honest_status() {
                 if matches!(name.as_str(), "cpu_usage" | "gpu_usage") {
                     let start = metric["window_start_unix_ms"].as_u64().unwrap();
                     assert!(start > 0 && end > start);
-                    assert_eq!(metric["status"], "measured");
+                    assert!(status == "measured");
                 }
             }
             "unavailable" => {
@@ -71,16 +83,16 @@ fn once_outputs_one_snapshot_with_closed_fields_and_honest_status() {
                 .iter()
                 .all(|key| metric.get(key.as_str().unwrap()).is_some())
         );
-        assert_eq!(metric["unit"], branch["properties"]["unit"]["const"]);
+        assert!(metric["unit"] == branch["properties"]["unit"]["const"]);
         if status != "unsupported" {
-            assert_eq!(metric["source"], branch["properties"]["source"]["const"]);
+            assert!(metric["source"] == branch["properties"]["source"]["const"]);
         }
     }
 
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     {
         for name in ["cpu_logical_cores", "memory_total", "uptime"] {
-            assert_eq!(metrics[name]["status"], "measured", "{name}");
+            assert!(metrics[name]["status"] == "measured", "{name}");
         }
         assert!(matches!(
             metrics["cpu_usage"]["status"].as_str().unwrap(),
@@ -99,7 +111,7 @@ fn once_outputs_one_snapshot_with_closed_fields_and_honest_status() {
             ("thermal_state", "macos_process_info", "measured"),
             ("uptime", "macos_process_info", "measured"),
         ] {
-            assert_eq!(metrics[name]["source"], source, "{name}");
+            assert!(metrics[name]["source"] == source, "{name}");
             let status = metrics[name]["status"].as_str().unwrap();
             assert!(status == available || status == "unavailable", "{name}");
         }
@@ -111,7 +123,7 @@ fn once_outputs_one_snapshot_with_closed_fields_and_honest_status() {
         ("gpu_memory_used", "windows_pdh"),
         ("memory_used", "windows_memory"),
     ] {
-        assert_eq!(metrics[name]["source"], source, "{name}");
+        assert!(metrics[name]["source"] == source, "{name}");
         assert!(matches!(
             metrics[name]["status"].as_str().unwrap(),
             "measured" | "unavailable"
@@ -126,15 +138,65 @@ fn once_outputs_one_snapshot_with_closed_fields_and_honest_status() {
 }
 
 #[test]
-fn rejected_arguments_are_never_echoed() {
-    let output = run(&["agent", "--synthetic-sensitive-input", "--json"]);
-    assert_eq!(output.status.code(), Some(2));
-    assert!(output.stdout.is_empty());
-    assert!(
-        !String::from_utf8(output.stderr)
-            .unwrap()
-            .contains("synthetic-sensitive-input")
-    );
+fn once_outputs_one_snapshot_in_either_order() {
+    let schema = json_output(&["schema"]);
+    for args in [["agent", "--once", "--json"], ["agent", "--json", "--once"]] {
+        assert_snapshot(&json_output(&args), &schema);
+    }
+}
+
+#[test]
+fn count_outputs_two_complete_snapshots_with_independent_rate_windows() {
+    let schema = json_output(&["schema"]);
+    let snapshots = json_lines(&["agent", "--count", "2", "--json"], 2);
+    for snapshot in &snapshots {
+        assert_snapshot(snapshot, &schema);
+    }
+
+    for name in ["cpu_usage", "gpu_usage"] {
+        let first = &snapshots[0]["metrics"][name];
+        let second = &snapshots[1]["metrics"][name];
+        if first["status"] == "measured" && second["status"] == "measured" {
+            let first_end = first["observed_at_unix_ms"].as_u64().unwrap();
+            let second_start = second["window_start_unix_ms"].as_u64().unwrap();
+            assert!(first_end <= second_start, "overlapping {name} windows");
+        }
+    }
+}
+
+#[test]
+fn count_accepts_json_before_the_count_flag() {
+    let schema = json_output(&["schema"]);
+    let snapshot = json_output(&["agent", "--json", "--count", "1"]);
+    assert_snapshot(&snapshot, &schema);
+}
+
+#[test]
+fn rejected_arguments_emit_only_usage() {
+    let help = run(&["--help"]);
+    assert!(help.status.success());
+    assert!(help.stderr.is_empty());
+    assert!(help.stdout.starts_with(b"Usage: t3th3r agent"));
+    let usage = std::str::from_utf8(&help.stdout).unwrap();
+    assert!(!usage.contains("synthetic-sensitive-input"));
+
+    let invalid: &[&[&str]] = &[
+        &["agent", "--count", "0", "--json"],
+        &["agent", "--json", "--count"],
+        &["agent", "--count", "1.5", "--json"],
+        &["agent", "--count", "synthetic-sensitive-input", "--json"],
+        &["agent", "--synthetic-sensitive-input", "--json"],
+        &["agent", "--count", "1", "--count", "1", "--json"],
+        &["agent", "--count", "1", "--json", "--json"],
+        &["agent", "--count", "1", "--once", "--json"],
+        &["agent", "--once", "--count", "1", "--json"],
+    ];
+    for (index, args) in invalid.iter().enumerate() {
+        let output = run(args);
+        assert_eq!(output.status.code(), Some(2), "argument case {index}");
+        assert!(output.stdout.is_empty(), "argument case {index}");
+        assert!(output.stderr == help.stdout, "argument case {index}");
+    }
 }
 
 #[test]

@@ -1,64 +1,84 @@
 # T3TH3R
 
-T3TH3R is an MIT-licensed, local-first fleet monitor for people who run models across their own machines. Its goals are one install per node, support for heterogeneous hardware and inference servers, documented sources for hardware and subscription data, and a versioned API for optional consumers.
+T3TH3R is an [MIT-licensed](LICENSE), local-first fleet monitor for people running models on their own machines. **The current M1 build is a read-only Rust agent for one machine.** It prints hardware readings as JSON on macOS and Windows. The agent runs in the foreground without a hub, network access or elevated privileges.
 
-The fleet monitor is designed around three features.
+| Platform | What the agent can report today |
+| --- | --- |
+| macOS | CPU busy percentage, logical core count, physical RAM, estimated RAM used, swap used, awake uptime and thermal state |
+| Windows | CPU busy percentage, logical processor count, usable physical RAM, RAM used, uptime, and GPU utilization and dedicated memory used when WDDM counters are available |
+| Linux | The CLI and v1 schema work. All metric slots report `unsupported`. |
 
-- One inference-server adapter interface, with planned adapters for oMLX, LM Studio, llama.cpp, Ollama and vLLM.
-- Native macOS and Windows telemetry with Linux support planned.
-- Local hardware and inference throughput alongside documented Claude Code, Codex and vendor API usage. Measured power and throughput can feed an estimate of electricity cost per million tokens.
+Linux metrics, inference-server adapters, the fleet dashboard and optional local routing are planned. **M1 accuracy is still open.** It requires independent comparisons with Activity Monitor and Task Manager.
 
-## M1 node agent
+## Build and run
 
-With stable Rust, build and run one read-only local snapshot.
+From the repository root, use stable Rust with edition 2024 support. These commands run the source checkout.
 
 ```sh
-cargo build --locked
+cargo build --locked -j 1
 cargo run --locked -- agent --once --json
+cargo run --locked -- agent --count 60 --json
 cargo run --locked -- schema
 ```
 
-The CLI writes one JSON snapshot to stdout. The schema command exports its v1 JSON Schema, including the allowed sources and statuses for each metric on each platform. This contract is for M1 and remains subject to revision before the M5 API freeze.
+- `--once` writes one v1 snapshot to stdout and exits.
+- `--count N` takes 1 to 3600 samples in one process, sharing startup costs across the series. Use it in place of `--once`. The example emits 60 newline-delimited JSON objects and flushes each one as soon as it is ready.
+- `schema` exports the JSON Schema for an individual v1 snapshot, including valid statuses and sources for every metric on each platform.
 
-| Platform | M1 coverage |
-| --- | --- |
-| macOS | Aggregate CPU time across logical cores via Mach, logical core count, physical RAM, estimated RAM used, swap used, Foundation uptime and thermal state |
-| Windows | Processor time via PDH, logical core count, physical RAM and RAM used, uptime, and WDDM GPU usage and dedicated memory usage when the PDH samples are valid |
-| Linux | v1 snapshot with unsupported metrics |
+Successive samples start roughly one second apart. The interval includes time spent collecting readings and writing output. A slow reader can extend the run. The agent collects one sample at a time, skips any extra wait after a slow sample and stops on an output error. The count limits the number of samples, without imposing a wall-clock deadline.
 
-CPU percentages represent busy time over roughly one second. macOS RAM used estimates app memory from non-purgeable internal pages and adds wired and physical compressor pages, using the kernel's page size. Windows RAM used is OS-usable physical memory minus available physical memory. Windows GPU percentage sums distinct process contributions per physical engine, then takes the busiest engine across adapters. Dedicated memory usage sums the readings from returned adapters. Missing values, invalid readings or duplicate contributions in returned PDH rows make the affected metric unavailable. Engine totals over 100% are rejected beyond a rounding allowance of 0.000000001 percentage points. PDH can omit instances entirely, so confirm adapter coverage during physical validation. macOS thermal state uses the Foundation scale of 0 nominal, 1 fair, 2 serious and 3 critical. [Apple Activity Monitor memory guide](https://support.apple.com/guide/activity-monitor/view-memory-usage-actmntr1004/mac), [Apple vm_stat source](https://github.com/apple-oss-distributions/system_cmds/blob/main/vm_stat/vm_stat.c#L126), [Apple thermal guidance](https://developer.apple.com/archive/documentation/Performance/Conceptual/power_efficiency_guidelines_osx/RespondtoThermalStateChanges.html), [Microsoft Task Manager GPU design](https://devblogs.microsoft.com/directx/gpus-in-the-task-manager/)
+The agent stores no history. Snapshots contain a schema version, agent version, platform and 18 metric slots. They omit host, account, process and GPU identifiers. Readings and timestamps can still reveal patterns of activity. Keep any redirected output private.
 
-The macOS uptime metric counts time awake since the last restart. The Windows uptime metric includes time spent asleep. [Apple systemUptime](https://developer.apple.com/documentation/foundation/processinfo/systemuptime), [Microsoft GetTickCount64](https://learn.microsoft.com/en-us/windows/win32/api/sysinfoapi/nf-sysinfoapi-gettickcount64)
+## Read a snapshot
 
-| Metric status | JSON |
+| Status | Fields and meaning |
 | --- | --- |
 | `measured` | Value, unit, native source and observation time |
 | `estimated` | Value, unit, source of inputs and observation time |
-| `unavailable` | Unit, attempted source and attempt time |
-| `unsupported` | Unit and a null source |
+| `unavailable` | Unit, attempted source and attempt time. The collector could not obtain a valid reading. |
+| `unsupported` | Unit and a null source. This platform has no collector for the metric. |
 
-Times are Unix milliseconds. Measured `cpu_usage` and `gpu_usage` include `window_start_unix_ms` and use `observed_at_unix_ms` as the window end. Windows takes those timestamps from PDH collections. Point readings carry their observation time. Consumers can subtract an observation time from the current time to compute age. Missing readings omit the value. GPU capacity, temperature, watts, fan speed, and memory pressure are currently unsupported. macOS GPU readings and Windows swap are also unsupported. macOS swap usage can be unavailable under sandbox restrictions. [Microsoft PDH timestamps](https://learn.microsoft.com/en-us/windows/win32/api/pdh/nf-pdh-pdhcollectquerydatawithtime)
+Missing readings omit the value. A measured zero is a real reading. Times are Unix milliseconds. Measured `cpu_usage` and `gpu_usage` include `window_start_unix_ms` and `observed_at_unix_ms` for the start and end of the rate window. Point readings include only the observation time. An unsuccessful attempt uses `attempted_at_unix_ms`.
 
-The agent opens no listeners, makes no network requests, and uses native APIs without elevation. Snapshot fields are limited to platform, version, metric values, sources, units and timestamps. It includes no node, account, process, GPU or host identifiers. M1 runs standalone. The hub, dashboard, inference adapters, account usage and optional Monad integration are future milestones. The Claude and ChatGPT apps lack a documented direct usage API for this project. Planned plan-window coverage uses Claude Code and Codex.
+### macOS
 
-## Verification
+- CPU usage is the busy share of Mach CPU ticks across logical cores. RAM used estimates app memory from non-purgeable internal pages, then adds wired and physical compressor pages using the kernel page size. See [Activity Monitor memory definitions](https://support.apple.com/guide/activity-monitor/view-memory-usage-actmntr1004/mac) and [Apple’s vm_stat source](https://github.com/apple-oss-distributions/system_cmds/blob/main/vm_stat/vm_stat.c).
+- [Uptime](https://developer.apple.com/documentation/foundation/processinfo/systemuptime) counts time awake since the last restart. [Thermal state](https://developer.apple.com/documentation/foundation/processinfo/thermalstate-swift.enum) uses 0 for nominal, 1 for fair, 2 for serious and 3 for critical.
+- A sandbox can block the swap query. GPU metrics are unsupported on macOS.
 
-The verification scripts require Python 3.12 or later. The JSON Schema check also uses Node.js 22 or later. Install the locked validation dependencies with `npm ci --prefix scripts --ignore-scripts --no-audit --no-fund`. With a populated npm cache, add `--offline`.
+### Windows
+
+- CPU usage measures processor busy time. Windows builds and Task Manager views can differ in how they calculate utilization. The agent timestamps rate readings using [PDH collection times](https://learn.microsoft.com/en-us/windows/win32/api/pdh/nf-pdh-pdhcollectquerydatawithtime). RAM used is OS-usable physical memory minus available memory. [Uptime](https://learn.microsoft.com/en-us/windows/win32/api/sysinfoapi/nf-sysinfoapi-gettickcount64) includes time asleep.
+- GPU usage sums distinct process contributions per physical engine and reports the busiest engine across adapters. Dedicated memory used sums the returned adapters. See [Microsoft’s Task Manager GPU design](https://devblogs.microsoft.com/directx/gpus-in-the-task-manager/).
+- Invalid readings, missing values or duplicate contributions in returned PDH rows make the affected metric unavailable. Engine totals above 100% are rejected beyond a rounding allowance of 0.000000001 percentage points. PDH can omit entire instances. Confirm adapter coverage during physical validation. Windows swap is unsupported.
+
+GPU memory capacity and wired limit, memory pressure, power, temperature and fan speed are unsupported on all platforms in M1.
+
+## Verify the build
+
+The [CI workflow](.github/workflows/ci.yml) builds and tests on macOS, Windows and Linux. At the [initial M1 merge](https://github.com/AaronCx/t3th3r/pull/1), [all three native jobs and the blocked-source check passed](https://github.com/AaronCx/t3th3r/actions/runs/50682419380). The Windows runner exercised native CPU, memory and GPU readings. Counter availability varies by hardware, driver and permissions.
+
+For local verification, use Python 3.12 or later and Node.js 22 or later with npm. The full sequence below uses a POSIX shell. Build once to populate the Rust dependency cache before using `--offline`. The npm command installs the locked schema validator dependencies with lifecycle scripts disabled.
 
 ```sh
+npm ci --prefix scripts --ignore-scripts --no-audit --no-fund
 cargo fmt --all -- --check
 cargo build --offline --locked --workspace -j 1
 cargo clippy --offline --locked --workspace --all-targets -j 1 -- -D warnings
-cargo test --offline --locked --workspace -j 1
+cargo test --offline --locked --workspace -j 1 -- --test-threads=1
 python3 -B -m unittest discover -s scripts
 python3 -B scripts/check_blocked_sources.py
 node scripts/check_snapshot_schema.cjs
 ```
 
-Once the locked Rust crates are cached, the Rust checks can run offline. The workflow runs Rust checks, native JSON Schema validation and synthetic comparisons on macOS, Windows and Linux. The blocked-source check on Linux scans project code and workflow files for known disallowed credential, private-backend, browser-session and terminal scraping references.
+The Python tests cover the observer and offline comparison tools using synthetic captures. The blocked-source check scans project code and build files for known private-backend, stored-credential, browser-session and terminal-scraping references. The schema check validates a native snapshot and synthetic examples.
 
-M1 acceptance requires aligned physical macOS and Windows comparisons within 5% of Activity Monitor and Task Manager. The [accuracy procedure](docs/m1-accuracy.md) describes how to mark two UI refreshes in one terminal with `scripts/capture_m1_accuracy.py`, compare a private capture offline and interpret the error and timing summaries. The helper keeps readings in memory by default. Synthetic comparisons, physical observations and hosted CI are separate gates.
+## What’s next
+
+The next gate is **within 5% of the corresponding UI readings** on both macOS and Windows. The [M1 accuracy procedure](docs/m1-accuracy.md) covers the one-terminal observer, aligned idle and steady samples, equivalent UI definitions and offline replay. The observer uses independent one-shot calls and keeps readings in memory by default. Its comparison file uses format v2. Agent snapshots remain v1. Synthetic fixtures, CI and resource checks cannot establish physical accuracy.
+
+After acceptance, the roadmap includes a hub and dashboard, Linux collectors and adapters for oMLX, LM Studio, llama.cpp, Ollama and vLLM. Other planned work includes optional local inference routing, vendor API spending and electricity cost estimates where measured power and throughput are available. The standalone agent has no provider or account integration. Planned subscription readings would use documented Claude Code and Codex interfaces. Direct usage from the Claude and ChatGPT apps is outside that coverage. A versioned API for optional consumers is planned for M5.
 
 ## Prior art
 
-macmon demonstrates Apple Silicon telemetry. Ollama Herd explores fleet management for Ollama. exo explores distributed inference across devices. [macmon](https://github.com/vladkens/macmon), [Ollama Herd](https://github.com/geeks-accelerator/ollama-herd), [exo](https://github.com/exo-explore/exo)
+[macmon](https://github.com/vladkens/macmon) demonstrates Apple Silicon telemetry. [Ollama Herd](https://github.com/geeks-accelerator/ollama-herd) explores fleet management for local inference. [exo](https://github.com/exo-explore/exo) explores distributed inference across devices.
