@@ -55,19 +55,23 @@ fn cpu_percent(start: [u32; 4], end: [u32; 4]) -> Option<f64> {
     (total > 0).then(|| 100.0 * busy as f64 / total as f64)
 }
 
+// Activity Monitor's Memory Used: installed RAM without free or file-backed
+// pages. RAM reserved before the kernel starts and purgeable memory count as
+// used. XNU's free count includes speculative pages, which are also file
+// backed, so take them out of it to subtract them once.
 #[cfg(any(target_os = "macos", test))]
 fn used_bytes(
-    internal: u32,
-    purgeable: u32,
-    wired: u32,
-    compressed: u32,
+    total_bytes: u64,
+    free: u32,
+    speculative: u32,
+    file_backed: u32,
     page_size: u64,
 ) -> Option<u64> {
     if page_size == 0 {
         return None;
     }
-    let app = u64::from(internal.checked_sub(purgeable)?);
-    (app + u64::from(wired) + u64::from(compressed)).checked_mul(page_size)
+    let unused = u64::from(free.checked_sub(speculative)?) + u64::from(file_backed);
+    total_bytes.checked_sub(unused.checked_mul(page_size)?)
 }
 
 #[cfg(test)]
@@ -113,12 +117,26 @@ mod tests {
     }
 
     #[test]
-    fn memory_excludes_purgeable_and_counts_physical_compressor_pages() {
-        assert_eq!(used_bytes(120, 20, 10, 15, 16384), Some(125 * 16384));
-        assert_eq!(used_bytes(120, 20, 10, 15, 4096), Some(125 * 4096));
-        assert_eq!(used_bytes(20, 20, 0, 0, 16384), Some(0));
-        assert_eq!(used_bytes(120, 20, 10, 15, 0), None);
-        assert_eq!(used_bytes(1, 2, 0, 0, 4096), None);
-        assert_eq!(used_bytes(2, 0, 0, 0, u64::MAX), None);
+    fn memory_used_is_everything_except_free_and_file_backed_pages() {
+        // 100 pages of RAM: 4 reserved before the kernel starts, 20 wired,
+        // 15 in the compressor, 32 anonymous (2 of them purgeable), 22 file
+        // backed and 7 free. The kernel's free count also includes the 3
+        // speculative pages, which are file backed too.
+        let page = 16384;
+        assert_eq!(
+            used_bytes(100 * page, 10, 3, 22, page),
+            Some((4 + 20 + 15 + 32) * page)
+        );
+        assert_eq!(used_bytes(100 * 4096, 10, 3, 22, 4096), Some(71 * 4096));
+        assert_eq!(used_bytes(100 * page, 0, 0, 0, page), Some(100 * page));
+        assert_eq!(used_bytes(100 * page, 100, 0, 0, page), Some(0));
+    }
+
+    #[test]
+    fn memory_rejects_impossible_page_counts() {
+        assert_eq!(used_bytes(100 * 4096, 10, 3, 22, 0), None);
+        assert_eq!(used_bytes(100 * 4096, 2, 3, 22, 4096), None);
+        assert_eq!(used_bytes(100 * 4096, 80, 0, 21, 4096), None);
+        assert_eq!(used_bytes(u64::MAX, 2, 0, 0, u64::MAX), None);
     }
 }

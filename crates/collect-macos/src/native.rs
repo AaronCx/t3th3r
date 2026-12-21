@@ -369,19 +369,16 @@ impl Collector for MacosCollector {
             metrics.gpu_wired_limit = configured_wired_limit(setting, unix_ms());
         }
         let used = host.as_ref().and_then(|host| {
+            let total = total()?;
             let page_size = host.page_size()?;
             let vm = host.memory()?;
-            let used = super::used_bytes(
-                vm.internal_page_count,
-                vm.purgeable_count,
-                vm.wire_count,
-                vm.compressor_page_count,
+            super::used_bytes(
+                total,
+                vm.free_count,
+                vm.speculative_count,
+                vm.external_page_count,
                 page_size,
-            )?;
-            match &metrics.memory_total {
-                Metric::Measured { value, .. } if used > *value => None,
-                _ => Some(used),
-            }
+            )
         });
         let at = unix_ms();
         metrics.memory_used = match used {
