@@ -49,6 +49,26 @@ pub(super) struct Thermals {
     pub fan_rpm: Sensor,
 }
 
+/// NTSTATUS STATUS_NOT_SUPPORTED.
+pub(super) const NOT_SUPPORTED: i32 = 0xC000_00BB_u32 as i32;
+
+impl Thermals {
+    pub fn from_queries(
+        index: u32,
+        caps: Result<Caps, i32>,
+        data: Result<Performance, i32>,
+    ) -> Self {
+        match (caps, data) {
+            (Ok(caps), Ok(data)) => data.thermals(index, &caps),
+            (Err(NOT_SUPPORTED), Err(NOT_SUPPORTED)) => Self {
+                temperature_deci_c: Sensor::Absent,
+                fan_rpm: Sensor::Absent,
+            },
+            _ => Self::default(),
+        }
+    }
+}
+
 impl Caps {
     pub fn request(index: u32) -> Self {
         Self {
@@ -77,21 +97,25 @@ impl Performance {
         if self.index != index || caps.index != index {
             return Thermals::default();
         }
-        // Neither the power state flag nor the damage threshold says whether a
-        // sensor works. A discrete card can keep the flag at 0 under full load,
+        // Neither the power state flag nor a missing limit says that a sensor
+        // is broken. A discrete card can keep the flag at 0 under full load,
         // and an integrated GPU can report a temperature without a threshold.
-        // Use a broad sanity bound for deci-Celsius instead.
-        let temperature_deci_c = match self.temperature_deci_c {
-            0 => Sensor::Absent,
-            value @ 1..=2000 => Sensor::Reading(value),
+        // A sensor is absent only if its reading and its limit are both zero.
+        let temperature_deci_c = match (caps.temperature_max, self.temperature_deci_c) {
+            (0, 0) => Sensor::Absent,
+            // A broad sanity bound for deci-Celsius.
+            (_, value @ 1..=2000) => Sensor::Reading(value),
             _ => Sensor::Unknown,
         };
-        // Without a rated maximum there is no fan. With one, zero is a stopped
-        // fan. The measured speed can pass the rated maximum.
-        const MAX_RPM: u32 = u16::MAX as u32;
+        // With a rated maximum, zero is a stopped fan. The measured speed can
+        // pass the rated maximum. u16::MAX is a common marker for no value.
+        const MAX_RPM: u32 = u16::MAX as u32 - 1;
         let fan_rpm = match (caps.max_fan_rpm, self.fan_rpm) {
-            (0, _) => Sensor::Absent,
-            (1..=MAX_RPM, value @ 0..=MAX_RPM) => Sensor::Reading(value),
+            (0, 0) => Sensor::Absent,
+            (0, value @ 1..=MAX_RPM) => Sensor::Reading(value),
+            (rated @ 1..=MAX_RPM, value @ 0..=MAX_RPM) if value <= rated * 2 => {
+                Sensor::Reading(value)
+            }
             _ => Sensor::Unknown,
         };
         Thermals {
@@ -154,12 +178,23 @@ mod tests {
     }
 
     #[test]
-    fn zero_temperature_means_no_sensor_and_an_impossible_one_is_unknown() {
-        let (mut data, caps) = fixture();
-        for (reading, expected) in [(0, Absent), (2001, Unknown), (u32::MAX, Unknown)] {
+    fn a_sensor_is_absent_only_if_reading_and_limit_agree() {
+        let (mut data, mut caps) = fixture();
+        for (reading, threshold, expected) in [
+            (0, 0, Absent),
+            // A card that has a threshold also has a sensor.
+            (0, 1100, Unknown),
+            (0, u32::MAX, Unknown),
+            (2001, 1100, Unknown),
+            (u32::MAX, 0, Unknown),
+        ] {
             data.temperature_deci_c = reading;
+            caps.temperature_max = threshold;
             let actual = data.thermals(2, &caps);
-            assert_eq!(actual.temperature_deci_c, expected);
+            assert_eq!(
+                actual.temperature_deci_c, expected,
+                "{reading}, {threshold}"
+            );
             assert_eq!(actual.fan_rpm, Reading(1300));
         }
     }
@@ -168,15 +203,20 @@ mod tests {
     fn stopped_and_missing_fans_are_told_apart_without_hiding_temperature() {
         let (mut data, mut caps) = fixture();
         for (rpm, limit, expected) in [
+            (0, 0, Absent),
+            // A turning fan exists, even if the driver states no maximum.
+            (1300, 0, Reading(1300)),
             (0, 2500, Reading(0)),
             (2500, 2500, Reading(2500)),
             // A rated maximum is not a ceiling on the measured speed.
             (2501, 2500, Reading(2501)),
-            (65_535, 2500, Reading(65_535)),
-            (0, 0, Absent),
-            (65_536, 2500, Unknown),
+            (5000, 2500, Reading(5000)),
+            (5001, 2500, Unknown),
+            // Drivers use the largest 16-bit number for a missing value.
+            (65_535, 0, Unknown),
+            (65_535, 60_000, Unknown),
             (u32::MAX, 2500, Unknown),
-            (1300, 65_536, Unknown),
+            (1300, 65_535, Unknown),
             (1300, u32::MAX, Unknown),
         ] {
             data.fan_rpm = rpm;
@@ -184,6 +224,37 @@ mod tests {
             let actual = data.thermals(2, &caps);
             assert_eq!(actual.fan_rpm, expected, "{rpm} of {limit}");
             assert_eq!(actual.temperature_deci_c, Reading(657));
+        }
+    }
+
+    #[test]
+    fn a_driver_without_sensor_support_has_no_sensors_and_a_failed_query_is_unknown() {
+        const ACCESS_DENIED: i32 = 0xC000_0022_u32 as i32;
+        let absent = Thermals {
+            temperature_deci_c: Absent,
+            fan_rpm: Absent,
+        };
+        let caps = |status: Option<i32>| status.map_or(Ok(fixture().1), Err);
+        let data = |status: Option<i32>| status.map_or(Ok(fixture().0), Err);
+        let good = Thermals::from_queries(2, caps(None), data(None));
+        assert_eq!(good.temperature_deci_c, Reading(657));
+        for (first, second, expected) in [
+            (Some(NOT_SUPPORTED), Some(NOT_SUPPORTED), absent),
+            (Some(NOT_SUPPORTED), None, Thermals::default()),
+            (None, Some(NOT_SUPPORTED), Thermals::default()),
+            (
+                Some(ACCESS_DENIED),
+                Some(ACCESS_DENIED),
+                Thermals::default(),
+            ),
+            (
+                Some(NOT_SUPPORTED),
+                Some(ACCESS_DENIED),
+                Thermals::default(),
+            ),
+        ] {
+            let actual = Thermals::from_queries(2, caps(first), data(second));
+            assert_eq!(actual, expected, "{first:?} {second:?}");
         }
     }
 }

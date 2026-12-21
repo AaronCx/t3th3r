@@ -348,12 +348,12 @@ fn platform_schema(platform: Platform) -> Value {
         Platform::Windows => {
             gpu["title"] = json!("Busiest GPU engine utilization");
             gpu["description"] = json!(
-                "Highest utilization percentage of any physical GPU engine over the measured window. The busiest engine may serve graphics, video or other work. Do not compare with macOS non-OFF residency. This cannot establish compute saturation or justify workload placement."
+                "Highest utilization percentage of any physical GPU engine over the measured window. The busiest engine may serve graphics, video or other work. A single window can read low, because Windows books work when it ends. Do not compare with macOS non-OFF residency. This cannot establish compute saturation or justify workload placement."
             );
             let fan = &mut metrics["properties"]["fan_speed"];
             fan["title"] = json!("Highest main GPU fan speed");
             fan["description"] = json!(
-                "Highest main fan speed in RPM across the eligible physical GPUs that have a fan, at the end of the WDDM query pass. Zero means every fan is stopped. This excludes system fans."
+                "Highest main fan speed in RPM across the eligible physical GPUs that have a fan, at the end of the WDDM query pass. Zero means that none of these main fans reports any speed. This excludes system fans."
             );
         }
         Platform::Linux => {}
@@ -422,7 +422,7 @@ mod tests {
         assert_eq!(gpu_fans["title"], "Highest main GPU fan speed");
         for (slot, phrase) in [
             (system_fans, "nonempty set"),
-            (gpu_fans, "Zero means every fan is stopped"),
+            (gpu_fans, "none of these main fans reports any speed"),
         ] {
             assert!(slot["description"].as_str().unwrap().contains(phrase));
             let value = &slot["oneOf"][1]["properties"]["value"];
