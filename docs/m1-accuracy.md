@@ -25,7 +25,7 @@ The agent queries dedicated capacity per physical GPU using WDDM 2.2 or later. A
 
 ### Supplemental macOS checks
 
-Keep awake uptime, thermal state, logical core count, memory pressure, the GPU wired limit, GPU non-OFF residency and estimated GPU power outside the Activity Monitor score. These slots lack an established equivalent numeric reading in that UI. The observer omits them from comparison files. Unsupported slots have no value to compare.
+Keep awake uptime, thermal state, logical core count, memory pressure, the GPU wired limit, GPU non-OFF residency, estimated GPU power and system fan speed outside the Activity Monitor score. These slots lack an established equivalent numeric reading in that UI. The observer omits them from comparison files. Unsupported slots have no value to compare.
 
 Use `node scripts/check_snapshot_schema.cjs` after the build and dependency setup in the [README](../README.md). It checks the v1 contract and reports supplemental availability separately. For an optional local cross-check, compare the same revision's `agent --once --json` privately against read-only queries immediately before and after the run. If a signal changes during the window, leave the observation unconfirmed. Do not change settings or generate memory pressure for this check.
 
@@ -51,6 +51,14 @@ The v1 `gpu_usage` field with source `macos_ioreport` measures non-OFF residency
 Use the same two-sample procedure above. If either estimate is missing, report an incomplete timing check. For each available estimate, require `estimated`, `watts`, `macos_ioreport`, a nonnegative value and an increasing window from `window_start_unix_ms` to `observed_at_unix_ms`. Consecutive windows must not overlap. A schema pass alone says nothing about numerical agreement.
 
 For an independent audit of the calculation, use just the `GPU Energy` total in `Energy Model`. Require one Simple counter with no subgroup, the same provider and channel at both reads, and the numeric unit and label for nanojoules. Do not add other GPU, memory or component channels. Divide the integer energy difference by the elapsed publication time in nanoseconds. Each update must be within 20 ms of its read and both the read and publication intervals must be 750–1500 ms. Reject stale timestamps, resets and partial pairs. Keep only aggregate results and no identifiers. This verifies the conversion, without establishing physical power accuracy.
+
+#### System fan speed on native Apple Silicon
+
+Check `fan_speed` separately in the same two private snapshots. A complete check needs two `measured` results from `macos_smc`, each with unit `rpm`, an integer from 0 to 65,535 and an increasing point timestamp. A missing reading makes the check incomplete. Keep this field out of the v3 score. Activity Monitor has no established equivalent. Windows measures a different set of fans.
+
+The collector requires one AppleSMC keys endpoint and the same fan count (1–10) at both ends of a pass lasting at most 100 ms, including time asleep. For each reported fan it requires both actual and maximum RPM in the supported float format. The maximum must be 1–65,535 RPM. Actual RPM must be zero or at least 0.5 and no higher than that fan's maximum. The agent rounds the highest actual reading to the nearest integer, with halves rounding up. A zero fan count leaves the slot unavailable. A reported speed alone cannot establish physical motion.
+
+Use the schema check for availability and format only. Do not adjust fans, enumerate controller keys or retain fan details for this check.
 
 ### Supplemental Windows GPU temperature
 

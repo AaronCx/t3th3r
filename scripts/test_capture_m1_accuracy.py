@@ -379,6 +379,7 @@ class CaptureTests(unittest.TestCase):
                 metrics["gpu_wired_limit"] = dict(point, value=7340032)
                 metrics["gpu_usage"] = dict(metrics["cpu_usage"], source="macos_ioreport", value=73.421)
                 metrics["gpu_power"] = dict(metrics["gpu_usage"], status="estimated", unit="watts", value=12.367)
+                metrics["fan_speed"] = dict(point, unit="rpm", source="macos_smc", value=1739)
             else:
                 metrics["gpu_wired_limit"] = {
                     "unit": "bytes", "source": "macos_sysctl", "status": "unavailable",
@@ -389,17 +390,26 @@ class CaptureTests(unittest.TestCase):
                     "attempted_at_unix_ms": point["observed_at_unix_ms"],
                 }
                 metrics["gpu_power"] = dict(metrics["gpu_usage"], unit="watts")
-        with tempfile.TemporaryDirectory() as directory:
+                metrics["fan_speed"] = {
+                    "unit": "rpm", "source": "macos_smc", "status": "unavailable",
+                    "attempted_at_unix_ms": point["observed_at_unix_ms"],
+                }
+        with tempfile.TemporaryDirectory() as directory, patch.object(observer, "uuid4") as unique:
+            # The printed filename must never randomly contain a tested RPM.
+            unique.return_value.hex = "a" * 32
             folder = Path(directory)
             out, err = self.run_session("macos", lines, snapshots, ticks, folder=folder)
             path, = folder.glob("m1-macos-*.json")
             saved = path.read_text(encoding="utf-8")
-            for sample in json.loads(saved)["samples"]:
+            capture = json.loads(saved)
+            self.assertEqual(capture["version"], 3)
+            for sample in capture["samples"]:
                 for side in ("agent", "reference"):
                     self.assertEqual(set(sample[side]), {"cpu_usage", "memory_total", "memory_used", "swap_used"})
             for text in (saved, out, err):
                 for field in ("memory_pressure", "gpu_wired_limit", "system_default", "7340032",
-                              "gpu_usage", "macos_ioreport", "73.421", "gpu_power", "watts", "12.367"):
+                              "gpu_usage", "macos_ioreport", "73.421", "gpu_power", "watts", "12.367",
+                              "fan_speed", "macos_smc", "rpm", "1739"):
                     self.assertNotIn(field, text)
 
     def test_windows_gpu_zero_capacity_is_a_measured_point(self):

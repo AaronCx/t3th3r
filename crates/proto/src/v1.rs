@@ -37,6 +37,7 @@ pub enum Source {
     MacosSysctl,
     MacosProcessInfo,
     MacosIoreport,
+    MacosSmc,
     WindowsPdh,
     WindowsD3dkmt,
     WindowsMemory,
@@ -211,7 +212,7 @@ metric_slots! {
     package_power: f64 => Watts;
     temperature: f64 => Celsius, Windows(WindowsD3dkmt, Measured);
     thermal_state: u64 => Level, Macos(MacosProcessInfo, Measured);
-    fan_speed: u64 => Rpm, Windows(WindowsD3dkmt, Measured);
+    fan_speed: u64 => Rpm, Macos(MacosSmc, Measured), Windows(WindowsD3dkmt, Measured);
 }
 
 #[derive(Debug, Serialize)]
@@ -264,6 +265,9 @@ fn metric_schema(
         Unit::Percent => json!({"type": "number", "minimum": 0, "maximum": 100}),
         Unit::Watts => json!({"type": "number", "minimum": 0}),
         Unit::Celsius => json!({"type": "number", "minimum": 0.1, "maximum": 200}),
+        Unit::Rpm if platform == Platform::Macos => {
+            json!({"type": "integer", "minimum": 0, "maximum": u16::MAX})
+        }
         Unit::Rpm => json!({"type": "integer", "minimum": 1, "maximum": u32::MAX - 1}),
         Unit::Level if matches!(observation, Observation::Pressure) => {
             json!({"type": "integer", "minimum": 0, "maximum": 2})
@@ -338,11 +342,21 @@ fn platform_schema(platform: Platform) -> Value {
             power["description"] = json!(
                 "Watts estimated from the Apple Energy Model GPU Energy counter over its publication interval. Window timestamps mark the two reads. This excludes other component estimates and cannot establish package or wall power."
             );
+            let fan = &mut metrics["properties"]["fan_speed"];
+            fan["title"] = json!("Highest reported system fan speed");
+            fan["description"] = json!(
+                "Highest Apple Silicon SMC reading across all reported system fans, rounded to whole RPM at the end of the pass. Zero requires a complete reading from a nonempty set. This cannot establish physical blade motion or GPU fan speed."
+            );
         }
         Platform::Windows => {
             gpu["title"] = json!("Busiest GPU engine utilization");
             gpu["description"] = json!(
                 "Highest utilization percentage of any physical GPU engine over the measured window. The busiest engine may serve graphics, video or other work. Do not compare with macOS non-OFF residency. This cannot establish compute saturation or justify workload placement."
+            );
+            let fan = &mut metrics["properties"]["fan_speed"];
+            fan["title"] = json!("Highest main GPU fan speed");
+            fan["description"] = json!(
+                "Highest main fan speed in RPM across all eligible physical GPUs at the end of the WDDM query pass. Zero is ambiguous and yields unavailable. This excludes system fans."
             );
         }
         Platform::Linux => {}
@@ -398,6 +412,23 @@ mod tests {
             assert!(description.contains("non-OFF"));
             assert!(description.contains("compute saturation"));
             assert!(description.contains("workload placement"));
+        }
+    }
+
+    #[test]
+    fn fan_schema_keeps_system_and_gpu_sensors_separate() {
+        let mac = platform_schema(Platform::Macos);
+        let windows = platform_schema(Platform::Windows);
+        let system_fans = &mac["properties"]["metrics"]["properties"]["fan_speed"];
+        let gpu_fans = &windows["properties"]["metrics"]["properties"]["fan_speed"];
+        assert_eq!(system_fans["title"], "Highest reported system fan speed");
+        assert_eq!(gpu_fans["title"], "Highest main GPU fan speed");
+        for (slot, phrase, minimum) in [
+            (system_fans, "nonempty set", 0),
+            (gpu_fans, "Zero is ambiguous", 1),
+        ] {
+            assert!(slot["description"].as_str().unwrap().contains(phrase));
+            assert_eq!(slot["oneOf"][1]["properties"]["value"]["minimum"], minimum);
         }
     }
 
