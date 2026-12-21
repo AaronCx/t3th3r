@@ -33,7 +33,8 @@ jobs:
           $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
           $env:T3TH3R_VCVARS64 = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -find 'VC\Auxiliary\Build\vcvars64.bat'
           if (-not $env:T3TH3R_VCVARS64) { throw 'MSVC x64 tools were not found' }
-          cmd.exe --% /d /c call "%T3TH3R_VCVARS64%" && cl.exe /nologo /std:c++17 /Zs scripts\check_windows_sdk.cpp
+          # Keep both commands in the same shell so cl inherits the SDK environment.
+          cmd.exe /d /c 'call "%T3TH3R_VCVARS64%" && cl.exe /nologo /std:c++17 /Zs scripts\check_windows_sdk.cpp'
       - uses: actions/setup-node@v4
         with:
           node-version: '22'

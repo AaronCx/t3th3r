@@ -436,8 +436,8 @@ class AccuracyCheckTests(unittest.TestCase):
         self.assertIn("sample=1 metric=gpu_memory_used issue=unavailable", report)
 
     def test_gpu_capacity_requires_its_own_source_and_point_shape(self):
-        secret = "private-capacity-source"
-        for source in ("windows_pdh", secret, None):
+        synthetic_invalid_source = "synthetic-invalid-capacity-source"
+        for source in ("windows_pdh", synthetic_invalid_source, None):
             for status in ("measured", "unavailable"):
                 with self.subTest(source=source, status=status):
                     capture = json.loads(fixture("windows"))
@@ -448,7 +448,7 @@ class AccuracyCheckTests(unittest.TestCase):
                         del reading["value"]
                     report = self.check_capture(capture, 2)
                     self.assertIn("unexpected agent metric unit or source", report)
-                    self.assertNotIn(secret, report)
+                    self.assertNotIn(synthetic_invalid_source, report)
         for side in ("agent", "reference"):
             with self.subTest(side=side):
                 capture = json.loads(fixture("windows"))
