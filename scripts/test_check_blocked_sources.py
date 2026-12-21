@@ -1,10 +1,32 @@
 import os
 from pathlib import Path
+import shutil
+import subprocess
+import sys
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
 from check_blocked_sources import MAX_FILE_BYTES, check, diagnostic
+
+
+SCRIPT = Path(__file__).with_name("check_blocked_sources.py")
+BLOCKED = "document" + ".cookie"
+
+
+def write(root, files):
+    for name, source in files.items():
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(source if isinstance(source, bytes) else source.encode("utf-8"))
+
+
+def scan(files):
+    """Check exactly these files in a temporary folder, without Git."""
+    with TemporaryDirectory() as directory:
+        root = Path(directory)
+        write(root, files)
+        return check(root, list(files))
 
 
 class GuardTests(unittest.TestCase):
@@ -18,32 +40,29 @@ class GuardTests(unittest.TestCase):
             "tmux send-" + "keys /usage",
             "sendline('/" + "status')",
         ]
-        with TemporaryDirectory() as directory:
-            root = Path(directory)
-            (root / "crates").mkdir()
-            (root / "crates/fixture.rs").write_text("\n".join(examples), encoding="utf-8")
-            results = check(root)
+        results = scan({"crates/fixture.rs": "\n".join(examples)})
         self.assertEqual([line for _, line, _ in results], list(range(1, len(examples) + 1)))
         self.assertEqual({path for path, _, _ in results}, {"crates/fixture.rs"})
         self.assertTrue(all(example not in str(results) for example in examples))
 
-    def test_allows_public_usage_paths_and_ignores_documentation(self):
-        with TemporaryDirectory() as directory:
-            root = Path(directory)
-            (root / "crates").mkdir()
-            (root / "crates/fixture.rs").write_text("/organization/usage/completions\n", encoding="utf-8")
-            (root / "crates/README.md").write_text(".credentials" + ".json", encoding="utf-8")
-            self.assertEqual(check(root), [])
+    def test_allows_public_usage_paths(self):
+        self.assertEqual(scan({"crates/fixture.rs": "/organization/usage/completions\n"}), [])
+
+    def test_skips_only_the_listed_documents_and_the_check_itself(self):
+        skipped = (
+            "README.md", "CLAUDE.md", "LICENSE", "docs/usage.md", "docs/guides/usage.md",
+            "scripts/check_blocked_sources.py", "scripts/test_check_blocked_sources.py",
+        )
+        checked = (
+            "crates/README.md", "crates/usage/docs/usage.md", "docs/example.sh", "web/LICENSE",
+            "crates/check_blocked_sources.py", "Cargo.lock", "scripts/package-lock.json",
+        )
+        violations = scan(dict.fromkeys(skipped + checked, BLOCKED))
+        self.assertEqual({path for path, _, _ in violations}, set(checked))
 
     def test_checks_windows_scripts_actions_and_cargo_config(self):
         paths = ("scripts/.fixture.ps1", ".github/actions/fixture.yml", ".cargo/config.toml")
-        with TemporaryDirectory() as directory:
-            root = Path(directory)
-            for name in paths:
-                path = root / name
-                path.parent.mkdir(parents=True)
-                path.write_text("document" + ".cookie", encoding="utf-8")
-            self.assertEqual({path for path, _, _ in check(root)}, set(paths))
+        self.assertEqual({path for path, _, _ in scan(dict.fromkeys(paths, BLOCKED))}, set(paths))
 
     def test_checks_root_code_build_files_and_standard_source_directories(self):
         paths = (
@@ -52,29 +71,57 @@ class GuardTests(unittest.TestCase):
             "crates/demo/build.toml", "crates/demo/.cargo/config.toml", "scripts/build.yml",
             "web/build.yaml",
         )
-        with TemporaryDirectory() as directory:
-            root = Path(directory)
-            for name in paths:
-                path = root / name
-                path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_text("document" + ".cookie", encoding="utf-8")
-            self.assertEqual({path for path, _, _ in check(root)}, set(paths))
+        self.assertEqual({path for path, _, _ in scan(dict.fromkeys(paths, BLOCKED))}, set(paths))
 
-    def test_ignores_data_private_files_and_dependency_caches(self):
+    def test_checks_every_folder_name_and_file_type(self):
         paths = (
-            ".credentials" + ".json", "settings.json", "tests/fixtures/snapshot.json",
-            "crates/demo/settings.toml", "scripts/log.yaml", "web/example-data.yml",
-            "scripts/data/import.py", "scripts/private/setup.sh", "scripts/.aws/fixture.py",
-            "scripts/.git/hooks/build.sh", "scripts/target/build.rs",
-            "scripts/node_modules/dependency/index.js", "scripts/.venv/lib/fixture.py",
+            "crates/usage/src/credentials/mod.rs", "crates/usage/src/secrets/keychain.rs",
+            "crates/hub/src/data/mod.rs", "crates/usage/src/vendor/mod.rs", "crates/build/src/target/mod.rs",
+            "packages/client/src/index.ts", "tools/usage.py", "scripts/data/import.py",
+            "scripts/private/setup.sh", "scripts/shim", "scripts/setup.zsh", "scripts/log.yaml",
+            "web/index.html", "web/src/Usage.svelte", "web/src/Usage.vue", "web/src/x.mts", "web/src/x.cts",
+            "crates/usage/src/endpoints.json", "crates/demo/settings.toml", "settings.json",
+            "tests/fixtures/snapshot.json", ".claude/settings.json", ".codex/hook.sh",
         )
+        self.assertEqual({path for path, _, _ in scan(dict.fromkeys(paths, BLOCKED))}, set(paths))
+
+    def test_checks_text_that_is_not_utf8(self):
+        files = {
+            "scripts/little.ps1": BLOCKED.encode("utf-16"),
+            "scripts/big.ps1": BLOCKED.encode("utf-16-be"),
+            "scripts/latin.py": b"# caf\xe9\n" + BLOCKED.encode("ascii"),
+        }
+        self.assertEqual(scan(files), [
+            ("scripts/big.ps1", 1, "browser session or page scraping"),
+            ("scripts/latin.py", 2, "browser session or page scraping"),
+            ("scripts/little.ps1", 1, "browser session or page scraping"),
+        ])
+
+    @unittest.skipUnless(shutil.which("git"), "requires Git")
+    def test_checks_what_git_tracks_and_leaves_local_files_alone(self):
+        tracked = ("crates/hub/src/data/mod.rs", "web/na\u00efve name.svelte")
+        local = (".credentials" + ".json", "target/build.rs", "scripts/node_modules/dependency/index.js")
         with TemporaryDirectory() as directory:
             root = Path(directory)
-            for name in paths:
-                path = root / name
-                path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_bytes(b"\xff")
-            self.assertEqual(check(root), [])
+            write(root, dict.fromkeys(tracked + local, BLOCKED))
+            subprocess.run(["git", "init", "-q", directory], check=True)
+            subprocess.run(["git", "-C", directory, "add", "--", *tracked], check=True)
+            self.assertEqual({path for path, _, _ in check(root)}, set(tracked))
+
+    def test_fails_when_the_tracked_files_cannot_be_listed(self):
+        with TemporaryDirectory() as directory:
+            write(Path(directory), {"crates/fixture.rs": BLOCKED})
+            with self.assertRaisesRegex(OSError, "tracked files"):
+                check(Path(directory))
+
+    def test_runs_without_git_when_given_a_file_list(self):
+        env = {**os.environ, "PATH": ""}
+        for names, code in ((["crates/agent/src/main.rs"], 0), ([], 1)):
+            with self.subTest(names=names):
+                result = subprocess.run([sys.executable, "-B", str(SCRIPT), *names], env=env,
+                                        capture_output=True, text=True, check=False, timeout=30)
+                self.assertEqual(result.returncode, code, result.stderr)
+                self.assertEqual("could not read project source" in result.stderr, bool(code))
 
     def test_rejects_multiline_terminal_commands_at_their_start(self):
         commands = (
@@ -85,15 +132,10 @@ class GuardTests(unittest.TestCase):
             "tmux send-" + "keys\n    -t fixture\n    /usage",
             "send" + "line(\n    '/status\\r\\n'\n)",
         )
-        with TemporaryDirectory() as directory:
-            root = Path(directory)
-            for index, command in enumerate(commands):
-                name = f"fixture_{index}.rs"
-                (root / name).write_bytes(f"fixture\n{command}\n".encode("utf-8"))
-            self.assertEqual(
-                check(root),
-                [(f"fixture_{index}.rs", 2, "terminal usage scraping") for index in range(len(commands))],
-            )
+        self.assertEqual(
+            scan({f"fixture_{index}.rs": f"fixture\n{command}\n" for index, command in enumerate(commands)}),
+            [(f"fixture_{index}.rs", 2, "terminal usage scraping") for index in range(len(commands))],
+        )
 
     def test_allows_normal_urls_near_terminal_references(self):
         paths = (
@@ -103,17 +145,11 @@ class GuardTests(unittest.TestCase):
         )
         source = "\n".join("send" + f"line(\n    '{path}'\n)" for path in paths)
         source += "\n" + "capture-" + "pane\npublic_endpoint = '/status'\n"
-        with TemporaryDirectory() as directory:
-            root = Path(directory)
-            (root / "fixture.py").write_text(source, encoding="utf-8")
-            self.assertEqual(check(root), [])
+        self.assertEqual(scan({"fixture.py": source}), [])
 
     def test_allows_repeated_continuations_without_a_slash_command(self):
         source = "send" + "line(\n" + ".,\n" * 100 + ")"
-        with TemporaryDirectory() as directory:
-            root = Path(directory)
-            (root / "fixture.py").write_text(source, encoding="utf-8")
-            self.assertEqual(check(root), [])
+        self.assertEqual(scan({"fixture.py": source}), [])
 
     def test_rejects_linked_sources_and_oversized_files(self):
         with TemporaryDirectory() as directory:
@@ -124,51 +160,40 @@ class GuardTests(unittest.TestCase):
             target.touch()
             (source / "linked.rs").symlink_to(target)
             with self.assertRaisesRegex(OSError, "regular file"):
-                check(root)
-        with TemporaryDirectory() as directory:
-            root = Path(directory)
-            source = root / "crates"
-            source.mkdir()
-            (source / "large.rs").write_bytes(b"x" * (MAX_FILE_BYTES + 1))
-            with self.assertRaisesRegex(OSError, "scan limit"):
-                check(root)
+                check(root, ["crates/linked.rs"])
+        with self.assertRaisesRegex(OSError, "scan limit"):
+            scan({"crates/large.rs": b"x" * (MAX_FILE_BYTES + 1)})
 
-    def test_rejects_linked_source_roots(self):
+    def test_rejects_a_listed_file_that_is_missing(self):
+        with TemporaryDirectory() as directory:
+            with self.assertRaisesRegex(OSError, "regular file"):
+                check(Path(directory), ["crates/missing.rs"])
+
+    def test_rejects_linked_source_directories(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)
-            target = root / "unused"
-            target.mkdir()
-            (root / ".github").symlink_to(target, target_is_directory=True)
-            with self.assertRaisesRegex(OSError, "linked source root"):
-                check(root)
+            write(root, {"unused/fixture.yml": ""})
+            (root / ".github").symlink_to(root / "unused", target_is_directory=True)
+            with self.assertRaisesRegex(OSError, "linked source directory"):
+                check(root, [".github/fixture.yml"])
 
     def test_rejects_junctions_before_reading_their_contents(self):
-        cases = (
-            (".", "linked source root"),
-            (".cargo", "linked source root"),
-            (".github", "linked source root"),
-            (".github/workflows", "linked source root"),
-            ("src", "linked source root"),
-            ("src/nested", "linked source directory"),
-        )
-        for relative, message in cases:
+        for relative in (".", ".cargo", ".github", ".github/workflows", "src", "src/nested"):
             with self.subTest(relative=relative), TemporaryDirectory() as directory:
                 root = Path(directory)
                 junction = root / relative
-                junction.mkdir(parents=True, exist_ok=True)
-                (junction / "fixture.rs").write_bytes(b"\xff")
+                write(root, {f"{relative}/deeper/fixture.rs": BLOCKED})
                 with patch.object(Path, "is_junction", lambda path: path == junction):
-                    with self.assertRaisesRegex(OSError, message):
-                        check(root)
+                    with self.assertRaisesRegex(OSError, "linked source directory"):
+                        check(root, [f"{relative}/deeper/fixture.rs"])
 
-    def test_ignores_junctions_in_excluded_directories(self):
+    def test_ignores_junctions_that_hold_no_listed_file(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)
             junction = root / "scripts/node_modules"
-            junction.mkdir(parents=True)
-            (junction / "fixture.js").write_bytes(b"\xff")
+            write(root, {"scripts/node_modules/fixture.js": BLOCKED, "scripts/fixture.js": ""})
             with patch.object(Path, "is_junction", lambda path: path == junction):
-                self.assertEqual(check(root), [])
+                self.assertEqual(check(root, ["scripts/fixture.js"]), [])
 
     @unittest.skipUnless(hasattr(os, "mkfifo"), "requires named pipes")
     def test_rejects_nonregular_source_files(self):
@@ -176,7 +201,7 @@ class GuardTests(unittest.TestCase):
             root = Path(directory)
             os.mkfifo(root / "source.py")
             with self.assertRaisesRegex(OSError, "regular file"):
-                check(root)
+                check(root, ["source.py"])
 
     def test_diagnostic_escapes_filename_line_breaks_and_workflow_markers(self):
         message = diagnostic("crates/fixture\n::notice::##[notice]text.rs", 1, "stored credentials")
