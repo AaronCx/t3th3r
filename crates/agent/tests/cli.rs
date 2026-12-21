@@ -397,6 +397,11 @@ fn rejected_arguments_emit_only_usage() {
         &["agent", "--count", "1", "--json", "--json"],
         &["agent", "--count", "1", "--once", "--json"],
         &["agent", "--once", "--count", "1", "--json"],
+        &["agent", "--count", "1", "--json", "--on-mark"],
+        &["agent", "--on-mark", "--json"],
+        &["agent", "--once", "--json", "--on-mark", "--on-mark"],
+        #[cfg(not(windows))]
+        &["agent", "--once", "--json", "--on-mark"],
     ];
     for (index, args) in invalid.iter().enumerate() {
         let output = run(args);

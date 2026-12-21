@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+from threading import Event
 import time
 from uuid import uuid4
 
@@ -36,6 +37,8 @@ BYTE_UNITS = {
 }
 MAX_SNAPSHOT_BYTES = 64 * 1024
 AGENT_TIMEOUT_SECONDS = 5
+READY = b"ready\n"
+MARK_TIMEOUT_SECONDS = 60
 TEMPERATURE_PAIRS = 3
 
 
@@ -171,15 +174,64 @@ def remaining_timeout(started):
     return max(0, AGENT_TIMEOUT_SECONDS - elapsed)
 
 
+def start_on_mark(agent, reader):
+    # Only the child pipes use a worker. Keep both UI marks on the same
+    # terminal thread, and never pass a reference timestamp to the agent.
+    started = time.monotonic()
+    pending = reader.submit(agent.stderr.read, len(READY))
+    if pending.result(timeout=remaining_timeout(started)) != READY:
+        raise gate.InputError("local agent did not signal readiness")
+    ready_at = time.monotonic()
+    start = mark("Ready. Enter at the first refresh within 60 seconds.")
+    if time.monotonic() - ready_at >= MARK_TIMEOUT_SECONDS:
+        raise Incomplete
+    if agent.stdin.write(b"G") != 1:
+        raise gate.InputError("local agent could not start")
+    agent.stdin.flush()
+    agent.stdin.close()
+    return start
+
+
+def second_mark(agent, reader, on_mark):
+    label = "Enter at the next refresh. Remember the displayed readings."
+    if not on_mark:
+        return mark(label)
+
+    # A console read can wait indefinitely. Keep it on the main thread, but
+    # bound a stalled child's lifetime even if the operator steps away.
+    marked = Event()
+
+    def guard_child():
+        limit = gate.MAX_WINDOW_MS / 1000 + AGENT_TIMEOUT_SECONDS
+        if not marked.wait(limit) and agent.poll() is None:
+            agent.kill()
+            agent.wait(timeout=AGENT_TIMEOUT_SECONDS)
+            raise gate.InputError("local agent stalled before the second mark")
+
+    guard = reader.submit(guard_child)
+    try:
+        return mark(label)
+    finally:
+        marked.set()
+        guard.result()
+
+
 def marked_snapshot(platform, *, points_only):
     binary = ROOT / "target" / "debug" / ("t3th3r.exe" if platform == "windows" else "t3th3r")
-    start = mark("Enter at the first refresh.")
+    command = [str(binary), "agent", "--once", "--json"]
+    on_mark = platform == "windows" and not points_only
+    if on_mark:
+        command.append("--on-mark")
+    else:
+        start = mark("Enter at the first refresh.")
+    control = subprocess.PIPE if on_mark else subprocess.DEVNULL
     with subprocess.Popen(
-        [str(binary), "agent", "--once", "--json"], cwd=ROOT,
-        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+        command, cwd=ROOT, stdin=control, stdout=subprocess.PIPE, stderr=control,
     ) as agent, ThreadPoolExecutor(max_workers=1) as reader:
         try:
-            end = mark("Enter at the next refresh. Remember the displayed readings.")
+            if on_mark:
+                start = start_on_mark(agent, reader)
+            end = second_mark(agent, reader, on_mark)
             # Point readings retain only the second mark. Check their interval now.
             if points_only and not gate.MIN_WINDOW_MS <= end - start <= gate.MAX_WINDOW_MS:
                 raise Incomplete
@@ -192,6 +244,10 @@ def marked_snapshot(platform, *, points_only):
                 raise gate.InputError("agent response too large")
             if agent.wait(timeout=remaining_timeout(started)):
                 raise gate.InputError("local agent failed")
+            if on_mark:
+                extra = reader.submit(agent.stderr.read, 1)
+                if extra.result(timeout=remaining_timeout(started)):
+                    raise gate.InputError("unexpected local agent response")
         finally:
             if agent.poll() is None:
                 agent.kill()

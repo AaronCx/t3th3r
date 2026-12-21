@@ -12,6 +12,7 @@ from unittest.mock import MagicMock, patch
 
 import capture_m1_accuracy as observer
 import check_m1_accuracy as gate
+import check_windows_timing as timing
 
 
 class Terminal(io.StringIO):
@@ -78,21 +79,115 @@ def temperature_session():
     return lines, snapshots, ticks
 
 
+class WindowsTimingTests(unittest.TestCase):
+    def probe(self, snapshots, expected, ticks=None):
+        # Use the real two-mark path and gate, substituting only the clock and
+        # the subprocess output. No terminal, native calls or scored references.
+        # The timed Enter and the observer each consult the clock.
+        clock = iter(tick for tick in (ticks or session("windows")[2]) for _ in range(2))
+        records = iter(snapshots)
+
+        def measured_snapshot(platform, *, points_only):
+            self.assertEqual(platform, "windows")
+            self.assertFalse(points_only)
+            first, second = observer.mark("first"), observer.mark("second")
+            return first, second, json.dumps(next(records)).encode()
+
+        with (
+            patch.object(sys, "argv", ["check_windows_timing.py"]),
+            patch.object(sys, "platform", "win32"),
+            patch.object(observer, "marked_snapshot", side_effect=measured_snapshot) as launch,
+            patch.object(timing.time, "sleep"),
+            patch.object(timing.time, "time_ns", side_effect=clock),
+            redirect_stdout(io.StringIO()) as out, redirect_stderr(io.StringIO()) as err,
+        ):
+            self.assertEqual(timing.main(), expected)
+        if expected == 0:
+            self.assertEqual(launch.call_count, 6)
+        for text in ("private-extra", "1700000000000", "4294967296"):
+            self.assertNotIn(text, out.getvalue() + err.getvalue())
+        return out.getvalue()
+
+    def test_native_probe_checks_both_rate_endpoints_even_on_the_last_trial(self):
+        for name in ("cpu_usage", "gpu_usage"):
+            for offset in (250, 251, 270, -1):
+                with self.subTest(name=name, offset=offset):
+                    _, snapshots, ticks = session("windows")
+                    last = snapshots[5]["metrics"][name]
+                    start = ticks[10] // 1_000_000
+                    last.update(window_start_unix_ms=start + offset, observed_at_unix_ms=start + offset + 1000)
+                    out = self.probe(snapshots, 0 if offset == 250 else 1)
+                    if offset == 250:
+                        self.assertIn(f"{name} aligned 6/6", out)
+                    else:
+                        self.assertIn(f"{name} mistimed 1/6", out)
+            _, snapshots, ticks = session("windows")
+            snapshots[0]["metrics"][name]["observed_at_unix_ms"] = ticks[1] // 1_000_000 + 251
+            self.probe(snapshots, 1)
+
+    def test_native_probe_distinguishes_absent_and_partial_gpu_coverage(self):
+        _, snapshots, _ = session("windows")
+        for index, snapshot in enumerate(snapshots[:6]):
+            reading = snapshot["metrics"]["gpu_usage"]
+            snapshot["metrics"]["gpu_usage"] = {
+                "status": "unavailable", "source": "windows_pdh", "unit": "percent",
+                "attempted_at_unix_ms": reading["observed_at_unix_ms"],
+            }
+            if index == 0:
+                self.probe(snapshots, 1)
+        out = self.probe(snapshots, 0)
+        self.assertIn("cpu_usage aligned 6/6", out)
+        self.assertIn("gpu_usage unverified 0/6", out)
+
+    def test_native_probe_enforces_pane_span_and_point_spacing(self):
+        for point_name, rate_name in (("uptime", "cpu_usage"), ("gpu_memory_used", "gpu_usage")):
+            for span in (500, 501):
+                with self.subTest(point=point_name, span=span):
+                    _, snapshots, ticks = session("windows")
+                    metrics = snapshots[0]["metrics"]
+                    end = ticks[1] // 1_000_000
+                    metrics[point_name]["observed_at_unix_ms"] = end + 500
+                    metrics[rate_name]["observed_at_unix_ms"] = end + 500 - span
+                    self.probe(snapshots, 0 if span == 500 else 1)
+
+            for gap in (0, 749, 750):
+                with self.subTest(point=point_name, gap=gap):
+                    _, snapshots, ticks = session("windows")
+                    # Adjacent, disjoint rate windows. Move just one point in
+                    # each pane within its allowed individual and pane skews.
+                    ticks[2:4] = [ticks[1], ticks[1] + 1_000_000_000]
+                    for index in (0, 1):
+                        start = ticks[2 * index] // 1_000_000
+                        metrics = snapshots[index]["metrics"]
+                        for metric in metrics.values():
+                            if "observed_at_unix_ms" in metric:
+                                metric["observed_at_unix_ms"] = start + 1000
+                            if "window_start_unix_ms" in metric:
+                                metric["window_start_unix_ms"] = start
+                        metrics[point_name]["observed_at_unix_ms"] = ticks[1] // 1_000_000 + 500 + index * gap
+                    self.probe(snapshots, 0 if gap == 750 else 1, ticks)
+
+
 class CaptureTests(unittest.TestCase):
     def run_session(self, platform, lines, snapshots, ticks, *, folder=None, code=0, flags=(), launches=None):
         stdout, stderr = io.StringIO(), Terminal()
         tty = Terminal("\n".join(lines) + "\n")
         processes = []
         events = []
+        expected_sequences = []
+        rate_panes = ("CPU", "GPU")
+        panes = tuple(gate.PANES[platform])
 
         def launch(command, **kwargs):
             suffix = "t3th3r.exe" if platform == "windows" else "t3th3r"
+            pane = panes[len(processes) // gate.MIN_CPU_PAIRS % len(panes)]
+            on_mark = platform == "windows" and not flags and pane in rate_panes
             self.assertEqual(command, [
                 str(observer.ROOT / "target" / "debug" / suffix), "agent", "--once", "--json",
-            ])
+            ] + (["--on-mark"] if on_mark else []))
             self.assertEqual(kwargs["cwd"], observer.ROOT)
-            self.assertIs(kwargs["stdin"], subprocess.DEVNULL)
-            self.assertIs(kwargs["stderr"], subprocess.DEVNULL)
+            self.assertIs(kwargs["stdin"], subprocess.PIPE if on_mark else subprocess.DEVNULL)
+            self.assertIs(kwargs["stderr"], subprocess.PIPE if on_mark else subprocess.DEVNULL)
             self.assertIs(kwargs["stdout"], subprocess.PIPE)
             self.assertFalse(kwargs.get("shell"))
             data = json.dumps(snapshots[len(processes)]).encode()
@@ -107,6 +202,26 @@ class CaptureTests(unittest.TestCase):
                 return data[:limit]
 
             agent.stdout.read.side_effect = read
+            if on_mark:
+                def read_stderr(limit):
+                    if limit == 6:
+                        events.append("ready")
+                        return b"ready\n"
+                    self.assertEqual(limit, 1)
+                    return b""
+
+                def trigger(data):
+                    self.assertEqual(data, b"G")
+                    events.append("trigger")
+                    return len(data)
+
+                agent.stderr.read.side_effect = read_stderr
+                agent.stdin.write.side_effect = trigger
+                agent.stdin.flush.side_effect = lambda: events.append("flush")
+                agent.stdin.close.side_effect = lambda: events.append("close")
+                expected_sequences.extend(["launch", "ready", "mark", "trigger", "flush", "close", "mark", "read"])
+            else:
+                expected_sequences.extend(["mark", "launch", "mark", "read"])
             processes.append(agent)
             events.append("launch")
             return agent
@@ -130,7 +245,7 @@ class CaptureTests(unittest.TestCase):
         ):
             actual = observer.main()
         self.assertEqual(actual, code, (stdout.getvalue(), stderr.getvalue()))
-        self.assertEqual(events, ["mark", "launch", "mark", "read"] * len(processes))
+        self.assertEqual(events, expected_sequences)
         if launches is not None:
             self.assertEqual(len(processes), launches)
         elif code != 2:
@@ -139,6 +254,10 @@ class CaptureTests(unittest.TestCase):
             process.kill.assert_not_called()
             process.__exit__.assert_called_once()
             self.assertTrue(0 <= process.wait.call_args.kwargs["timeout"] <= 5)
+            if process.stdin.write.called:
+                self.assertEqual([args for args, _ in process.stderr.read.call_args_list], [(6,), (1,)])
+            else:
+                process.stderr.read.assert_not_called()
         for raw in ("private-extra", "1700000000000", "17179869184", "9079869184", "4294967296"):
             self.assertNotIn(raw, stdout.getvalue() + stderr.getvalue())
         return stdout.getvalue(), stderr.getvalue()
@@ -705,6 +824,8 @@ class CaptureTests(unittest.TestCase):
         agent = MagicMock()
         agent.__enter__.return_value = agent
         agent.stdout.read.return_value = b"private-extra"
+        agent.stderr.read.side_effect = [b"ready\n", b""]
+        agent.stdin.write.return_value = 1
         agent.poll.return_value = agent.wait.return_value = 1
         with (
             patch.object(observer, "mark", side_effect=[1, 1001]),
@@ -714,6 +835,161 @@ class CaptureTests(unittest.TestCase):
             observer.observe("windows", "GPU")
         agent.kill.assert_not_called()
         agent.__exit__.assert_called_once()
+
+    def test_windows_rate_marks_ignore_cold_start_and_keep_native_windows(self):
+        _, snapshots, ticks = session("windows")
+        for pane, index, readings in (
+            ("CPU", 0, ("5", "1:00:00:00", "8")),
+            ("GPU", 2 * gate.MIN_CPU_PAIRS, ("10", "500 MB", "4 GiB")),
+        ):
+            with self.subTest(pane=pane):
+                start, end = (tick // 1_000_000 for tick in ticks[2 * index:2 * index + 2])
+                now = start - 3000
+                agent = MagicMock()
+                agent.__enter__.return_value = agent
+                agent.poll.return_value = agent.wait.return_value = 0
+                agent.stdout.read.return_value = json.dumps(snapshots[index]).encode()
+                agent.stdin.write.return_value = 1
+
+                def read_stderr(limit):
+                    nonlocal now
+                    if limit == 6:
+                        now += 3000
+                        return b"ready\n"
+                    self.assertEqual(limit, 1)
+                    return b""
+
+                def refresh_time():
+                    nonlocal now
+                    marked = now
+                    now += 1000
+                    return marked * 1_000_000
+
+                agent.stderr.read.side_effect = read_stderr
+                with (
+                    patch.object(observer, "prompt", side_effect=["", "", *readings]),
+                    patch.object(observer.time, "time_ns", side_effect=refresh_time),
+                    patch.object(observer.subprocess, "Popen", return_value=agent),
+                ):
+                    selected, reference = observer.observe("windows", pane)
+                names = gate.PANES["windows"][pane]
+                self.assertEqual(selected, {name: snapshots[index]["metrics"][name] for name in names})
+                usage_name = f"{pane.lower()}_usage"
+                usage = reference[usage_name]
+                self.assertEqual((usage["window_start_unix_ms"], usage["observed_at_unix_ms"]), (start, end))
+                for name in set(names) - {usage_name}:
+                    self.assertEqual(reference[name]["observed_at_unix_ms"], end)
+                    self.assertNotIn("window_start_unix_ms", reference[name])
+
+    def test_windows_rate_abort_before_trigger_reaps_prepared_child(self):
+        for cause in ("cancelled", "expired"):
+            agent = MagicMock()
+            agent.__enter__.return_value = agent
+            agent.poll.return_value = None
+            agent.stderr.read.return_value = b"ready\n"
+            elapsed = 0
+
+            def first_mark(_):
+                nonlocal elapsed
+                if cause == "cancelled":
+                    raise observer.Incomplete
+                elapsed = 60
+                return 1000
+
+            with (
+                self.subTest(cause=cause),
+                patch.object(observer.subprocess, "Popen", return_value=agent),
+                patch.object(observer.time, "monotonic", side_effect=lambda: elapsed),
+                patch.object(observer, "mark", side_effect=first_mark) as mark,
+                self.assertRaises(observer.Incomplete),
+            ):
+                observer.marked_snapshot("windows", points_only=False)
+            self.assertEqual(mark.call_count, 1)
+            agent.stdin.write.assert_not_called()
+            agent.stdout.read.assert_not_called()
+            agent.kill.assert_called_once()
+            agent.__exit__.assert_called_once()
+
+    def test_windows_rate_readiness_failure_never_prompts_or_triggers(self):
+        for pane in ("CPU", "GPU"):
+            for failure, code in (
+                (b"wrong!", 2), (b"ready", 2), (b"", 2),
+                (TimeoutError("private-extra"), 2), (KeyboardInterrupt(), 3),
+            ):
+                agent = MagicMock()
+                agent.__enter__.return_value = agent
+                agent.poll.return_value = None
+                agent.stderr.read.side_effect = [failure]
+                with (
+                    self.subTest(pane=pane, failure=failure),
+                    patch.object(sys, "argv", ["capture", "--save"]),
+                    patch.object(sys, "stdin", Terminal()),
+                    patch.dict(observer.PLATFORMS, {sys.platform: "windows"}),
+                    patch.object(observer, "private_directory"),
+                    patch.object(observer, "save_capture") as save,
+                    patch.object(observer, "collect", side_effect=lambda platform: observer.observe(platform, pane)),
+                    patch.object(observer, "mark") as mark,
+                    patch.object(observer, "transcribe") as transcribe,
+                    patch.object(observer.subprocess, "Popen", return_value=agent),
+                    redirect_stdout(io.StringIO()) as out, redirect_stderr(Terminal()) as err,
+                ):
+                    self.assertEqual(observer.main(), code)
+                    self.assertEqual(out.getvalue(), "")
+                    self.assertIn("INCOMPLETE" if code == 3 else "INVALID", err.getvalue())
+                    for private in ("wrong!", "private-extra", "Traceback", str(observer.ROOT)):
+                        self.assertNotIn(private, err.getvalue())
+                    mark.assert_not_called()
+                    transcribe.assert_not_called()
+                    save.assert_not_called()
+                agent.stderr.read.assert_called_once_with(6)
+                agent.stdin.write.assert_not_called()
+                agent.stdout.read.assert_not_called()
+                agent.kill.assert_called_once()
+                agent.__exit__.assert_called_once()
+
+    def test_windows_rate_failures_after_readiness_cannot_be_scored(self):
+        for pane in ("CPU", "GPU"):
+            for problem, code in (("uncertain", 3), ("trigger", 2), ("extra stderr", 2), ("exit", 2)):
+                agent = MagicMock()
+                agent.__enter__.return_value = agent
+                agent.poll.return_value = None
+                agent.wait.return_value = 0
+                agent.stdin.write.return_value = 1
+                agent.stdout.read.return_value = b"private-extra"
+                agent.stderr.read.side_effect = [b"ready\n", b"s" if problem == "extra stderr" else b""]
+                second = observer.Incomplete() if problem == "uncertain" else 1001
+                if problem == "trigger":
+                    agent.stdin.write.side_effect = BrokenPipeError("private-extra")
+                elif problem == "exit":
+                    agent.poll.return_value = agent.wait.return_value = 1
+                with (
+                    self.subTest(pane=pane, problem=problem),
+                    patch.object(sys, "argv", ["capture"]),
+                    patch.object(sys, "stdin", Terminal()),
+                    patch.dict(observer.PLATFORMS, {sys.platform: "windows"}),
+                    patch.object(observer, "collect", side_effect=lambda platform: observer.observe(platform, pane)),
+                    patch.object(observer, "mark", side_effect=[1, second]),
+                    patch.object(observer, "selected_metrics") as validate,
+                    patch.object(observer, "transcribe") as transcribe,
+                    patch.object(observer.subprocess, "Popen", return_value=agent),
+                    redirect_stdout(io.StringIO()) as out, redirect_stderr(Terminal()) as err,
+                ):
+                    self.assertEqual(observer.main(), code)
+                    self.assertEqual(out.getvalue(), "")
+                    self.assertIn("INCOMPLETE" if code == 3 else "INVALID", err.getvalue())
+                    for private in ("private-extra", "Traceback", str(observer.ROOT)):
+                        self.assertNotIn(private, err.getvalue())
+                    validate.assert_not_called()
+                    transcribe.assert_not_called()
+                agent.stdin.write.assert_called_once_with(b"G")
+                if problem in ("uncertain", "trigger"):
+                    agent.stdout.read.assert_not_called()
+                    agent.stderr.read.assert_called_once_with(6)
+                if problem == "exit":
+                    agent.kill.assert_not_called()
+                else:
+                    agent.kill.assert_called_once()
+                agent.__exit__.assert_called_once()
 
     def test_pipe_bounds_and_timeout_with_real_synthetic_children(self):
         popen = subprocess.Popen
@@ -748,6 +1024,100 @@ class CaptureTests(unittest.TestCase):
                     self.assertEqual(reference["cpu_usage"]["value"], 5)
                 self.assertIsNotNone(children[-1].returncode)
                 self.assertTrue(children[-1].stdout.closed)
+
+    def test_stalled_child_exits_while_the_second_prompt_is_unanswered(self):
+        popen = subprocess.Popen
+        source = ("import sys, time\n"
+                  "sys.stderr.buffer.write(b'ready\\n')\n"
+                  "sys.stderr.buffer.flush()\n"
+                  "sys.stdin.buffer.read(2)\n"
+                  "time.sleep(10)")
+        child = None
+
+        def launch(command, **kwargs):
+            nonlocal child
+            child = popen([sys.executable, "-I", "-B", "-c", source], **kwargs)
+            return child
+
+        def delayed_mark(_):
+            if not child.stdin.closed:
+                return 1000
+            try:
+                child.wait(timeout=4)
+            except subprocess.TimeoutExpired:
+                self.fail("child still running at unanswered second prompt")
+            return 5000
+
+        with (
+            patch.object(observer.subprocess, "Popen", side_effect=launch),
+            patch.object(observer, "mark", side_effect=delayed_mark) as mark,
+            patch.object(observer, "AGENT_TIMEOUT_SECONDS", 1),
+            self.assertRaises(gate.InputError),
+        ):
+            observer.marked_snapshot("windows", points_only=False)
+        self.assertIsNotNone(child.returncode)
+        self.assertEqual(mark.call_count, 2)
+
+    def test_windows_rate_pipes_with_real_synthetic_children(self):
+        popen = subprocess.Popen
+        _, snapshots, _ = session("windows")
+        payload = json.dumps(snapshots[0])
+        source = """
+import sys
+import time
+
+mode, payload = sys.argv[1:]
+if mode == "partial readiness":
+    sys.stderr.buffer.write(b"re")
+    sys.stderr.buffer.flush()
+    time.sleep(3)
+    raise SystemExit(1)
+
+sys.stderr.buffer.write(b"ready\\n")
+sys.stderr.buffer.flush()
+if sys.stdin.buffer.read(2) != b"G":
+    raise SystemExit(1)
+if mode == "hung snapshot":
+    time.sleep(3)
+elif mode == "oversized snapshot":
+    print("x" * 131072)
+else:
+    print(payload)
+"""
+        for pane, mode, error in (
+            ("CPU", "sample", None), ("GPU", "sample", None),
+            ("CPU", "partial readiness", TimeoutError),
+            ("GPU", "hung snapshot", TimeoutError),
+            ("GPU", "oversized snapshot", gate.InputError),
+        ):
+            child = None
+
+            def synthetic_child(command, **kwargs):
+                nonlocal child
+                self.assertEqual(command[1:], ["agent", "--once", "--json", "--on-mark"])
+                child = popen([sys.executable, "-I", "-B", "-c", source, mode, payload], **kwargs)
+                return child
+
+            readings = ("5", "1:00:00:00", "8") if pane == "CPU" else ("10", "500 MB", "4 GiB")
+            with (
+                self.subTest(pane=pane, mode=mode),
+                patch.object(observer, "mark", side_effect=[1700000000000, 1700000001000]) as mark,
+                patch.object(observer, "prompt", side_effect=readings),
+                patch.object(observer, "AGENT_TIMEOUT_SECONDS", 0.5 if error is TimeoutError else 5),
+                patch.object(observer.subprocess, "Popen", side_effect=synthetic_child),
+            ):
+                if error:
+                    with self.assertRaises(error):
+                        observer.observe("windows", pane)
+                else:
+                    selected, reference = observer.observe("windows", pane)
+                    name = f"{pane.lower()}_usage"
+                    self.assertEqual(selected[name], snapshots[0]["metrics"][name])
+                    self.assertEqual(reference[name]["observed_at_unix_ms"], 1700000001000)
+                self.assertEqual(mark.call_count, 0 if mode == "partial readiness" else 2)
+                self.assertIsNotNone(child.returncode)
+                for stream in (child.stdin, child.stdout, child.stderr):
+                    self.assertTrue(stream.closed)
 
     def test_absent_or_uncertain_observation_is_incomplete(self):
         for line in ("?", ""):
