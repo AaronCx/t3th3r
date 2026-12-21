@@ -122,7 +122,7 @@ fn main() -> ExitCode {
             {
                 return usage_error();
             }
-            let Ok(snapshot) = NativeCollector.collect_after(|| {
+            let Ok(snapshot) = NativeCollector::default().collect_after(|| {
                 wait_for_mark(io::stdin(), io::stderr(), Duration::from_secs(60))
             }) else {
                 return ExitCode::FAILURE;
@@ -135,9 +135,9 @@ fn main() -> ExitCode {
             };
             #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
             {
-                #[cfg(target_os = "macos")]
+                #[cfg(any(target_os = "macos", target_os = "windows"))]
                 let collector = NativeCollector::default();
-                #[cfg(not(target_os = "macos"))]
+                #[cfg(not(any(target_os = "macos", target_os = "windows")))]
                 let collector = NativeCollector;
                 write_samples(io::stdout().lock(), count, &collector, wait_for_next_sample)
             }

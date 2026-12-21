@@ -10,6 +10,7 @@ use t3th3r_proto::v1::{Metric, Snapshot, Source, Unit, unix_ms};
 use crate::gpu::{
     EngineTime, EngineTimes, Inventory, busiest_engine, dedicated_memory, engine_shares,
 };
+use crate::nvml::Nvml;
 use crate::{kmt, metric, pdh, pdh_array, physical_memory};
 
 const ALL_PROCESSOR_GROUPS: u16 = 0xffff;
@@ -320,6 +321,7 @@ fn gpu_dedicated_bytes(counter: NonNull<c_void>, inventory: &Inventory) -> Optio
 
 pub(super) fn collect<E>(
     mut snapshot: Snapshot,
+    nvml: &OnceCell<Option<Nvml>>,
     start: impl FnOnce() -> Result<(), E>,
 ) -> Result<Snapshot, E> {
     let cpu = Counter::open(CPU_TIME, cpu_percent);
@@ -365,7 +367,6 @@ pub(super) fn collect<E>(
         Source::WindowsD3dkmt,
         *at_ms,
     );
-
     let mut memory = MemoryStatus {
         length: size_of::<MemoryStatus>() as u32,
         ..MemoryStatus::default()
@@ -394,5 +395,10 @@ pub(super) fn collect<E>(
         Source::WindowsTickCount,
         unix_ms(),
     );
+
+    // Last, because the first driver query can take a while and must not delay
+    // the readings above.
+    let watts = nvml.get_or_init(Nvml::open).as_ref().and_then(Nvml::watts);
+    snapshot.metrics.gpu_power = metric(watts, Unit::Watts, Source::WindowsNvml, unix_ms());
     Ok(snapshot)
 }

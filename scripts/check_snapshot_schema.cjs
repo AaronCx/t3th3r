@@ -259,6 +259,13 @@ const supplementalMetrics = [
     invalidValues: [-1, 0, 0.09, 200.1, "65.7"],
   },
   {
+    name: "gpu_power",
+    platform: "windows",
+    sources: { source: "windows_nvml", wrongSource: "windows_d3dkmt" },
+    measuredValues: [8.25, 0, 285, 1400.5],
+    invalidValues: [-0.1, "8.25", null, true],
+  },
+  {
     name: "fan_speed",
     platform: "windows",
     measuredValues: [1200, 0, maxFanSpeed],
