@@ -4,6 +4,7 @@ import shutil
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+import time
 import unittest
 from unittest.mock import patch
 
@@ -118,6 +119,12 @@ class GuardTests(unittest.TestCase):
             'claude "/status"',
             "echo /usage | claude",
             "codex exec --json '/status'",
+            "claude --output-format json -p /usage",
+            'claude --model opus -p "/usage"',
+            "codex exec -m gpt-5.1 --json '/status'",
+            # Typed in long after the launch line.
+            'child = launch()\n' + "child.expect(PROMPT)\n" * 10 + 'child.send("/usage")',
+            "pty.send( b'/status' )",
         ))
 
     def test_allows_documented_interfaces_and_ordinary_routes(self):
@@ -130,7 +137,7 @@ class GuardTests(unittest.TestCase):
             'status["rate_limits"]["five_hour"]["used_percentage"]',
             'Router::new().route("/status", get(status)).route("/usage", get(usage))',
             'Router::new().route("/claude", get(claude)).route("/status", get(status))',
-            'client.get("/status").send()', 'stream.write_all(b"GET /status HTTP/1.1\\r\\n\\r\\n")',
+            'client.get("/status").send()', 'client.send("/status", body)', 'stream.write_all(b"GET /status HTTP/1.1\\r\\n\\r\\n")',
             "/// By default, cookies are never set.", "Codex auth is left to the vendor tool.",
             'config.join("t3th3r").join("auth.json")',
         ):
@@ -239,6 +246,14 @@ class GuardTests(unittest.TestCase):
     def test_allows_repeated_continuations_without_a_slash_command(self):
         source = "send" + "line(\n" + ".,\n" * 100 + ")"
         self.assertEqual(scan({"fixture.py": source}), [])
+
+    def test_reads_long_flag_lists_without_repeated_backtracking(self):
+        # A flag, its value and the word exec must each match in one way only.
+        for words in ("-a " * 5000, "-a b " * 5000, "-a exec " * 5000, "-a claude " * 20000):
+            with self.subTest(words=words[:8]):
+                started = time.monotonic()
+                self.assertEqual(scan({"fixture.sh": f"claude {words}/other"}), [])
+                self.assertLess(time.monotonic() - started, 5)
 
     def test_rejects_linked_sources_and_oversized_files(self):
         with TemporaryDirectory() as directory:

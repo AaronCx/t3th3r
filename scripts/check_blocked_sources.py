@@ -43,8 +43,10 @@ RULES = {
         # The slash command typed into a terminal, with or without its Enter key.
         r"|(?<![^\s'\"`(\[,])/(?:usage|status)\\[nr]"
         r"|\bwrite(?:_all|_str|ln|line)?!?\s*\([^\n]{0,60}?['\"`]/(?:usage|status)['\"`]"
-        # A shell line.
-        r"|\b(?:claude|codex)(?:[ \t]+(?:-[\w=-]+|exec))*[ \t]+['\"]?/(?:usage|status)(?=$|[\s'\"`)])"
+        r"|\bsend\s*\(\s*b?['\"`]/(?:usage|status)['\"`]\s*\)"
+        # A shell line. Each flag may take one value. Never retry a flag, and stop after 40, to stay fast.
+        r"|\b(?:claude|codex)(?:[ \t]+(?:-[\w=.-]+(?:[ \t]+\w[\w.:=/-]*)?|exec)){0,40}+"
+        r"[ \t]+['\"]?/(?:usage|status)(?=$|[\s'\"`)])"
         r"|/(?:usage|status)['\"]?[ \t]*\|[ \t]*(?:claude|codex)\b", re.I
     ),
 }
