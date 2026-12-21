@@ -353,7 +353,7 @@ fn platform_schema(platform: Platform) -> Value {
             let fan = &mut metrics["properties"]["fan_speed"];
             fan["title"] = json!("Highest main GPU fan speed");
             fan["description"] = json!(
-                "Highest main fan speed in RPM across the eligible physical GPUs that have a fan, at the end of the WDDM query pass. Zero means that none of these main fans reports any speed. This excludes system fans."
+                "Highest main fan speed in RPM across the eligible physical GPUs whose driver reports a fan, at the end of the WDDM query pass. Zero means that none of these main fans reports any speed. This excludes system fans."
             );
         }
         Platform::Linux => {}
