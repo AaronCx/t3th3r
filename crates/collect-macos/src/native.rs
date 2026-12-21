@@ -191,11 +191,16 @@ fn rates(
     }
 }
 
+#[allow(deprecated)] // libc recommends mach2. This remains a supported Darwin task handle.
+pub(super) fn current_task() -> libc::mach_port_t {
+    // SAFETY: Borrow the current task's port, which the caller must not release.
+    unsafe { libc::mach_task_self() }
+}
+
 impl Drop for HostPort {
-    #[allow(deprecated)]
     fn drop(&mut self) {
         // SAFETY: Releases the send right obtained in open from the current task.
-        unsafe { mach_port_deallocate(libc::mach_task_self(), self.0) };
+        unsafe { mach_port_deallocate(current_task(), self.0) };
     }
 }
 
@@ -376,6 +381,13 @@ impl Collector for MacosCollector {
         let (thermal_state, uptime) = process_info();
         metrics.thermal_state = measured(|| thermal_state, Unit::Level, Source::MacosProcessInfo);
         metrics.uptime = measured(|| uptime, Unit::Seconds, Source::MacosProcessInfo);
+        #[cfg(target_arch = "aarch64")]
+        {
+            metrics.fan_speed = match crate::smc::fan_speed() {
+                Some((rpm, at)) => Metric::measured(rpm, Unit::Rpm, Source::MacosSmc, at),
+                None => Metric::unavailable(Unit::Rpm, Source::MacosSmc, unix_ms()),
+            };
+        }
         snapshot
     }
 }

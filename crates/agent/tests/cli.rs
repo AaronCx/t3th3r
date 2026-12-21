@@ -135,6 +135,14 @@ fn assert_snapshot(snapshot: &Value, schema: &Value) {
     assert!(metrics["memory_pressure"]["status"] == "unsupported");
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     {
+        let fan = &metrics["fan_speed"];
+        assert!(fan["source"] == "macos_smc" && fan["unit"] == "rpm");
+        assert!(fan.get("window_start_unix_ms").is_none());
+        if fan["status"] == "measured" {
+            assert!(fan["value"].as_u64().unwrap() <= u64::from(u16::MAX));
+        } else {
+            assert!(fan["status"] == "unavailable");
+        }
         let power = &metrics["gpu_power"];
         assert!(power["source"] == "macos_ioreport" && power["unit"] == "watts");
         if power["status"] == "estimated" {
@@ -205,9 +213,12 @@ fn assert_snapshot(snapshot: &Value, schema: &Value) {
         }
     }
     #[cfg(not(target_os = "windows"))]
-    for name in ["temperature", "fan_speed"] {
-        assert!(metrics[name]["status"] == "unsupported");
-    }
+    assert!(metrics["temperature"]["status"] == "unsupported");
+    #[cfg(not(any(
+        target_os = "windows",
+        all(target_os = "macos", target_arch = "aarch64")
+    )))]
+    assert!(metrics["fan_speed"]["status"] == "unsupported");
     #[cfg(target_os = "windows")]
     if let (Some(used), Some(total)) = (
         metrics["gpu_memory_used"]["value"].as_u64(),

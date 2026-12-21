@@ -4,8 +4,8 @@ T3TH3R is an [MIT-licensed](LICENSE), local-first fleet monitor for people runni
 
 | Platform | What the agent can report today |
 | --- | --- |
-| macOS | CPU busy percentage, logical core count, physical RAM, estimated RAM used, memory pressure, swap used, awake uptime and thermal state. On native Apple Silicon, GPU non-OFF residency, estimated GPU watts and the configured GPU wired limit |
-| Windows | CPU busy percentage, logical processor count, usable physical RAM, RAM used, uptime and, on supported WDDM hardware, busiest GPU engine utilization, dedicated memory used and capacity, main GPU temperature and fan speed |
+| macOS | CPU busy percentage, logical core count, physical RAM, estimated RAM used, memory pressure, swap used, awake uptime and thermal state. On native Apple Silicon, GPU non-OFF residency, estimated GPU watts, the configured GPU wired limit and system fan speed |
+| Windows | CPU busy percentage, logical processor count, usable physical RAM, RAM used, uptime and, on supported WDDM hardware, busiest GPU engine utilization, dedicated memory used and capacity, main GPU temperature and main GPU fan speed |
 | Linux | The CLI and v1 schema work. All metric slots report `unsupported`. |
 
 Linux metrics, inference-server adapters, the fleet dashboard and optional local routing are planned. **M1 accuracy is still open.** It requires independent comparisons with Activity Monitor and Task Manager.
@@ -66,6 +66,14 @@ On native Apple Silicon, the status is `estimated` with source `macos_ioreport` 
 
 Use this estimate for local GPU trends. It cannot establish package power, wall power, energy cost or efficiency across machines. CPU, Neural Engine and package watts are unsupported. CPU and Neural Engine counters can [stall or update in batches](https://github.com/vladkens/macmon/issues/76). Summing the available components would give an incomplete package figure.
 
+#### Apple Silicon system fans
+
+On native Apple Silicon, `fan_speed` is the highest **system fan** reading from the system management controller (SMC), rounded once to whole RPM. The `macos_smc` point timestamp marks the end of the pass. A complete reading can be zero. The controller can also report a speed floor. These readings cannot establish physical blade motion or the speed of a GPU fan.
+
+The agent opens one private AppleSMC connection per sample. It reads only [fan count, actual speeds and maximum speeds](https://github.com/sebhildebrandt/macos-smc/blob/main/docs/smc-keys.md). It never lists keys, changes fan settings or requests additional privileges. The pass includes at most 44 metadata and data requests with no extra wait. The 100 ms freshness limit includes time asleep. A slower pass yields no reading. OS calls can take longer.
+
+A fanless system, a changed count, an unknown layout, denied access or any invalid fan makes the reading `unavailable`. Other Mac architectures report `unsupported`. macOS reports thermal state separately and has no Celsius reading.
+
 ### Windows
 
 - CPU usage measures processor busy time. Windows builds and Task Manager views can differ in how they calculate utilization. The agent timestamps rate readings using [PDH collection times](https://learn.microsoft.com/en-us/windows/win32/api/pdh/nf-pdh-pdhcollectquerydatawithtime). RAM used is OS-usable physical memory minus available memory. [Uptime](https://learn.microsoft.com/en-us/windows/win32/api/sysinfoapi/nf-sysinfoapi-gettickcount64) includes time asleep.
@@ -82,11 +90,11 @@ On Windows 10 version 1803 and later, the agent requests [WDDM 2.4 sensor capabi
 - `fan_speed` is the highest main GPU fan speed in RPM. A reading must be positive and within that adapter's reported maximum. WDDM does not distinguish every stopped fan from a missing counter. Zero is unavailable here.
 - Each maximum requires valid data from **every** eligible GPU, with matching physical indexes and a powered-on indication. The two maxima can come from different GPUs. Missing or ambiguous sensors leave that metric unavailable independently of utilization and memory. These readings describe GPU hardware only.
 
-The WDDM power field is in tenths of a percent. Windows power in watts is unsupported. macOS reports thermal state separately and has no temperature or fan readings.
+The WDDM power field is in tenths of a percent. Windows power in watts is unsupported.
 
 ## Verify the build
 
-The [CI workflow](.github/workflows/ci.yml) builds and tests on macOS, Windows and Linux. At the [initial M1 merge](https://github.com/AaronCx/t3th3r/pull/1), [all three native jobs and the blocked-source check passed](https://github.com/AaronCx/t3th3r/actions/runs/50682419380). With physical adapter checks enabled, the [Windows capacity build](https://github.com/AaronCx/t3th3r/actions/runs/50709293185) passed native tests and reported GPU utilization, dedicated use and capacity as unavailable on the hosted runner. The [GPU residency build](https://github.com/AaronCx/t3th3r/actions/runs/50716916987) passed its native checks with residency unavailable on the hosted Mac. Counter availability varies by hardware, driver and permissions.
+The [CI workflow](.github/workflows/ci.yml) builds and tests on macOS, Windows and Linux. At the [initial M1 merge](https://github.com/AaronCx/t3th3r/pull/1), [all three native jobs and the blocked-source check passed](https://github.com/AaronCx/t3th3r/actions/runs/50682419380). With physical adapter checks enabled, the [Windows capacity build](https://github.com/AaronCx/t3th3r/actions/runs/50709293185) passed native tests and reported GPU utilization, dedicated use and capacity as unavailable on the hosted runner. The [GPU residency build](https://github.com/AaronCx/t3th3r/actions/runs/50716916987) passed its native checks with residency unavailable on the hosted Mac. The [GPU power build](https://github.com/AaronCx/t3th3r/actions/runs/50719443235) also passed, with GPU power unavailable on the hosted Mac. Counter availability varies by hardware, driver and permissions.
 
 For local verification, use Python 3.12 or later and Node.js 22 or later with npm. The full sequence below uses a POSIX shell. Build once to populate the Rust dependency cache before using `--offline`. The npm command installs the locked schema validator dependencies with lifecycle scripts disabled.
 
@@ -109,7 +117,7 @@ The next gate is **within 5% of the corresponding UI readings** on both macOS an
 
 The observer starts a separate `--once` call at the first refresh. After you mark the second refresh, reading the response and waiting for the agent to exit share a five-second budget. A timeout or a response larger than 64 KiB makes the attempt invalid. The observer keeps readings in memory by default. Its comparison file uses format v3, which adds Windows dedicated GPU capacity. Rebuild the agent and recollect with the matching helper. Agent snapshots remain v1.
 
-On Windows, run `py -3.12 -B scripts/capture_m1_accuracy.py --gpu-temperature` separately when Task Manager shows comparable temperatures for the full GPU set. This in-memory check takes three idle and three steady observations. The v3 comparison covers the other UI readings. It cannot certify GPU temperature. Fan RPM has no confirmed Task Manager equivalent.
+On Windows, run `py -3.12 -B scripts/capture_m1_accuracy.py --gpu-temperature` separately when Task Manager shows comparable temperatures for the full GPU set. This in-memory check takes three idle and three steady observations. The v3 comparison covers the other UI readings. It cannot certify GPU temperature. Neither Activity Monitor nor Task Manager provides a confirmed equivalent for the corresponding fan reading.
 
 After acceptance, the roadmap includes a hub and dashboard, Linux collectors and adapters for oMLX, LM Studio, llama.cpp, Ollama and vLLM. Other planned work includes optional local inference routing, vendor API spending and electricity cost estimates where measured power and throughput are available. The standalone agent has no provider or account integration. Planned subscription readings would use documented Claude Code and Codex interfaces. Direct usage from the Claude and ChatGPT apps is outside that coverage. A versioned API for optional consumers is planned for M5.
 
