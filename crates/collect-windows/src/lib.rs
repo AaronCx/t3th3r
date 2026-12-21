@@ -8,6 +8,8 @@ mod gpu;
 mod kmt;
 #[cfg(windows)]
 mod native;
+#[cfg(any(all(windows, target_arch = "x86_64"), test))]
+pub mod nvidia;
 #[cfg(any(windows, test))]
 mod pdh;
 #[cfg(any(windows, test))]

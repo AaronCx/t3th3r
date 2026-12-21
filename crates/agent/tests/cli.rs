@@ -379,6 +379,21 @@ fn count_accepts_json_before_the_count_flag() {
 }
 
 #[test]
+fn nvidia_schema_is_separate_and_has_no_adapter_or_fan_slot() {
+    let schema = json_output(&["schema", "--nvidia"]);
+    let properties = &schema["properties"];
+    assert_eq!(properties["kind"]["const"], "nvidia_telemetry");
+    assert_eq!(properties["platform"]["const"], "windows");
+    assert_eq!(properties["scope"]["const"], "single_nvml_device");
+    assert_eq!(properties.as_object().unwrap().len(), 6);
+    let metrics = properties["metrics"]["properties"].as_object().unwrap();
+    assert_eq!(metrics.len(), 2);
+    assert!(metrics.contains_key("temperature") && metrics.contains_key("power"));
+    let normal = json_output(&["schema"]);
+    assert!(!normal.to_string().contains("windows_nvml"));
+}
+
+#[test]
 fn rejected_arguments_emit_only_usage() {
     let help = run(&["--help"]);
     assert!(help.status.success());
@@ -388,6 +403,22 @@ fn rejected_arguments_emit_only_usage() {
     assert!(!usage.contains("synthetic-sensitive-input"));
 
     let invalid: &[&[&str]] = &[
+        &["schema", "--nvidia", "--json"],
+        &["agent", "--nvidia", "--json"],
+        &["agent", "--nvidia", "--once"],
+        &["agent", "--nvidia", "--count", "1", "--json"],
+        &["agent", "--nvidia", "--once", "--json", "--on-mark"],
+        &[
+            "agent",
+            "--nvidia",
+            "--once",
+            "--json",
+            "synthetic-sensitive-input",
+        ],
+        &["agent", "--once", "--json", "--nvidia"],
+        &["--nvidia-worker", "synthetic-sensitive-input"],
+        #[cfg(not(all(windows, target_arch = "x86_64")))]
+        &["agent", "--nvidia", "--once", "--json"],
         &["agent", "--count", "0", "--json"],
         &["agent", "--json", "--count"],
         &["agent", "--count", "1.5", "--json"],
@@ -409,6 +440,14 @@ fn rejected_arguments_emit_only_usage() {
         assert!(output.stdout.is_empty(), "argument case {index}");
         assert!(output.stderr == help.stdout, "argument case {index}");
     }
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[test]
+fn worker_rejects_direct_invocation_without_a_trigger() {
+    let output = run(&["--nvidia-worker"]);
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty() && output.stderr.is_empty());
 }
 
 #[test]

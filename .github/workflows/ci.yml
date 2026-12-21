@@ -26,7 +26,7 @@ jobs:
       - run: cargo +stable build --locked --workspace
       - run: cargo +stable clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo +stable test --locked --workspace
-      - name: Verify Windows SDK GPU query ABI
+      - name: Verify Windows SDK GPU, signature and process declarations
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
@@ -55,6 +55,7 @@ jobs:
         run: |
           npm ci --prefix scripts --ignore-scripts --no-audit --no-fund
           node scripts/check_snapshot_schema.cjs
+          node scripts/check_nvidia_schema.cjs
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'

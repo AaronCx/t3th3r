@@ -108,6 +108,34 @@ This Windows-only mode runs in memory and cannot be combined with `--save`. Term
 
 A core pass alone leaves temperature unverified. Missing Task Manager readings, nonmatching scope or missing telemetry cannot establish a temperature match. The main GPU fan speed has no established equivalent Task Manager reading. Validate that slot separately through the schema, source and availability checks.
 
+### Optional NVIDIA device report
+
+**Keep this report outside the comparison workflow.** The temperature comparison requires a WDDM maximum across every eligible GPU. A single NVML device on a hybrid system cannot establish that maximum. The v3 score has no watts slot. Another tool using the same driver can check consistency but cannot establish independent UI accuracy.
+
+Use the matching [build and commands](../README.md) only on an authorized, quiet, native x64 Windows system. The reporting command can initialize a GPU and linked peers. Avoid repeated polling. Ordinary v1 commands, `schema --nvidia` and the test suite do not request NVML telemetry.
+
+1. Run `node scripts/check_nvidia_schema.cjs` with the built CLI and locked validation dependencies. This checks the two schemas with synthetic inputs. It does not test the installed driver.
+2. For a real support check, run `agent --nvidia --once --json` once. Expect one JSON line and empty stderr. Check `kind` = `nvidia_telemetry`, `version` = 1, `platform` = `windows`, `scope` = `single_nvml_device` and the matching build's `schema --nvidia`. Only `metrics.temperature` and `metrics.power` are permitted. Both use source `windows_nvml`. Exit 0 means a report was written. Inspect both statuses before claiming support.
+3. Keep the output private. Check times against UTC before launch and after exit. A measured time is the midpoint of one retrieval, rounded down to Unix milliseconds. Both UTC and monotonic durations must be at most 100 ms and differ by at most 20 ms. A measured power timestamp cannot precede a measured temperature timestamp. A clock reversal, readings outside the process or a whole-request discrepancy over 100 ms invalidates the result. These checks do not bound the age of cached sensor data.
+4. Check whole degrees Celsius from 1 to 200 and power from 0.001 to 10,000 watts in milliwatt increments. Validate the schema's `multipleOf` with decimal arithmetic. The project uses Ajv's `multipleOfPrecision: 8` to account for binary division roundoff on exact milliwatts such as 1.001 W. These conservative data checks make no assumptions about the device's rated limits. This report omits zero, missing outputs, sentinels and out-of-range values.
+5. Keep only revision, availability by field, failure category and timing pass or miss for support records. Do not publish readings or machine information.
+
+| Unavailable reason | Interpretation |
+| --- | --- |
+| `library_unavailable` | The expected System32 DLL was absent. There is no search of other locations. |
+| `trust_rejected` | Platform, path, verification, signer or signed loading requirements failed. Stop without changing trust, drivers or permissions. |
+| `device_scope` | Either count differed from one. No device is selected from a larger inventory. |
+| `driver_error` | A required export, initialization, count, handle, driver call or shutdown failed. Both readings are suppressed. |
+| `sensor_unavailable`, `invalid_reading` | A sensor export was absent, NVML reported no support, or the returned data failed validation. Check the other field separately. |
+| `timing` | A retrieval or the whole request failed a clock check. |
+| `worker_error`, `timeout` | Process isolation, output validation or the time budget failed. No partial reply is used. |
+
+An unavailable field contains the request start time and no value. If the start clock itself is unusable the command fails without a report. The agent resolves required calls before [NVML initialization](https://docs.nvidia.com/deploy/nvml-api/latest/api/group__nvmlInitializationAndCleanup.html), reads through one handle and calls shutdown once after successful initialization on every normal return. An unexpected driver error invalidates the pair. Only an absent temperature export permits the older API, never a failed call.
+
+The parent starts one private copy of the same local executable, with a System32 working directory and a minimal environment. A [Windows process limit](https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-jobobject_basic_limit_information) confines it to one process and requests termination on parent exit. The parent gives startup, collection and clean exit a shared five-second budget and accepts at most 512 bytes on its private result pipe. OS process creation, termination and output writes can add latency. Forced termination can preclude normal shutdown. This mode pays verification and device startup costs on every launch. Measure both processes separately from steady v1 CPU and memory use.
+
+Use a trusted, unmodified agent directory, OS, Windows trust store and installed driver. The worker runs as the caller and can inherit Windows handles. Its lifetime limit provides no security sandbox. The child refuses adjacent DLL redirection files, preloaded NVML and a redirected or nonregular DLL. It holds a read lock denying writes and deletion during [offline signature verification](https://learn.microsoft.com/en-us/windows/win32/api/wintrust/nf-wintrust-winverifytrust) and use. The verified primary signer's organization and common name must both equal `NVIDIA Corporation`. Revocation checks exclude the root and use the local cache only. The [loader](https://learn.microsoft.com/en-us/windows/win32/api/libloaderapi/nf-libloaderapi-loadlibraryexw) uses absolute paths, System32 search restrictions and a signed-target requirement. The agent checks the loaded path and rejects forwarded exports. These checks rely on Windows publisher trust and protected directories. They provide no key pin, fresh online revocation check or independent proof of every driver dependency.
+
 ## Check agent overhead on macOS
 
 Use a quiet Apple Silicon Mac and record the revision and build profile privately. Finish other builds first. From the checkout root, after the [dependency setup](../README.md), run these commands in order. The default Cargo target directory is assumed.

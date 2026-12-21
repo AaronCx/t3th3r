@@ -4,13 +4,20 @@ use std::process::ExitCode;
 use std::time::{Duration, Instant};
 use t3th3r_proto::v1;
 
+#[cfg(any(all(windows, target_arch = "x86_64"), test))]
+mod nvidia;
+
 const MAX_SAMPLES: u16 = 3600;
 const USAGE: &str = "Usage: t3th3r agent --once --json
        t3th3r agent --count N --json  (1 to 3600 samples)
-       t3th3r schema";
+       t3th3r schema
+       t3th3r schema --nvidia";
 #[cfg(windows)]
 const MARK_USAGE: &str =
     "       t3th3r agent --once --json --on-mark  (Windows observer pipes only)";
+#[cfg(all(windows, target_arch = "x86_64"))]
+const NVIDIA_USAGE: &str =
+    "       t3th3r agent --nvidia --once --json  (separate report, may wake a GPU)";
 
 #[cfg(target_os = "linux")]
 use t3th3r_collect_linux::LinuxCollector as NativeCollector;
@@ -76,10 +83,12 @@ fn usage_error() -> ExitCode {
     eprintln!("{USAGE}");
     #[cfg(windows)]
     eprintln!("{MARK_USAGE}");
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    eprintln!("{NVIDIA_USAGE}");
     ExitCode::from(2)
 }
 
-// Only the observer mode reads stdin. Its one worker may be blocked in an OS
+// The observer's one worker may be blocked in an OS
 // pipe read at expiry. The one-shot process then exits without taking a sample.
 #[cfg(any(windows, test))]
 fn wait_for_mark(
@@ -113,6 +122,17 @@ fn main() -> ExitCode {
     // without echoing arbitrary arguments or interpreting them as paths.
     let args: Vec<_> = std::env::args_os().skip(1).take(5).collect();
     let result = match args.as_slice() {
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        [flag] if flag == "--nvidia-worker" => return nvidia::worker(),
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        [mode, vendor, once, json]
+            if mode == "agent" && vendor == "--nvidia" && once == "--once" && json == "--json" =>
+        {
+            let Some(report) = nvidia::once() else {
+                return ExitCode::FAILURE;
+            };
+            write_json(io::stdout().lock(), &report)
+        }
         #[cfg(windows)]
         [mode, once, json, mark]
             if mode == "agent" && once == "--once" && json == "--json" && mark == "--on-mark" =>
@@ -148,9 +168,14 @@ fn main() -> ExitCode {
             }
         }
         [mode] if mode == "schema" => write_json(io::stdout().lock(), &v1::schema()),
+        [mode, vendor] if mode == "schema" && vendor == "--nvidia" => {
+            write_json(io::stdout().lock(), &t3th3r_proto::nvidia::schema())
+        }
         [flag] if flag == "--help" || flag == "-h" => {
             #[cfg(windows)]
             let usage = format!("{USAGE}\n{MARK_USAGE}");
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            let usage = format!("{usage}\n{NVIDIA_USAGE}");
             #[cfg(not(windows))]
             let usage = USAGE;
             writeln!(io::stdout().lock(), "{usage}")

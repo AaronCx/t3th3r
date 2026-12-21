@@ -5,7 +5,7 @@ T3TH3R is an [MIT-licensed](LICENSE), local-first fleet monitor for people runni
 | Platform | What the agent can report today |
 | --- | --- |
 | macOS | CPU busy percentage, logical core count, physical RAM, estimated RAM used, memory pressure, swap used, awake uptime and thermal state. On native Apple Silicon, GPU non-OFF residency, estimated GPU watts, the configured GPU wired limit and system fan speed |
-| Windows | CPU busy percentage, logical processor count, usable physical RAM, RAM used, uptime and, on supported WDDM hardware, busiest GPU engine utilization, dedicated memory used and capacity, main GPU temperature and main GPU fan speed |
+| Windows | CPU busy percentage, logical processor count, usable physical RAM, RAM used, uptime and, on supported WDDM hardware, busiest GPU engine utilization, dedicated memory used and capacity, main GPU temperature and main GPU fan speed. Native x64 builds also offer a separate, opt-in NVIDIA device temperature and power report. |
 | Linux | The CLI and v1 schema work. All metric slots report `unsupported`. |
 
 Linux metrics, inference-server adapters, the fleet dashboard and optional local routing are planned. **M1 accuracy is still open.** It requires independent comparisons with Activity Monitor and Task Manager.
@@ -80,7 +80,7 @@ A fanless system, a changed count, an unknown layout, denied access or any inval
 
 - CPU usage measures processor busy time. Windows builds and Task Manager views can differ in how they calculate utilization. RAM used is OS-usable physical memory minus available memory. [Uptime](https://learn.microsoft.com/en-us/windows/win32/api/sysinfoapi/nf-sysinfoapi-gettickcount64) includes time asleep.
 - The agent reads UTC immediately before and after each live [PDH refresh](https://learn.microsoft.com/en-us/windows/win32/api/pdh/nf-pdh-pdhcollectquerydata). It uses the midpoint for each CPU and GPU rate endpoint and for the dedicated memory usage point. This bounds the collection time independently of local time zones and daylight saving changes. The provider's internal update time can differ. Failed calls, reversed clocks or refreshes over 100 ms on either the UTC or monotonic clock leave that reading unavailable.
-- The agent [enumerates adapters](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmthk/nf-d3dkmthk-d3dkmtenumadapters2) once per sample through Windows GDI32. It counts each physical GPU in a linked group separately and skips software and display-only adapters. The inventory is bounded to 256 adapters and 256 physical GPUs. Handles close within the sample. There is no extra sampling interval or vendor library.
+- The v1 agent [enumerates adapters](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmthk/nf-d3dkmthk-d3dkmtenumadapters2) once per sample through Windows GDI32. It counts each physical GPU in a linked group separately and skips software and display-only adapters. The inventory is bounded to 256 adapters and 256 physical GPUs. Handles close within the sample. This pass adds no sampling interval and uses no vendor library.
 - `gpu_memory_total` is a `windows_d3dkmt` point reading in bytes. On Windows 10 version 1703 or later with [WDDM 2.2 segment queries](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmthk/ns-d3dkmthk-_d3dkmt_segmentgroupsizeinfo), the agent adds [dedicated video and dedicated system memory](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmthk/ns-d3dkmthk-_d3dkmt_segmentsizeinfo) across those GPUs. It excludes shared memory, overlapping local memory and budgets. An integrated GPU can have zero dedicated capacity. A missing size makes the total unavailable.
 - PDH provides dedicated bytes in use and GPU utilization. The agent sums use across the same GPUs. For utilization it sums distinct process contributions per physical engine and reports the busiest engine. See [Microsoft’s Task Manager GPU design](https://devblogs.microsoft.com/directx/gpus-in-the-task-manager/).
 - The affected reading is unavailable if adapter coverage is incomplete, a row is invalid or duplicated, usage exceeds a known capacity, or an engine exceeds 100% beyond rounding noise of 0.000000001 percentage points. A missing capacity query alone leaves valid counters usable. PDH can omit individual processes. Confirm scope and driver support during physical validation. Windows swap is unsupported.
@@ -93,7 +93,27 @@ On Windows 10 version 1803 and later, the agent requests [WDDM 2.4 sensor capabi
 - `fan_speed` is the highest main GPU fan speed in RPM. A reading must be positive and within that adapter's reported maximum. WDDM does not distinguish every stopped fan from a missing counter. Zero is unavailable here.
 - Each maximum requires valid data from **every** eligible GPU, with matching physical indexes and a powered-on indication. The two maxima can come from different GPUs. Missing or ambiguous sensors leave that metric unavailable independently of utilization and memory. These readings describe GPU hardware only.
 
-The WDDM power field is in tenths of a percent. Windows power in watts is unsupported.
+The WDDM power field is in tenths of a percent. The Windows v1 snapshot keeps `gpu_power` unsupported.
+
+#### Optional NVIDIA device report on Windows
+
+Use a trusted local build on **native x64 Windows** with an installed [NVIDIA DCH driver](https://docs.nvidia.com/deploy/nvml-api/latest/nvml-api-reference.html). The first command prints the separate schema on any platform. The second opts into one driver query pass. **Getting a device handle can wake a GPU or a linked peer.** Keep output private.
+
+```powershell
+.\target\debug\t3th3r.exe schema --nvidia
+.\target\debug\t3th3r.exe agent --nvidia --once --json
+```
+
+The `nvidia_telemetry` v1 report targets a `single_nvml_device`. Both [NVML v2 counts](https://docs.nvidia.com/deploy/nvml-api/latest/api/group__nvmlDeviceQueries.html) must equal one, before and after the reads. The agent uses one handle for both sensors. A hybrid PC can have other GPUs outside this scope. There is no adapter identifier, DXGI index mapping, all-GPU maximum or system total. Never combine this value with WDDM readings to estimate host power.
+
+| `windows_nvml` metric | Meaning |
+| --- | --- |
+| `temperature` | GPU die temperature in whole °C. The agent uses `nvmlDeviceGetTemperatureV` or the older `nvmlDeviceGetTemperature` only when the newer export is absent. |
+| `power` | GPU and associated circuitry including memory, in watts from `nvmlDeviceGetPowerUsage` milliwatts. NVML reports a one-second average on Ampere except GA100 and on newer GPUs, and instantaneous power on GA100 and older GPUs. |
+
+Check each status even on exit code 0. A `measured` timestamp marks retrieval. Sensor age and the precise averaging window are unknown. A missing sensor can leave the other available. A failed trust check, ambiguous device count, driver failure or timeout leaves both `unavailable` with a reason and no value. Fan percentage cannot supply RPM. This command has no fan field, `--count` or observer mode. Ordinary snapshots and comparisons never load NVML.
+
+Only the installed System32 `nvml.dll` is eligible. The isolated worker requires [cache-only Windows trust verification](https://learn.microsoft.com/en-us/windows/win32/api/wintrust/ns-wintrust-wintrust_data) of the embedded NVIDIA signature before loading. Missing cached trust data can prevent a reading. There is no alternate path, download, elevation, driver configuration or control operation. The one-shot command incurs a second process and driver startup. See [verification, limits and failure reasons](docs/m1-accuracy.md#optional-nvidia-device-report).
 
 ## Verify the build
 
@@ -110,9 +130,10 @@ cargo test --offline --locked --workspace -j 1 -- --test-threads=1
 python3 -B -m unittest discover -s scripts
 python3 -B scripts/check_blocked_sources.py
 node scripts/check_snapshot_schema.cjs
+node scripts/check_nvidia_schema.cjs
 ```
 
-The Python tests cover the observer and offline comparison tools using synthetic captures. The blocked-source check scans project code and build files for known private-backend, stored-credential, browser-session and terminal-scraping references. The schema check validates a native snapshot and synthetic examples. Windows CI also checks GDI32 declarations against the installed x64 Windows SDK, runs WDDM enumeration and [checks live PDH timestamps](docs/m1-accuracy.md#windows-pdh-timestamps) against the CLI process lifetime. That timing test requires measured CPU usage and checks GPU readings when available. Enumeration can succeed without exposing an eligible GPU.
+The Python tests cover the observer and offline comparison tools using synthetic captures. The blocked-source check scans project code and build files for known private-backend, stored-credential, browser-session and terminal-scraping references. The schema checks validate a native snapshot and synthetic examples, including rejection of NVIDIA data in ordinary snapshots. Windows CI checks GDI32, loader, trust and process declarations against the installed x64 Windows SDK, runs WDDM enumeration and [checks live PDH timestamps](docs/m1-accuracy.md#windows-pdh-timestamps) against the CLI process lifetime. That timing test requires measured CPU usage and checks GPU readings when available. Enumeration can succeed without exposing an eligible GPU. CI tests the NVIDIA path with synthetic calls and Windows rejection and timeout tests. It never requests live NVML readings.
 
 ## What’s next
 
