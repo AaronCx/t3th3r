@@ -39,6 +39,22 @@ Require one passing test. It brackets a real `--once` process with independent U
 
 A UTC runner alone cannot reproduce the local offset. The portable tests also feed the same bounds check shifted windows and points, including a fractional-hour offset and a skipped or repeated hour. Verify the native result on a non-UTC system in its existing configuration.
 
+### Windows observer timing
+
+Process and counter setup can take longer than the 250 ms allowed at each rate endpoint. For the CPU and GPU panes, the helper launches a fresh local process **before** prompting for the first mark. The agent opens the three PDH queries, signals readiness and waits. The first Enter triggers the initial CPU and GPU counter reads on those same queries. Their second reads follow one shared one-second wait. The agent brackets each refresh as described above. It receives no UI timestamps or values.
+
+After building the matching debug binary, check the complete timing path from the checkout root.
+
+```powershell
+py -3.12 -B scripts/check_windows_timing.py
+```
+
+The check runs six fresh processes. On each trial it waits half a second after readiness to expose any premature baseline, then uses two actual clock marks about one second apart. It checks both rate windows, point spacing and the 500 ms limit on the span within each pane. It prints status and counts only. Require `cpu_usage aligned 6/6` and `gpu_usage aligned 6/6` for timing evidence on both rates. The check fails on a mistimed reading, missing CPU measurement or partial GPU rate coverage. A runner without GPU readings can verify CPU timing alone. Any `unverified` field remains open. These timed marks cannot establish Task Manager refresh timing or numerical agreement.
+
+The helper uses `agent --once --json --on-mark` only on Windows, with local pipes. This form is for the helper to invoke. It expects `ready` followed by a line feed on standard error within five seconds and sends one `G` byte followed by end of input at the first mark. The agent waits up to 60 seconds for that signal. An interrupted or expired attempt needs a fresh observation. The helper never falls back to a late start.
+
+If the second prompt remains unanswered for 6.5 seconds, the helper stops any still-running prepared child. The terminal can still be waiting for input. Type `?` and press Enter to end the attempt. This cleanup limit does not extend the 1,500 ms observation window. After the second mark, reading the response and waiting for exit share five seconds, with a 64 KiB snapshot limit. Windows Memory, supplemental temperature and macOS observations use the ordinary one-shot path.
+
 ### Supplemental macOS checks
 
 Keep awake uptime, thermal state, logical core count, memory pressure, the GPU wired limit, GPU non-OFF residency, estimated GPU power and system fan speed outside the Activity Monitor score. These slots lack an established equivalent numeric reading in that UI. The observer omits them from comparison files. Unsupported slots have no value to compare.
@@ -130,7 +146,7 @@ py -3.12 -B scripts/capture_m1_accuracy.py
 
 For replayable evidence, start in an existing private local directory **outside the checkout** and invoke the script by absolute path with `--save`. On macOS use a directory owned by you with no group or other access. On Windows check the directory's access list first. Keep it off shared, remote and synchronized storage. The helper creates a new randomly named JSON file there after validating the complete input. This includes failed and mistimed comparisons. The default run writes no capture file. Terminal input can be visible in scrollback.
 
-1. Start at idle. At each prompt select the named pane and wait for the view to settle. Press Enter at one visible UI refresh and again at the very next refresh. The first mark starts the local one-shot agent. The second mark records the UI observation time before waiting for output. Both marks use the machine's Unix clock in milliseconds. They approximate refresh times and include the observer's reaction time.
+1. Start at idle. At each prompt select the named pane and wait for the view to settle. For Windows CPU and GPU, wait for **Ready** and make the first mark within 60 seconds. Press Enter at one visible UI refresh and again at the very next refresh. The first mark triggers the prepared sample on those two panes and launches the agent on all others. The second mark records the UI observation time before waiting for output. Both marks use the machine's Unix clock in milliseconds. They approximate refresh times and include the observer's reaction time.
 2. Enter the displayed values from the **second** refresh, before seeing the comparison. The helper lists what to note before each sample and prompts for changing values first. On macOS enter Idle directly, then use the Memory pane for Memory Used, Swap Used and Physical Memory. On Windows enter CPU usage, Up time and Logical processors for the CPU pane. The helper computes macOS busy time as 100 minus Idle and Windows RAM used as usable capacity minus Available. For Windows GPU enter the highest overall adapter percentage, combined dedicated memory in use, then combined dedicated capacity from that refresh.
 3. Enter percentages without a percent sign. Use a decimal point and up to six fractional digits. Supply an explicit memory unit. Use `B` for bytes, `KB`, `MB`, `GB`, `TB` for powers of 1,000 and `KiB`, `MiB`, `GiB`, `TiB` for powers of 1,024. Establish the UI's actual base first. For example, enter `8 GiB` for a binary 8 × 1,073,741,824 bytes. Each displayed amount is rounded to the nearest byte, with ties rounded up. Retain the original displayed precision and conversion notes privately.
 4. Complete three samples per pane. When prompted for `steady`, wait for a preexisting, approved sustained workload to settle. Repeat all panes. The helper runs 12 one-shot commands on macOS and 18 on Windows, one at a time. Each of the six sample rows groups separate pane observations by scenario and ordinal. Each metric keeps its own timestamps.
@@ -138,7 +154,9 @@ For replayable evidence, start in an existing private local directory **outside 
 
 ## Alignment and scoring
 
-Manual captures follow the same rules. Run `t3th3r agent --once --json` locally near the first observed refresh. Mark the next refresh independently and record its values. Keep at least three independent samples each for `idle` and `steady`. Copy the selected agent metric objects directly. Use the two observed refreshes for rate windows and the relevant pane's observation time for each point reading. Keep both sides' timestamps independent. For each rate metric, agent windows must be disjoint from other agent windows. The same rule applies separately to reference windows. Adjacent windows may share an endpoint.
+Manual captures follow the same rules. Prefer the helper for Windows CPU and GPU. With a standalone `t3th3r agent --once --json` command, setup may put the first reading too late. Keep the original timestamps and report any misalignment. Never subtract startup time, infer a mark from the agent or choose the closest of several samples.
+
+Mark two consecutive refreshes independently and record the values at the second. Keep at least three independent samples each for `idle` and `steady`. Copy the selected agent metric objects directly. Use the two observed refreshes for rate windows and the relevant pane's observation time for each point reading. For each rate metric, agent windows must be disjoint from other agent windows. The same rule applies separately to reference windows. Adjacent windows may share an endpoint.
 
 The checker requires 750–1,500 ms rate windows on both sides and at most 250 ms skew at each endpoint. Point observations allow up to 500 ms skew. Consecutive observations of the same point metric must be at least 750 ms apart on each side, including across scenarios. Within a single pane, all point readings and any rate's end must fit in a 500 ms span. These checks apply independently to the agent and UI. Separate panes may use separate runs.
 

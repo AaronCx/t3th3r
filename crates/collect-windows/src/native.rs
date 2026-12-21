@@ -277,7 +277,10 @@ fn gpu_dedicated_bytes(counter: NonNull<c_void>, inventory: &Inventory) -> Optio
     )
 }
 
-pub(super) fn collect(mut snapshot: Snapshot) -> Snapshot {
+pub(super) fn collect<E>(
+    mut snapshot: Snapshot,
+    start: impl FnOnce() -> Result<(), E>,
+) -> Result<Snapshot, E> {
     let cpu = Counter::open(CPU_TIME, cpu_percent);
     // The first formatted GPU read is after all PDH refreshes. Enumerate once
     // then, even when only one counter works. Never cache across snapshots.
@@ -290,6 +293,9 @@ pub(super) fn collect(mut snapshot: Snapshot) -> Snapshot {
     let dedicated = Counter::open(GPU_DEDICATED_USAGE, |handle| {
         gpu_dedicated_bytes(handle, sample().0.as_ref()?)
     });
+    // Setup can exceed the observer's entire endpoint tolerance. Keep these
+    // queries open, but take neither rate baseline until the first UI mark.
+    start()?;
     pdh::collect(
         &mut snapshot.metrics,
         cpu.as_ref(),
@@ -347,5 +353,5 @@ pub(super) fn collect(mut snapshot: Snapshot) -> Snapshot {
         Source::WindowsTickCount,
         unix_ms(),
     );
-    snapshot
+    Ok(snapshot)
 }

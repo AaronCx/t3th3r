@@ -58,6 +58,14 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - name: Verify Windows observer timing
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $result = python -B scripts/check_windows_timing.py
+          $code = $LASTEXITCODE
+          $result
+          if ($code -ne 0 -or $result -notcontains 'cpu_usage aligned 6/6') { throw 'Windows observer timing did not pass' }
       - name: Verify capture workflow and synthetic accuracy comparisons
         shell: bash
         run: |
