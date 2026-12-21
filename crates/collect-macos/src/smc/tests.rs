@@ -66,6 +66,15 @@ fn fixed_reads_require_a_complete_pass_and_round_the_maximum_once() {
 }
 
 #[test]
+fn keeps_a_fan_that_runs_slightly_above_its_rated_maximum() {
+    assert_eq!(reading(&[(4903.0, 4900.0)]), Some(4903));
+    assert_eq!(reading(&[(1200.0, 4900.0), (5300.0, 4900.0)]), Some(5300));
+    // Headroom never extends past the range of the exported field.
+    assert_eq!(reading(&[(65535.0, 60000.0)]), Some(65535));
+    assert_eq!(reading(&[(65536.0, 65535.0)]), None);
+}
+
+#[test]
 fn rejects_empty_oversized_and_changing_sets_without_extra_keys() {
     for count in [0, 11, 255] {
         let mut calls = 0;
@@ -135,7 +144,7 @@ fn rejects_invalid_fan_values_even_below_another_valid_peak() {
         f32::NEG_INFINITY,
         -1.0,
         0.01,
-        1000.1,
+        1101.0,
     ] {
         assert_eq!(reading(&[(4200.0, 4500.0), (bad, 1000.0)]), None);
     }

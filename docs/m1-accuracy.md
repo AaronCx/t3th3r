@@ -88,7 +88,7 @@ For an independent audit of the calculation, use just the `GPU Energy` total in 
 
 Check `fan_speed` separately in the same two private snapshots. A complete check needs two `measured` results from `macos_smc`, each with unit `rpm`, an integer from 0 to 65,535 and an increasing point timestamp. A missing reading makes the check incomplete. Keep this field out of the v3 score. Activity Monitor has no established equivalent. Windows measures a different set of fans.
 
-The collector requires one AppleSMC keys endpoint and the same fan count (1–10) at both ends of a pass lasting at most 100 ms, including time asleep. For each reported fan it requires both actual and maximum RPM in the supported float format. The maximum must be 1–65,535 RPM. Actual RPM must be zero or at least 0.5 and no higher than that fan's maximum. The agent rounds the highest actual reading to the nearest integer, with halves rounding up. A zero fan count leaves the slot unavailable. A reported speed alone cannot establish physical motion.
+The collector requires one AppleSMC keys endpoint and the same fan count (1–10) at both ends of a pass lasting at most 100 ms, including time asleep. For each reported fan it requires both actual and maximum RPM in the supported float format. The maximum must be 1–65,535 RPM. Actual RPM must be zero or at least 0.5, no more than 10% above that fan's maximum and no higher than 65,535. The agent rounds the highest actual reading to the nearest integer, with halves rounding up. A zero fan count leaves the slot unavailable. A reported speed alone cannot establish physical motion.
 
 Use the schema check for availability and format only. Do not adjust fans, enumerate controller keys or retain fan details for this check.
 

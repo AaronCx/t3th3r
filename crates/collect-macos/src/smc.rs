@@ -80,9 +80,12 @@ fn maximum_rpm(exchange: &mut Exchange<'_>) -> Option<u64> {
         let max = f32::from_le_bytes(Field::Maximum(n).read(exchange)?);
         let actual = f32::from_le_bytes(Field::Actual(n).read(exchange)?);
         // An outer sanity bound also catches a malformed advertised maximum.
+        // The rated maximum is a target that a fan at full speed can overshoot,
+        // so leave 10% of headroom.
         // Reject sub-resolution positives rather than manufacture a stop.
-        if !(1.0..=f32::from(u16::MAX)).contains(&max)
-            || (actual != 0.0 && !(0.5..=max).contains(&actual))
+        let bound = f32::from(u16::MAX);
+        if !(1.0..=bound).contains(&max)
+            || (actual != 0.0 && !(0.5..=bound.min(max * 1.1)).contains(&actual))
         {
             return None;
         }

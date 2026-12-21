@@ -74,7 +74,7 @@ On native Apple Silicon, `fan_speed` is the highest **system fan** reading from 
 
 The agent opens one private AppleSMC connection per sample. It reads only [fan count, actual speeds and maximum speeds](https://github.com/sebhildebrandt/macos-smc/blob/main/docs/smc-keys.md). It never lists keys, changes fan settings or requests additional privileges. The pass includes at most 44 metadata and data requests with no extra wait. The 100 ms freshness limit includes time asleep. A slower pass yields no reading. OS calls can take longer.
 
-A fanless system, a changed count, an unknown layout, denied access or any invalid fan makes the reading `unavailable`. Other Mac architectures report `unsupported`. macOS reports thermal state separately and has no Celsius reading.
+A fan at full speed can run slightly above its rated maximum, so the agent accepts readings up to 10% over it. A fanless system, a changed count, an unknown layout, denied access or any invalid fan makes the reading `unavailable`. Other Mac architectures report `unsupported`. macOS reports thermal state separately and has no Celsius reading.
 
 ### Windows
 
