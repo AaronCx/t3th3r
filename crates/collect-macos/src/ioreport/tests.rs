@@ -20,6 +20,33 @@ thread_local! {
     static SUBSCRIBED: Cell<bool> = const { Cell::new(false) };
 }
 
+#[test]
+fn skip_discovery_without_shared_sampling_prerequisites() {
+    unsafe extern "C" fn samples(_: Object, _: Object, _: Object) -> Object {
+        ptr::null()
+    }
+
+    let calls = Cell::new(0);
+    let discover = |_: Samples, _: Owned| {
+        calls.set(calls.get() + 1);
+        None
+    };
+    let clock = Timebase {
+        numer: 125,
+        denom: 3,
+    };
+    for invalid in [
+        Timebase { numer: 0, ..clock },
+        Timebase { denom: 0, ..clock },
+    ] {
+        assert!(IoReport::when_ready(invalid, Some(samples), discover).is_none());
+    }
+    assert!(IoReport::when_ready(clock, None, discover).is_none());
+    assert_eq!(calls.get(), 0);
+    assert!(IoReport::when_ready(clock, Some(samples), discover).is_none());
+    assert_eq!(calls.get(), 1);
+}
+
 fn fixture(duplicate: bool) -> Object {
     let channel = "<dict><key>name</key><string>GPUPH</string>\
                    <key>group</key><string>GPU Stats</string>\

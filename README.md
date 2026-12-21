@@ -54,7 +54,9 @@ Missing readings omit the value. A measured zero is a real reading. Times are Un
 
 Native Apple Silicon builds use the private system IOReport interface (`macos_ioreport`). The agent measures the percentage of [GPU state time](https://github.com/apple-oss-distributions/xnu/blob/main/iokit/IOKit/IOReportTypes.h) outside `OFF`, without weighting by clock frequency. It requests one GPU performance-state channel per command. Two reads per sample share the CPU wait and have their own timestamps. The agent starts no extra process and requests no elevated access.
 
-For recurring samples, use one `--count` command. From launch through the first output, the agent can exceed its 1% CPU budget on one core. This interval includes startup and subscription setup. The `cpu_usage` metric reports system activity over a separate window. Repeating `--once` pays this startup cost every time. Check sustained CPU usage and peak memory over a full series, including startup.
+For recurring samples, use one `--count` command. The agent checks for the sampling function and a valid clock ratio before looking up GPU channels. It reuses the setup result for that command, even when setup fails. Each sample still gets fresh rate windows. Repeating `--once` pays the setup cost every time.
+
+**Startup can exceed the 1% CPU budget even in an optimized build.** The first output includes channel lookups and subscription setup. The `cpu_usage` field measures system activity over a separate window. Check the agent's launch cost separately from sustained CPU usage and peak memory. The [macOS overhead check](docs/m1-accuracy.md#check-agent-overhead-on-macos) uses a local optimized binary and discards snapshot output.
 
 The collector requires one `GPUPH` channel with `OFF` followed by `P1` through `P15`. A missing interface, denied access, partial subscription, unknown layout, stale or inconsistent counters, or a clock discontinuity leaves the reading `unavailable`. Zero requires a valid interval entirely in `OFF`. Other Mac architectures report `unsupported`. The [validation procedure](docs/m1-accuracy.md) explains why this field is outside the Activity Monitor comparison.
 

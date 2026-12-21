@@ -12,8 +12,12 @@ pub(crate) struct Timebase {
 }
 
 impl Timebase {
+    pub fn valid(self) -> bool {
+        self.numer != 0 && self.denom != 0
+    }
+
     pub fn duration(self, ticks: u64) -> Option<Duration> {
-        if self.numer == 0 || self.denom == 0 {
+        if !self.valid() {
             return None;
         }
         let ns = u128::from(ticks) * u128::from(self.numer) / u128::from(self.denom);
@@ -51,4 +55,20 @@ pub(crate) fn identity(raw: &[u8], format: u8, count: usize) -> Option<[u8; 22]>
 
 pub(crate) fn in_range(elapsed: Duration) -> bool {
     (Duration::from_millis(750)..=Duration::from_millis(1500)).contains(&elapsed)
+}
+
+#[test]
+fn setup_requires_a_usable_clock_ratio() {
+    for (numer, denom) in [(0, 0), (0, 3), (125, 0)] {
+        let clock = Timebase { numer, denom };
+        assert!(!clock.valid());
+        assert!(clock.duration(1).is_none());
+        assert!(!clock.recent(1, 1));
+    }
+    let clock = Timebase {
+        numer: 125,
+        denom: 3,
+    };
+    assert!(clock.valid());
+    assert_eq!(clock.duration(24_000_000), Some(Duration::from_secs(1)));
 }
