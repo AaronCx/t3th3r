@@ -206,20 +206,22 @@ class GuardTests(unittest.TestCase):
         ])
 
     @unittest.skipUnless(shutil.which("git"), "requires Git")
-    def test_checks_what_git_tracks_and_leaves_local_files_alone(self):
+    def test_checks_tracked_and_new_files_and_leaves_ignored_files_alone(self):
         tracked = ("crates/hub/src/data/mod.rs", "web/na\u00efve name.svelte")
-        local = (".credentials" + ".json", "target/build.rs", "scripts/node_modules/dependency/index.js")
+        new = ("crates/usage/src/new.rs", "notes.txt")
+        ignored = ("target/build.rs", "scripts/node_modules/dependency/index.js")
         with TemporaryDirectory() as directory:
             root = Path(directory)
-            write(root, dict.fromkeys(tracked + local, BLOCKED))
+            write(root, dict.fromkeys(tracked + new + ignored, BLOCKED))
+            write(root, {".gitignore": "/target/\nnode_modules/\n"})
             subprocess.run(["git", "init", "-q", directory], check=True)
             subprocess.run(["git", "-C", directory, "add", "--", *tracked], check=True)
-            self.assertEqual({path for path, _, _ in check(root)}, set(tracked))
+            self.assertEqual({path for path, _, _ in check(root)}, set(tracked + new))
 
-    def test_fails_when_the_tracked_files_cannot_be_listed(self):
+    def test_fails_when_the_project_files_cannot_be_listed(self):
         with TemporaryDirectory() as directory:
             write(Path(directory), {"crates/fixture.rs": BLOCKED})
-            with self.assertRaisesRegex(OSError, "tracked files"):
+            with self.assertRaisesRegex(OSError, "project files"):
                 check(Path(directory))
 
     def test_runs_without_git_when_given_a_file_list(self):

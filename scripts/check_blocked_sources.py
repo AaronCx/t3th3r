@@ -1,4 +1,4 @@
-"""Check every file Git tracks for blocked subscription sources.
+"""Check every file Git tracks, and every new file it does not ignore, for blocked subscription sources.
 
 Optional arguments name the files to check instead, relative to the repository root.
 """
@@ -53,7 +53,7 @@ RULES = {
         r"|/(?:usage|status)['\"]?[ \t]*\|[ \t]*(?:claude|codex)\b", re.I
     ),
 }
-# The only tracked files left out, along with Markdown under docs/. They name the
+# The only files left out, along with Markdown under docs/. They name the
 # blocked sources in order to forbid them. Never skip by folder name or file type.
 NOT_CHECKED = {
     "CLAUDE.md", "LICENSE", "README.md",
@@ -67,10 +67,12 @@ def is_linked(path):
     return path.is_symlink() or path.is_junction()
 
 
-def tracked_files(root):
-    result = subprocess.run(["git", "-C", str(root), "ls-files", "-z"], capture_output=True, check=False)
+def project_files(root):
+    # Untracked files count too, so a local run before a commit sees what the commit would add.
+    command = ["git", "-C", str(root), "ls-files", "-z", "--cached", "--others", "--exclude-standard"]
+    result = subprocess.run(command, capture_output=True, check=False)
     if result.returncode or not result.stdout:
-        raise OSError("could not list the tracked files")
+        raise OSError("could not list the project files")
     return os.fsdecode(result.stdout).rstrip("\0").split("\0")
 
 
@@ -81,7 +83,7 @@ def is_checked(relative):
 
 def check(root, files=None):
     violations = []
-    for relative in sorted(map(Path, tracked_files(root) if files is None else files)):
+    for relative in sorted(map(Path, project_files(root) if files is None else files)):
         if not is_checked(relative):
             continue
         path = root / relative
