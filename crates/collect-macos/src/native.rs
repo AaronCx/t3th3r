@@ -263,7 +263,31 @@ unsafe fn sysctl<T>(name: &CStr) -> Option<T> {
     }
 }
 
-fn process_info() -> (Option<u64>, Option<u64>) {
+// Time since boot. Darwin's CLOCK_MONOTONIC_RAW includes sleep, unlike Instant
+// and NSProcessInfo.systemUptime. The fan pass relies on that too: a read begun
+// before sleep must not appear fresh after wake.
+pub(super) fn continuous_time() -> Option<Duration> {
+    let mut now = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: The clock writes to a live, correctly sized timespec.
+    if unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC_RAW, &mut now) } != 0
+        || !(0..1_000_000_000).contains(&now.tv_nsec)
+    {
+        return None;
+    }
+    Some(Duration::new(
+        now.tv_sec.try_into().ok()?,
+        now.tv_nsec as u32,
+    ))
+}
+
+fn uptime() -> Option<u64> {
+    continuous_time().map(|elapsed| elapsed.as_secs())
+}
+
+fn thermal_state() -> Option<u64> {
     #[link(name = "Foundation", kind = "framework")]
     unsafe extern "C" {}
     #[link(name = "objc")]
@@ -284,17 +308,11 @@ fn process_info() -> (Option<u64>, Option<u64>) {
             std::mem::transmute(objc_msgSend as unsafe extern "C" fn());
         let send_integer: unsafe extern "C" fn(*mut c_void, *const c_void) -> isize =
             std::mem::transmute(objc_msgSend as unsafe extern "C" fn());
-        let send_double: unsafe extern "C" fn(*mut c_void, *const c_void) -> f64 =
-            std::mem::transmute(objc_msgSend as unsafe extern "C" fn());
         let send_void: unsafe extern "C" fn(*mut c_void, *const c_void) =
             std::mem::transmute(objc_msgSend as unsafe extern "C" fn());
 
         let pool = send_object(pool_class, sel_registerName(c"new".as_ptr()));
         let process = send_object(process_class, sel_registerName(c"processInfo".as_ptr()));
-        let uptime = (!process.is_null())
-            .then(|| send_double(process, sel_registerName(c"systemUptime".as_ptr())))
-            .and_then(|seconds| Duration::try_from_secs_f64(seconds).ok())
-            .map(|duration| duration.as_secs());
         let responds = sel_registerName(c"respondsToSelector:".as_ptr());
         #[cfg(target_arch = "aarch64")]
         type ObjcBool = bool;
@@ -311,10 +329,9 @@ fn process_info() -> (Option<u64>, Option<u64>) {
         let available = responds_to(process, responds, state) != 0;
         let reading = available.then(|| send_integer(process, state));
         send_void(pool, sel_registerName(c"drain".as_ptr()));
-        let thermal_state = reading
+        reading
             .filter(|level| (0..=3).contains(level))
-            .map(|level| level as u64);
-        (thermal_state, uptime)
+            .map(|level| level as u64)
     }
 }
 
@@ -409,9 +426,9 @@ impl Collector for MacosCollector {
             Some(value) => Metric::estimated(value, Unit::Bytes, Source::MachVm, at),
             None => Metric::unavailable(Unit::Bytes, Source::MachVm, at),
         };
-        let (thermal_state, uptime) = process_info();
-        metrics.thermal_state = measured(|| thermal_state, Unit::Level, Source::MacosProcessInfo);
-        metrics.uptime = measured(|| uptime, Unit::Seconds, Source::MacosProcessInfo);
+        metrics.thermal_state = measured(thermal_state, Unit::Level, Source::MacosProcessInfo);
+        // The v1 source name predates this clock, which also counts sleep.
+        metrics.uptime = measured(uptime, Unit::Seconds, Source::MacosProcessInfo);
         #[cfg(target_arch = "aarch64")]
         {
             metrics.fan_speed = match crate::smc::fan_speed() {
@@ -613,6 +630,28 @@ mod tests {
         // Each reply occupies at least one page, so leaking them would add
         // 16 MB or more. macOS reports the peak in bytes.
         assert!(peak() - before < 8_000_000);
+    }
+
+    #[test]
+    fn uptime_includes_time_asleep() {
+        unsafe extern "C" {
+            fn mach_continuous_time() -> u64;
+            fn mach_timebase_info(info: *mut [u32; 2]) -> libc::kern_return_t;
+        }
+        // This Mach clock is defined to advance during sleep. The comparison
+        // can only expose an awake-only clock on a Mac that has slept.
+        let since_boot = || {
+            let mut ratio = [0; 2];
+            // SAFETY: The call fills in the numerator and denominator, two u32 fields.
+            assert_eq!(unsafe { mach_timebase_info(&mut ratio) }, 0);
+            // SAFETY: Takes no parameters and only reads a clock.
+            let ticks = u128::from(unsafe { mach_continuous_time() });
+            let nanoseconds = ticks * u128::from(ratio[0]) / u128::from(ratio[1]);
+            (nanoseconds / 1_000_000_000) as u64
+        };
+        let before = since_boot();
+        let reported = uptime().unwrap();
+        assert!((before..=since_boot()).contains(&reported));
     }
 
     #[test]
