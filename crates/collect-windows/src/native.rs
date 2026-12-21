@@ -1,3 +1,4 @@
+use std::cell::OnceCell;
 use std::ffi::c_void;
 use std::mem::{align_of, size_of};
 use std::ptr::{NonNull, null, null_mut};
@@ -6,8 +7,8 @@ use std::time::Instant;
 
 use t3th3r_proto::v1::{Metric, Snapshot, Source, Unit, unix_ms};
 
-use crate::gpu::{busiest_engine, dedicated_memory};
-use crate::{metric, pdh, pdh_array, physical_memory};
+use crate::gpu::{Inventory, busiest_engine, dedicated_memory};
+use crate::{kmt, metric, pdh, pdh_array, physical_memory};
 
 const ALL_PROCESSOR_GROUPS: u16 = 0xffff;
 const PDH_VALID_DATA: u32 = 0;
@@ -130,14 +131,14 @@ impl Drop for Query {
     }
 }
 
-struct Counter<T> {
+struct Counter<F> {
     query: Query,
     handle: NonNull<c_void>,
-    read: fn(NonNull<c_void>) -> Option<T>,
+    read: F,
 }
 
-impl<T> Counter<T> {
-    fn open(path: &str, read: fn(NonNull<c_void>) -> Option<T>) -> Option<Self> {
+impl<F> Counter<F> {
+    fn open(path: &str, read: F) -> Option<Self> {
         // Each query owns one counter. PDH returns the time of its first
         // counter, so a shared query could timestamp later counters too early.
         let query = Query::open()?;
@@ -150,7 +151,7 @@ impl<T> Counter<T> {
     }
 }
 
-impl<T> pdh::Counter<T> for Counter<T> {
+impl<T, F: Fn(NonNull<c_void>) -> Option<T>> pdh::Counter<T> for Counter<F> {
     fn collect(&self) -> Option<pdh::Sample> {
         let mut filetime = 0;
         // SAFETY: The query remains open, and the timestamp out pointer is valid.
@@ -247,15 +248,18 @@ fn read_array<T>(
     None
 }
 
-fn gpu_percent(counter: NonNull<c_void>) -> Option<f64> {
+fn gpu_percent(counter: NonNull<c_void>, inventory: &Inventory) -> Option<f64> {
     let rows = read_array(counter, PDH_FMT_DOUBLE | PDH_FMT_NOCAP100, |value| {
         // SAFETY: PDH_FMT_DOUBLE selected this union field.
         unsafe { value.as_double }
     })?;
-    busiest_engine(rows.iter().map(|(name, value)| (name.as_str(), *value)))
+    busiest_engine(
+        inventory,
+        rows.iter().map(|(name, value)| (name.as_str(), *value)),
+    )
 }
 
-fn gpu_dedicated_bytes(counter: NonNull<c_void>) -> Option<u64> {
+fn gpu_dedicated_bytes(counter: NonNull<c_void>, inventory: &Inventory) -> Option<u64> {
     let rows = read_array(
         counter,
         PDH_FMT_LARGE | PDH_FMT_NOSCALE | PDH_FMT_NOCAP100,
@@ -264,20 +268,39 @@ fn gpu_dedicated_bytes(counter: NonNull<c_void>) -> Option<u64> {
             unsafe { value.as_large }
         },
     )?;
-    dedicated_memory(rows.iter().map(|(name, bytes)| (name.as_str(), *bytes)))
+    dedicated_memory(
+        inventory,
+        rows.iter().map(|(name, bytes)| (name.as_str(), *bytes)),
+    )
 }
 
 pub(super) fn collect(mut snapshot: Snapshot) -> Snapshot {
     let cpu = Counter::open(CPU_TIME, cpu_percent);
+    // The first formatted GPU read is after all PDH refreshes. Enumerate once
+    // then, even when only one counter works. Never cache across snapshots.
+    let devices = OnceCell::new();
+    let sample = || devices.get_or_init(|| (kmt::inventory(), unix_ms()));
     // Keep each wildcard as one array counter to avoid individual process handles.
-    let gpu = Counter::open(GPU_ENGINE_TIME, gpu_percent);
-    let dedicated = Counter::open(GPU_DEDICATED_USAGE, gpu_dedicated_bytes);
+    let gpu = Counter::open(GPU_ENGINE_TIME, |handle| {
+        gpu_percent(handle, sample().0.as_ref()?)
+    });
+    let dedicated = Counter::open(GPU_DEDICATED_USAGE, |handle| {
+        gpu_dedicated_bytes(handle, sample().0.as_ref()?)
+    });
     pdh::collect(
         &mut snapshot.metrics,
         cpu.as_ref(),
         gpu.as_ref(),
         dedicated.as_ref(),
         thread::sleep,
+    );
+    // Capacity is a separate OS observation, even if both PDH queries failed.
+    let (inventory, at_ms) = sample();
+    snapshot.metrics.gpu_memory_total = metric(
+        inventory.as_ref().and_then(Inventory::total),
+        Unit::Bytes,
+        Source::WindowsD3dkmt,
+        *at_ms,
     );
 
     let mut memory = MemoryStatus {

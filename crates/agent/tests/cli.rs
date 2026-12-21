@@ -121,6 +121,7 @@ fn assert_snapshot(snapshot: &Value, schema: &Value) {
         ("cpu_usage", "windows_pdh"),
         ("gpu_usage", "windows_pdh"),
         ("gpu_memory_used", "windows_pdh"),
+        ("gpu_memory_total", "windows_d3dkmt"),
         ("memory_used", "windows_memory"),
     ] {
         assert!(metrics[name]["source"] == source, "{name}");
@@ -129,6 +130,15 @@ fn assert_snapshot(snapshot: &Value, schema: &Value) {
             "measured" | "unavailable"
         ));
     }
+    #[cfg(target_os = "windows")]
+    if let (Some(used), Some(total)) = (
+        metrics["gpu_memory_used"]["value"].as_u64(),
+        metrics["gpu_memory_total"]["value"].as_u64(),
+    ) {
+        assert!(used <= total, "inconsistent dedicated GPU memory");
+    }
+    #[cfg(not(target_os = "windows"))]
+    assert!(metrics["gpu_memory_total"]["status"] == "unsupported");
     #[cfg(target_os = "linux")]
     assert!(
         metrics

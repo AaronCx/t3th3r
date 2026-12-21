@@ -34,7 +34,8 @@ const units = {
 };
 const gateMetrics = {
   macos: ["cpu_usage", "memory_total", "memory_used", "swap_used"],
-  windows: ["cpu_usage", "cpu_logical_cores", "uptime", "memory_total", "memory_used", "gpu_usage", "gpu_memory_used"],
+  windows: ["cpu_usage", "cpu_logical_cores", "uptime", "memory_total", "memory_used",
+    "gpu_usage", "gpu_memory_used", "gpu_memory_total"],
   linux: [],
 };
 
@@ -84,7 +85,7 @@ const defaults = Object.fromEntries(["linux", "macos", "windows"].map((platform)
 for (const platform of ["macos", "windows"]) {
   const path = join(__dirname, "..", "tests", "fixtures", "m1-accuracy", `${platform}-synthetic.json`);
   const fixture = JSON.parse(readFileSync(path, "utf8"));
-  assert.equal(fixture.version, 2, "expected the expanded M1 comparison format");
+  assert.equal(fixture.version, 3, "expected M1 comparison format v3");
   assert.equal(fixture.platform, platform);
   assert.equal(fixture.evidence, "synthetic");
   assert.ok(fixture.samples.length > 0, `missing synthetic ${platform} samples`);
@@ -134,7 +135,13 @@ windows.metrics.memory_total = { ...macos.metrics.memory_total, source: "windows
 windows.metrics.uptime = { ...macos.metrics.uptime, source: "windows_tick_count" };
 windows.metrics.gpu_usage = { ...windows.metrics.cpu_usage, value: 0 };
 windows.metrics.gpu_memory_used = { ...windows.metrics.memory_used, source: "windows_pdh" };
+windows.metrics.gpu_memory_total = { ...windows.metrics.memory_used, source: "windows_d3dkmt" };
 assert.ok(validate(windows), "synthetic Windows snapshot does not conform to schema");
+const missingCapacity = structuredClone(windows);
+missingCapacity.metrics.gpu_memory_total = {
+  status: "unavailable", source: "windows_d3dkmt", unit: "bytes", attempted_at_unix_ms: 2000,
+};
+assert.ok(validate(missingCapacity), "unavailable GPU capacity must be representable");
 
 const invalidMacos = [
   ["zero macOS logical cores", (s) => { s.metrics.cpu_logical_cores.value = 0; }],
@@ -172,6 +179,7 @@ const invalidMacos = [
   ["unsupported value", (s) => { s.metrics.gpu_usage.value = 0; }],
   ["source on unsupported slot", (s) => { s.metrics.gpu_usage.source = "mach_cpu"; }],
   ["measured macOS GPU", (s) => { s.metrics.gpu_usage = { ...s.metrics.cpu_usage }; }],
+  ["Windows capacity on macOS", (s) => { s.metrics.gpu_memory_total = { ...windows.metrics.gpu_memory_total }; }],
   ["unavailable macOS GPU", (s) => { s.metrics.gpu_usage = { ...s.metrics.uptime, unit: "percent" }; }],
 ];
 
@@ -186,7 +194,20 @@ const invalidWindows = [
   ["GPU bytes with a fraction", (s) => { s.metrics.gpu_memory_used.value = 0.5; }],
   ["GPU bytes with a memory source", (s) => { s.metrics.gpu_memory_used.source = "windows_memory"; }],
   ["measured Windows swap", (s) => { s.metrics.swap_used = { ...s.metrics.memory_used }; }],
-  ["measured GPU capacity", (s) => { s.metrics.gpu_memory_total = { ...s.metrics.gpu_memory_used }; }],
+  ["PDH GPU capacity", (s) => { s.metrics.gpu_memory_total = { ...s.metrics.gpu_memory_used }; }],
+  ["estimated GPU capacity", (s) => { s.metrics.gpu_memory_total.status = "estimated"; }],
+  ["negative GPU capacity", (s) => { s.metrics.gpu_memory_total.value = -1; }],
+  ["fractional GPU capacity", (s) => { s.metrics.gpu_memory_total.value = 0.5; }],
+  ["GPU capacity with a rate window", (s) => { s.metrics.gpu_memory_total.window_start_unix_ms = 1000; }],
+  ["GPU capacity without a timestamp", (s) => { delete s.metrics.gpu_memory_total.observed_at_unix_ms; }],
+  ["GPU capacity in the wrong unit", (s) => { s.metrics.gpu_memory_total.unit = "count"; }],
+  ["GPU capacity with adapter identity", (s) => { s.metrics.gpu_memory_total.adapter = "synthetic"; }],
+  ["unavailable GPU capacity with value", (s) => {
+    s.metrics.gpu_memory_total = { ...missingCapacity.metrics.gpu_memory_total, value: 0 };
+  }],
+  ["wrong unavailable capacity source", (s) => {
+    s.metrics.gpu_memory_total = { ...missingCapacity.metrics.gpu_memory_total, source: "windows_pdh" };
+  }],
 ];
 for (const [snapshot, controls] of [[macos, invalidMacos], [windows, invalidWindows]]) {
   for (const [label, mutate] of controls) {

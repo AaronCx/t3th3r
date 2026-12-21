@@ -3,9 +3,64 @@ use std::str::Split;
 
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
 struct Adapter {
-    luid_high: u32,
-    luid_low: u32,
+    luid: u64,
     physical_index: u32,
+}
+
+pub(super) fn luid(high: u32, low: u32) -> u64 {
+    (u64::from(high) << 32) | u64::from(low)
+}
+
+// A linked display adapter has one LUID and several physical devices. Keep
+// the keys private to this sample. Only aggregate values enter the snapshot.
+#[derive(Default)]
+pub(super) struct Inventory {
+    excluded: HashSet<u64>,
+    capacities: HashMap<Adapter, Option<u64>>,
+}
+
+impl Inventory {
+    pub(super) fn add(
+        &mut self,
+        luid: u64,
+        flags: u32,
+        count: impl FnOnce() -> Option<u32>,
+        mut capacity: impl FnMut(u32) -> Option<u64>,
+    ) -> Option<()> {
+        // D3DKMT_ADAPTERTYPE. Render-only GPUs can have no display outputs.
+        const RENDER: u32 = 1;
+        const SOFTWARE: u32 = 1 << 2;
+        const MAX_PHYSICAL: usize = 256;
+        let key = |physical_index| Adapter {
+            luid,
+            physical_index,
+        };
+        if self.excluded.contains(&luid) || self.capacities.contains_key(&key(0)) {
+            return None;
+        }
+        if flags & (RENDER | SOFTWARE) != RENDER {
+            self.excluded.insert(luid);
+            return Some(());
+        }
+        let count = count()?;
+        if count == 0 || count as usize > MAX_PHYSICAL - self.capacities.len() {
+            return None;
+        }
+        for index in 0..count {
+            // A missing size need not hide a valid PDH reading for this device.
+            self.capacities.insert(key(index), capacity(index));
+        }
+        Some(())
+    }
+
+    pub(super) fn total(&self) -> Option<u64> {
+        if self.capacities.is_empty() {
+            return None;
+        }
+        self.capacities
+            .values()
+            .try_fold(0_u64, |sum, &bytes| sum.checked_add(bytes?))
+    }
 }
 
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
@@ -32,8 +87,7 @@ fn parse_adapter(parts: &mut Split<'_, char>) -> Option<Adapter> {
     }
     let physical_index = parts.next()?.parse().ok()?;
     Some(Adapter {
-        luid_high,
-        luid_low,
+        luid: luid(luid_high, luid_low),
         physical_index,
     })
 }
@@ -56,20 +110,30 @@ fn parse_engine(name: &str) -> Option<(u32, Engine)> {
 }
 
 pub(super) fn busiest_engine<'a>(
+    inventory: &Inventory,
     readings: impl IntoIterator<Item = (&'a str, Option<f64>)>,
 ) -> Option<f64> {
     let mut contributions = HashSet::new();
     let mut engine_usage = HashMap::new();
+    let mut adapters = HashSet::new();
     for (name, usage) in readings {
         if name == "_Total" {
             continue;
         }
         let (process_id, engine) = parse_engine(name)?;
+        if inventory.excluded.contains(&engine.adapter.luid) {
+            continue;
+        }
+        inventory.capacities.get(&engine.adapter)?;
+        adapters.insert(engine.adapter);
         if !contributions.insert((process_id, engine)) {
             return None;
         }
         let usage = usage.filter(|usage| (0.0..=100.0).contains(usage))?;
         *engine_usage.entry(engine).or_insert(0.0) += usage;
+    }
+    if adapters.len() != inventory.capacities.len() {
+        return None;
     }
     // Processes share each engine. Different engines can run in parallel.
     // Allow only floating-point summation noise above 100 percentage points.
@@ -82,6 +146,7 @@ pub(super) fn busiest_engine<'a>(
 }
 
 pub(super) fn dedicated_memory<'a>(
+    inventory: &Inventory,
     readings: impl IntoIterator<Item = (&'a str, Option<i64>)>,
 ) -> Option<u64> {
     let mut adapters = HashSet::new();
@@ -89,17 +154,145 @@ pub(super) fn dedicated_memory<'a>(
     for (name, bytes) in readings {
         let mut parts = name.split('_');
         let adapter = parse_adapter(&mut parts)?;
+        if inventory.excluded.contains(&adapter.luid) {
+            continue;
+        }
         if parts.next().is_some() || !adapters.insert(adapter) {
             return None;
         }
-        total = total.checked_add(u64::try_from(bytes?).ok()?)?;
+        let capacity = inventory.capacities.get(&adapter)?;
+        let used = u64::try_from(bytes?).ok()?;
+        if capacity.is_some_and(|limit| used > limit) {
+            return None;
+        }
+        total = total.checked_add(used)?;
     }
-    (!adapters.is_empty()).then_some(total)
+    (!adapters.is_empty() && adapters.len() == inventory.capacities.len()).then_some(total)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn inventory(groups: &[(u64, u32)]) -> Inventory {
+        let mut result = Inventory::default();
+        for &(id, count) in groups {
+            result.add(id, 1, || Some(count), |_| None).unwrap();
+        }
+        result
+    }
+
+    #[test]
+    fn linked_capacity_counts_each_node_once_and_checks_each_usage() {
+        let mut scope = Inventory::default();
+        scope
+            .add(
+                luid(0xffff_ffff, 7),
+                3,
+                || Some(2),
+                |i| Some([0, 1 << 34][i as usize]),
+            )
+            .unwrap();
+        scope.add(2, 1, || Some(1), |_| Some(128)).unwrap();
+        assert_eq!(scope.total(), Some((1 << 34) + 128));
+        let a = "luid_0xFFFFFFFF_0x7_phys_0";
+        let b = "luid_0xffffffff_0x7_phys_1";
+        let c = "luid_0x0_0x02_phys_0";
+        let sample =
+            |used| dedicated_memory(&scope, [(a, Some(used)), (b, Some(8)), (c, Some(16))]);
+        assert_eq!(sample(0), Some(24));
+        assert_eq!(sample(1), None); // Over the first node's limit, even if the sum fits.
+        assert_eq!(dedicated_memory(&scope, [(a, Some(0)), (c, Some(0))]), None);
+        assert_eq!(dedicated_memory(&scope, [(a, Some(0)), (b, Some(0))]), None);
+        assert_eq!(
+            dedicated_memory(
+                &scope,
+                [(a, Some(0)), (b, Some(0)), ("luid_0x0_0x3_phys_0", Some(0))]
+            ),
+            None
+        );
+        assert!(scope.add(2, 1, || Some(1), |_| Some(128)).is_none());
+    }
+
+    #[test]
+    fn software_and_display_only_devices_are_excluded_before_sampling() {
+        let mut scope = Inventory::default();
+        for (id, flags) in [(1, 5), (2, 2)] {
+            scope
+                .add(id, flags, || panic!("excluded"), |_| panic!("excluded"))
+                .unwrap();
+        }
+        assert_eq!(scope.total(), None);
+        assert_eq!(
+            dedicated_memory(&scope, [("luid_0x0_0x1_phys_0", Some(1))]),
+            None
+        );
+        scope.add(3, 1, || Some(1), |_| Some(0)).unwrap();
+        assert_eq!(scope.total(), Some(0));
+        assert_eq!(
+            dedicated_memory(
+                &scope,
+                [
+                    ("luid_0x0_0x1_phys_0", Some(9)),
+                    ("luid_0x0_0x2_phys_0", None),
+                    ("luid_0x0_0x3_phys_0", Some(0))
+                ]
+            ),
+            Some(0)
+        );
+        assert_eq!(
+            busiest_engine(
+                &scope,
+                [
+                    ("pid_1_luid_0x0_0x1_phys_0_eng_0_engtype_3D", Some(95.0)),
+                    ("pid_1_luid_0x0_0x3_phys_0_eng_0_engtype_3D", Some(10.0))
+                ]
+            ),
+            Some(10.0)
+        );
+        assert_eq!(
+            busiest_engine(
+                &scope,
+                [("pid_1_luid_0x0_0x3_phys_1_eng_0_engtype_3D", Some(10.0))]
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn incomplete_or_overflowing_capacity_does_not_become_a_partial_sum() {
+        for count in [None, Some(0), Some(u32::MAX)] {
+            assert!(
+                Inventory::default()
+                    .add(1, 1, || count, |_| panic!("unbounded count"))
+                    .is_none()
+            );
+        }
+        for other in [None, Some(u64::MAX)] {
+            let mut scope = Inventory::default();
+            scope
+                .add(1, 1, || Some(2), |i| if i == 0 { Some(1) } else { other })
+                .unwrap();
+            assert_eq!(scope.total(), None);
+            assert_eq!(
+                dedicated_memory(
+                    &scope,
+                    [
+                        ("luid_0x0_0x1_phys_0", Some(1)),
+                        ("luid_0x0_0x1_phys_1", Some(2))
+                    ]
+                ),
+                Some(3)
+            );
+            assert_eq!(
+                busiest_engine(
+                    &scope,
+                    [("pid_1_luid_0x0_0x1_phys_0_eng_0_engtype_3D", Some(10.0))]
+                ),
+                None
+            );
+        }
+    }
 
     #[test]
     fn load_combines_processes_on_one_engine_and_keeps_other_engines_separate() {
@@ -125,7 +318,10 @@ mod tests {
                 Some(55.0),
             ),
         ];
-        assert_eq!(busiest_engine(readings), Some(60.0));
+        assert_eq!(
+            busiest_engine(&inventory(&[(0xaa, 2), (luid(1, 0xaa), 1)]), readings),
+            Some(60.0)
+        );
     }
 
     #[test]
@@ -147,7 +343,10 @@ mod tests {
             ),
         ] {
             assert_eq!(
-                busiest_engine([(engine, Some(20.0)), (duplicate, Some(40.0))]),
+                busiest_engine(
+                    &inventory(&[(0xaa, 1)]),
+                    [(engine, Some(20.0)), (duplicate, Some(40.0))]
+                ),
                 None,
                 "{alias}"
             );
@@ -158,16 +357,28 @@ mod tests {
     fn load_accepts_idle_but_rejects_partial_readings() {
         let engine = "pid_1_luid_0x00000000_0x00000001_phys_0_eng_0_engtype_Compute_0";
         let other = "pid_2_luid_0x00000000_0x00000001_phys_0_eng_0_engtype_Compute_0";
-        assert_eq!(busiest_engine([(engine, Some(0.0))]), Some(0.0));
+        assert_eq!(
+            busiest_engine(&inventory(&[(1, 1)]), [(engine, Some(0.0))]),
+            Some(0.0)
+        );
         for invalid in [None, Some(f64::NAN), Some(-2.0), Some(120.0)] {
             assert_eq!(
-                busiest_engine([(engine, Some(40.0)), (other, invalid)]),
+                busiest_engine(
+                    &inventory(&[(1, 1)]),
+                    [(engine, Some(40.0)), (other, invalid)]
+                ),
                 None
             );
         }
-        assert_eq!(busiest_engine([("_Total", Some(100.0))]), None);
         assert_eq!(
-            busiest_engine([(engine, Some(40.0)), ("unknown", Some(75.0))]),
+            busiest_engine(&inventory(&[(1, 1)]), [("_Total", Some(100.0))]),
+            None
+        );
+        assert_eq!(
+            busiest_engine(
+                &inventory(&[(1, 1)]),
+                [(engine, Some(40.0)), ("unknown", Some(75.0))]
+            ),
             None
         );
     }
@@ -176,7 +387,12 @@ mod tests {
     fn load_rejects_impossible_totals_beyond_rounding_noise() {
         let first = "pid_1_luid_0x0_0x1_phys_0_eng_0_engtype_3D";
         let second = "pid_2_luid_0x0_0x1_phys_0_eng_0_engtype_3D";
-        let sum = |other| busiest_engine([(first, Some(80.0)), (second, Some(other))]);
+        let sum = |other| {
+            busiest_engine(
+                &inventory(&[(1, 1)]),
+                [(first, Some(80.0)), (second, Some(other))],
+            )
+        };
         assert_eq!(sum(20.0), Some(100.0));
         assert_eq!(sum(20.0 + 1e-12), Some(100.0));
         assert_eq!(sum(20.0 + 1e-6), None);
@@ -188,13 +404,19 @@ mod tests {
         let adapter = "luid_0x00000000_0x00000001_phys_0";
         let linked_adapter = "luid_0x00000000_0x00000001_phys_1";
         let separate_adapter = "luid_0x00000000_0x00000002_phys_0";
-        assert_eq!(dedicated_memory([(adapter, Some(0))]), Some(0));
         assert_eq!(
-            dedicated_memory([
-                (adapter, Some(4096)),
-                (linked_adapter, Some(1024)),
-                (separate_adapter, Some(2048)),
-            ]),
+            dedicated_memory(&inventory(&[(1, 1)]), [(adapter, Some(0))]),
+            Some(0)
+        );
+        assert_eq!(
+            dedicated_memory(
+                &inventory(&[(1, 2), (2, 1)]),
+                [
+                    (adapter, Some(4096)),
+                    (linked_adapter, Some(1024)),
+                    (separate_adapter, Some(2048)),
+                ]
+            ),
             Some(7168)
         );
     }
@@ -203,23 +425,41 @@ mod tests {
     fn dedicated_memory_requires_complete_distinct_nonnegative_rows_without_overflow() {
         let adapter = "luid_0x00000000_0x00000001_phys_0";
         let other = "luid_0x00000000_0x00000002_phys_0";
-        assert_eq!(dedicated_memory([]), None);
-        assert_eq!(dedicated_memory([(adapter, Some(1)), (other, None)]), None);
-        assert_eq!(dedicated_memory([(adapter, Some(-1))]), None);
+        assert_eq!(dedicated_memory(&inventory(&[(1, 1)]), []), None);
         assert_eq!(
-            dedicated_memory([(adapter, Some(1)), (adapter, Some(1))]),
+            dedicated_memory(
+                &inventory(&[(1, 1), (2, 1)]),
+                [(adapter, Some(1)), (other, None)]
+            ),
             None
         );
         assert_eq!(
-            dedicated_memory([(adapter, Some(1)), ("_Total", Some(1))]),
+            dedicated_memory(&inventory(&[(1, 1)]), [(adapter, Some(-1))]),
             None
         );
         assert_eq!(
-            dedicated_memory([
-                (adapter, Some(i64::MAX)),
-                (other, Some(i64::MAX)),
-                ("luid_0x00000000_0x00000003_phys_0", Some(2)),
-            ]),
+            dedicated_memory(
+                &inventory(&[(1, 1)]),
+                [(adapter, Some(1)), (adapter, Some(1))]
+            ),
+            None
+        );
+        assert_eq!(
+            dedicated_memory(
+                &inventory(&[(1, 1)]),
+                [(adapter, Some(1)), ("_Total", Some(1))]
+            ),
+            None
+        );
+        assert_eq!(
+            dedicated_memory(
+                &inventory(&[(1, 1), (2, 1), (3, 1)]),
+                [
+                    (adapter, Some(i64::MAX)),
+                    (other, Some(i64::MAX)),
+                    ("luid_0x00000000_0x00000003_phys_0", Some(2)),
+                ]
+            ),
             None
         );
     }

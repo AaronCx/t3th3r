@@ -5,7 +5,7 @@ T3TH3R is an [MIT-licensed](LICENSE), local-first fleet monitor for people runni
 | Platform | What the agent can report today |
 | --- | --- |
 | macOS | CPU busy percentage, logical core count, physical RAM, estimated RAM used, swap used, awake uptime and thermal state |
-| Windows | CPU busy percentage, logical processor count, usable physical RAM, RAM used, uptime, and GPU utilization and dedicated memory used when WDDM counters are available |
+| Windows | CPU busy percentage, logical processor count, usable physical RAM, RAM used, uptime and, on supported WDDM hardware, GPU utilization, dedicated GPU memory used and dedicated capacity |
 | Linux | The CLI and v1 schema work. All metric slots report `unsupported`. |
 
 Linux metrics, inference-server adapters, the fleet dashboard and optional local routing are planned. **M1 accuracy is still open.** It requires independent comparisons with Activity Monitor and Task Manager.
@@ -49,10 +49,12 @@ Missing readings omit the value. A measured zero is a real reading. Times are Un
 ### Windows
 
 - CPU usage measures processor busy time. Windows builds and Task Manager views can differ in how they calculate utilization. The agent timestamps rate readings using [PDH collection times](https://learn.microsoft.com/en-us/windows/win32/api/pdh/nf-pdh-pdhcollectquerydatawithtime). RAM used is OS-usable physical memory minus available memory. [Uptime](https://learn.microsoft.com/en-us/windows/win32/api/sysinfoapi/nf-sysinfoapi-gettickcount64) includes time asleep.
-- GPU usage sums distinct process contributions per physical engine and reports the busiest engine across adapters. Dedicated memory used sums the returned adapters. See [Microsoft’s Task Manager GPU design](https://devblogs.microsoft.com/directx/gpus-in-the-task-manager/).
-- Invalid readings, missing values or duplicate contributions in returned PDH rows make the affected metric unavailable. Engine totals above 100% are rejected beyond a rounding allowance of 0.000000001 percentage points. PDH can omit entire instances. Confirm adapter coverage during physical validation. Windows swap is unsupported.
+- The agent [enumerates adapters](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmthk/nf-d3dkmthk-d3dkmtenumadapters2) once per sample through Windows GDI32. It counts each physical GPU in a linked group separately and skips software and display-only adapters. The inventory is bounded to 256 adapters and 256 physical GPUs. Handles close within the sample. There is no extra sampling interval or vendor library.
+- `gpu_memory_total` is a `windows_d3dkmt` point reading in bytes. On Windows 10 version 1703 or later with [WDDM 2.2 segment queries](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmthk/ns-d3dkmthk-_d3dkmt_segmentgroupsizeinfo), the agent adds [dedicated video and dedicated system memory](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmthk/ns-d3dkmthk-_d3dkmt_segmentsizeinfo) across those GPUs. It excludes shared memory, overlapping local memory and budgets. An integrated GPU can have zero dedicated capacity. A missing size makes the total unavailable.
+- PDH provides dedicated bytes in use and GPU utilization. The agent sums use across the same GPUs. For utilization it sums distinct process contributions per physical engine and reports the busiest engine. See [Microsoft’s Task Manager GPU design](https://devblogs.microsoft.com/directx/gpus-in-the-task-manager/).
+- The affected reading is unavailable if adapter coverage is incomplete, a row is invalid or duplicated, usage exceeds a known capacity, or an engine exceeds 100% beyond rounding noise of 0.000000001 percentage points. A missing capacity query alone leaves valid counters usable. PDH can omit individual processes. Confirm scope and driver support during physical validation. Windows swap is unsupported.
 
-GPU memory capacity and wired limit, memory pressure, power, temperature and fan speed are unsupported on all platforms in M1.
+GPU wired limit, memory pressure, power, temperature and fan speed are unsupported on all platforms in this build.
 
 ## Verify the build
 
@@ -71,13 +73,13 @@ python3 -B scripts/check_blocked_sources.py
 node scripts/check_snapshot_schema.cjs
 ```
 
-The Python tests cover the observer and offline comparison tools using synthetic captures. The blocked-source check scans project code and build files for known private-backend, stored-credential, browser-session and terminal-scraping references. The schema check validates a native snapshot and synthetic examples.
+The Python tests cover the observer and offline comparison tools using synthetic captures. The blocked-source check scans project code and build files for known private-backend, stored-credential, browser-session and terminal-scraping references. The schema check validates a native snapshot and synthetic examples. Windows CI also checks the GDI32 declarations against the installed x64 Windows SDK. A runner can pass these checks without exposing a physical GPU.
 
 ## What’s next
 
 The next gate is **within 5% of the corresponding UI readings** on both macOS and Windows. The [M1 accuracy procedure](docs/m1-accuracy.md) covers the one-terminal observer, aligned idle and steady samples, equivalent UI definitions and offline replay. Synthetic fixtures, CI and resource checks cannot establish physical accuracy.
 
-The observer starts a separate `--once` call at the first refresh. After you mark the second refresh, reading the response and waiting for the agent to exit share a five-second budget. A timeout or a response larger than 64 KiB makes the attempt invalid. The observer keeps readings in memory by default. Its comparison file uses format v2. Agent snapshots remain v1.
+The observer starts a separate `--once` call at the first refresh. After you mark the second refresh, reading the response and waiting for the agent to exit share a five-second budget. A timeout or a response larger than 64 KiB makes the attempt invalid. The observer keeps readings in memory by default. Its comparison file uses format v3, which adds Windows dedicated GPU capacity. Rebuild the agent and recollect with the matching helper. Agent snapshots remain v1.
 
 After acceptance, the roadmap includes a hub and dashboard, Linux collectors and adapters for oMLX, LM Studio, llama.cpp, Ollama and vLLM. Other planned work includes optional local inference routing, vendor API spending and electricity cost estimates where measured power and throughput are available. The standalone agent has no provider or account integration. Planned subscription readings would use documented Claude Code and Codex interfaces. Direct usage from the Claude and ChatGPT apps is outside that coverage. A versioned API for optional consumers is planned for M5.
 

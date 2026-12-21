@@ -37,6 +37,7 @@ pub enum Source {
     MacosSysctl,
     MacosProcessInfo,
     WindowsPdh,
+    WindowsD3dkmt,
     WindowsMemory,
     WindowsSystemInfo,
     WindowsTickCount,
@@ -176,7 +177,7 @@ metric_slots! {
     uptime: u64 => Seconds, Macos(MacosProcessInfo, Measured), Windows(WindowsTickCount, Measured);
     gpu_usage: f64 => Percent, Windows(WindowsPdh, Rate);
     gpu_memory_used: u64 => Bytes, Windows(WindowsPdh, Measured);
-    gpu_memory_total: u64 => Bytes;
+    gpu_memory_total: u64 => Bytes, Windows(WindowsD3dkmt, Measured);
     gpu_wired_limit: u64 => Bytes;
     cpu_power: f64 => Watts;
     gpu_power: f64 => Watts;

@@ -47,7 +47,7 @@ def session(platform):
                     else:
                         lines.extend(["9079869184 B", "16 GiB"])
                 else:
-                    lines.extend([str(reference["gpu_usage"]["value"]), "500 MB"])
+                    lines.extend([str(reference["gpu_usage"]["value"]), "500 MB", "4 GiB"])
                 metrics = {name: dict(metric) for name, metric in row["agent"].items()}
                 for metric in metrics.values():
                     metric["observed_at_unix_ms"] = start + 1020
@@ -118,7 +118,7 @@ class CaptureTests(unittest.TestCase):
             process.kill.assert_not_called()
             process.__exit__.assert_called_once()
             self.assertTrue(0 <= process.wait.call_args.kwargs["timeout"] <= 5)
-        for raw in ("private-extra", "1700000000000", "17179869184", "9079869184"):
+        for raw in ("private-extra", "1700000000000", "17179869184", "9079869184", "4294967296"):
             self.assertNotIn(raw, stdout.getvalue() + stderr.getvalue())
         return stdout.getvalue(), stderr.getvalue()
 
@@ -126,9 +126,14 @@ class CaptureTests(unittest.TestCase):
         with patch.object(observer, "save_capture") as save:
             for platform in ("macos", "windows"):
                 with self.subTest(platform=platform):
-                    out, _ = self.run_session(platform, *session(platform))
+                    out, err = self.run_session(platform, *session(platform))
                     self.assertIn("PASS (declared physical evidence)", out)
                     self.assertIn("steady memory_used passed=3", out)
+                    if platform == "windows":
+                        self.assertIn("steady gpu_memory_total passed=3", out)
+                        self.assertIn("across the same physical GPUs. Exclude software adapters", err)
+                        self.assertIn("Busiest adapter percentage? Combined dedicated GPU memory in use? "
+                                      "Combined dedicated GPU memory capacity?", err)
             save.assert_not_called()
 
     def test_saved_capture_is_minimal_replayable_and_keeps_failures(self):
@@ -146,7 +151,7 @@ class CaptureTests(unittest.TestCase):
                 self.assertNotIn(b"private-extra", path.read_bytes())
                 with path.open("rb") as file:
                     capture = gate.read_capture(file)
-                self.assertEqual(capture["version"], 2)
+                self.assertEqual(capture["version"], 3)
                 row = capture["samples"][0]
                 self.assertEqual(set(row["agent"]), set(gate.METRICS[platform]))
                 self.assertEqual(row["reference"]["cpu_usage"]["value"], 5)
@@ -156,6 +161,11 @@ class CaptureTests(unittest.TestCase):
                 else:
                     self.assertEqual(row["reference"]["cpu_logical_cores"]["value"], 8)
                     self.assertEqual(row["reference"]["uptime"]["value"], 86400)
+                    self.assertEqual(row["agent"]["gpu_memory_total"], snapshots[6]["metrics"]["gpu_memory_total"])
+                    self.assertEqual(row["reference"]["gpu_memory_total"], {
+                        "value": 4 * 1024**3, "unit": "bytes",
+                        "observed_at_unix_ms": row["reference"]["gpu_usage"]["observed_at_unix_ms"],
+                    })
                 self.assertNotEqual(row["reference"]["cpu_usage"]["observed_at_unix_ms"],
                                     row["reference"]["memory_used"]["observed_at_unix_ms"])
                 with redirect_stdout(io.StringIO()) as replay:
@@ -172,6 +182,41 @@ class CaptureTests(unittest.TestCase):
         out, _ = self.run_session("windows", lines, snapshots, ticks, code=3)
         self.assertIn("idle cpu_usage passed=2 outside_tolerance=0 unaligned=1", out)
         self.assertIn("idle gpu_usage passed=2 outside_tolerance=0 unaligned=0 unavailable=1", out)
+
+    def test_windows_gpu_zero_capacity_is_a_measured_point(self):
+        lines, snapshots, ticks = session("windows")
+        first_capacity = lines.index("4 GiB")
+        lines[first_capacity - 1:first_capacity + 1] = ["0 B", "0 B"]
+        readings = snapshots[6]["metrics"]
+        readings["gpu_memory_total"]["value"] = 0
+        readings["gpu_memory_used"]["value"] = 0
+        out, _ = self.run_session("windows", lines, snapshots, ticks)
+        line = next(line for line in out.splitlines() if line.startswith("idle gpu_memory_total "))
+        self.assertIn("passed=3 outside_tolerance=0", line)
+        self.assertIn("zero_references=1 zero_mismatches=0 max_skew_ms=20", line)
+
+    def test_invalid_gpu_capacity_is_rejected_before_saving(self):
+        for problem in ("missing", "source", "agent_bounds", "reference_bounds"):
+            with self.subTest(problem=problem), tempfile.TemporaryDirectory() as directory:
+                folder = Path(directory)
+                lines, snapshots, ticks = session("windows")
+                readings = snapshots[6]["metrics"]
+                if problem == "missing":
+                    del readings["gpu_memory_total"]
+                    expected = "expected a local v1 snapshot with the required metrics"
+                elif problem == "source":
+                    readings["gpu_memory_total"]["source"] = "private-extra"
+                    expected = "unexpected agent metric unit or source"
+                else:
+                    if problem == "agent_bounds":
+                        readings["gpu_memory_total"]["value"] = 0
+                    else:
+                        lines[lines.index("4 GiB")] = "499 MB"
+                    expected = "inconsistent dedicated GPU memory readings"
+                out, err = self.run_session("windows", lines, snapshots, ticks, folder=folder, code=2)
+                self.assertEqual(out, "")
+                self.assertIn(expected, err)
+                self.assertEqual(list(folder.iterdir()), [])
 
     def test_reject_checkout_directory_before_launch(self):
         for folder in (observer.ROOT, observer.ROOT / "scripts"):
@@ -264,6 +309,7 @@ class CaptureTests(unittest.TestCase):
             b"\xff", b"[]", b"{}" * (observer.MAX_SNAPSHOT_BYTES // 2 + 1),
             sample.replace(b'"macos"', b'"windows"'),
             sample.replace(b'"version": 1', b'"version": true'),
+            sample.replace(b'"version": 1', b'"version": 3'),
             sample.replace(b'"version": 1', b'"version": 1, "version": 1'),
             sample.replace(b'"test-build"', b'null'),
             sample.replace(b'"test-build"', b'""'),

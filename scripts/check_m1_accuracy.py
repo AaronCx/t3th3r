@@ -10,7 +10,7 @@ import sys
 
 
 MAX_INPUT_BYTES = 1024 * 1024
-CAPTURE_VERSION = 2
+CAPTURE_VERSION = 3
 MAX_SAMPLES = 256
 MAX_SAFE_INTEGER = 2**53 - 1
 MAX_PERCENT_DIGITS = 128
@@ -38,6 +38,7 @@ METRICS = {
         "memory_used": ("bytes", "windows_memory"),
         "gpu_usage": ("percent", "windows_pdh"),
         "gpu_memory_used": ("bytes", "windows_pdh"),
+        "gpu_memory_total": ("bytes", "windows_d3dkmt"),
     },
 }
 PANES = {
@@ -48,7 +49,7 @@ PANES = {
     "windows": {
         "CPU": ("cpu_usage", "cpu_logical_cores", "uptime"),
         "Memory": ("memory_total", "memory_used"),
-        "GPU": ("gpu_usage", "gpu_memory_used"),
+        "GPU": ("gpu_usage", "gpu_memory_used", "gpu_memory_total"),
     },
 }
 OUTCOMES = (
@@ -152,8 +153,8 @@ def read_capture(stdin):
 
     require_fields(capture, ("version", "platform", "evidence", "samples"), "capture")
     version = capture["version"]
-    if type(version) is int and version == 1:
-        raise InputError(f"capture version 1 lacks required metrics. Recollect with capture version {CAPTURE_VERSION}")
+    if type(version) is int and version in (1, 2):
+        raise InputError(f"capture version {version} is obsolete. Recollect with capture version {CAPTURE_VERSION}")
     if type(version) is not int or version != CAPTURE_VERSION:
         raise InputError(f"expected capture version {CAPTURE_VERSION}")
     if capture["platform"] not in ("macos", "windows"):
@@ -252,6 +253,13 @@ def check_memory_bounds(metrics):
         raise InputError("inconsistent physical memory readings")
 
 
+def check_gpu_memory_bounds(metrics):
+    total = metrics["gpu_memory_total"].get("value")
+    used = metrics["gpu_memory_used"].get("value")
+    if total is not None and used is not None and used > total:
+        raise InputError("inconsistent dedicated GPU memory readings")
+
+
 def point_timing_issues(samples, platform):
     points = [name for name, (unit, _) in METRICS[platform].items() if unit != "percent"]
     for side in ("agent", "reference"):
@@ -328,6 +336,9 @@ def compare(capture):
                 issues.append((number, name, outcome))
         check_memory_bounds(sample["agent"])
         check_memory_bounds(sample["reference"])
+        if platform == "windows":
+            check_gpu_memory_bounds(sample["agent"])
+            check_gpu_memory_bounds(sample["reference"])
 
     overlaps = {}
     for name in agent_windows:
