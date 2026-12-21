@@ -38,6 +38,11 @@ unsafe extern "C" {
 
 struct HostPort(libc::mach_port_t);
 
+struct CpuTicks {
+    per_cpu: Vec<[u32; 4]>,
+    at: Instant,
+}
+
 impl HostPort {
     #[allow(deprecated)] // libc recommends mach2. These are supported Darwin interfaces.
     fn open() -> Option<Self> {
@@ -46,24 +51,43 @@ impl HostPort {
         (port != 0).then(|| Self(port))
     }
 
-    fn cpu_ticks(&self) -> Option<[u32; 4]> {
-        let mut data = MaybeUninit::<libc::host_cpu_load_info>::uninit();
-        let mut count = libc::HOST_CPU_LOAD_INFO_COUNT;
-        // SAFETY: The flavor selects host_cpu_load_info, with count in natural_t words.
+    fn cpu_ticks(&self) -> Option<CpuTicks> {
+        // host_statistics returns the same totals, but macOS limits how often
+        // all processes together may refresh them and then repeats old values
+        // as a success. The per-CPU call has no such limit.
+        let mut cpus = 0;
+        let mut info = ptr::null_mut();
+        let mut count = 0;
+        // SAFETY: The host port is live and each output points to writable storage.
         let result = unsafe {
-            libc::host_statistics(
+            libc::host_processor_info(
                 self.0,
-                libc::HOST_CPU_LOAD_INFO,
-                data.as_mut_ptr().cast(),
+                libc::PROCESSOR_CPU_LOAD_INFO,
+                &mut cpus,
+                &mut info,
                 &mut count,
             )
         };
-        if result == libc::KERN_SUCCESS && count == libc::HOST_CPU_LOAD_INFO_COUNT {
-            // SAFETY: Successful full output initialized the structure.
-            Some(unsafe { data.assume_init() }.cpu_ticks)
-        } else {
-            None
+        let at = Instant::now();
+        if result != libc::KERN_SUCCESS || info.is_null() {
+            return None;
         }
+        let words = count as usize;
+        // SAFETY: Success returns count initialized 32-bit words, owned by this task.
+        let raw = unsafe { std::slice::from_raw_parts(info.cast::<u32>(), words) };
+        let per_cpu: Vec<[u32; 4]> = raw
+            .chunks(libc::CPU_STATE_MAX as usize)
+            .filter_map(|ticks| ticks.try_into().ok())
+            .collect();
+        // SAFETY: Releases the reply once, with its full size, after the last use.
+        unsafe {
+            libc::vm_deallocate(
+                current_task(),
+                info as libc::vm_address_t,
+                words * size_of::<libc::integer_t>(),
+            )
+        };
+        (per_cpu.len() == cpus as usize).then_some(CpuTicks { per_cpu, at })
     }
 
     fn memory(&self) -> Option<libc::vm_statistics64> {
@@ -148,7 +172,6 @@ fn rates(
         value: ticks(),
         at: now(),
     };
-    let timer = Instant::now();
     wait(SAMPLE_INTERVAL);
     metrics.cpu_usage = cpu.finish(
         ticks,
@@ -156,8 +179,9 @@ fn rates(
         Unit::Percent,
         Source::MachCpu,
         |first, last, start, end| {
-            let window = SampleWindow::new(start, end, timer.elapsed())?;
-            let value = super::cpu_percent(first, last)?;
+            let elapsed = last.at.checked_duration_since(first.at)?;
+            let window = SampleWindow::new(start, end, elapsed)?;
+            let value = super::cpu_percent(&first.per_cpu, &last.per_cpu, elapsed)?;
             Some(Metric::measured_over(
                 value,
                 Unit::Percent,
@@ -565,6 +589,30 @@ mod tests {
                 ));
             }
         }
+    }
+
+    #[test]
+    fn cpu_ticks_cover_each_cpu_and_release_every_reply() {
+        let peak = || {
+            let mut usage = MaybeUninit::<libc::rusage>::zeroed();
+            // SAFETY: The call writes one rusage structure for this process.
+            assert_eq!(
+                unsafe { libc::getrusage(libc::RUSAGE_SELF, usage.as_mut_ptr()) },
+                0
+            );
+            // SAFETY: Zeroed storage is valid and the call succeeded.
+            unsafe { usage.assume_init() }.ru_maxrss
+        };
+        let host = HostPort::open().unwrap();
+        // SAFETY: This fixed sysctl returns a 32-bit scalar.
+        let online = unsafe { sysctl::<u32>(c"hw.logicalcpu") }.unwrap();
+        let before = peak();
+        for _ in 0..4000 {
+            assert!(host.cpu_ticks().unwrap().per_cpu.len() >= online as usize);
+        }
+        // Each reply occupies at least one page, so leaking them would add
+        // 16 MB or more. macOS reports the peak in bytes.
+        assert!(peak() - before < 8_000_000);
     }
 
     #[test]

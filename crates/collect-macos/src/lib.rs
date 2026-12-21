@@ -20,6 +20,9 @@ mod smc;
 pub use native::MacosCollector;
 
 #[cfg(any(target_os = "macos", test))]
+use std::time::Duration;
+
+#[cfg(any(target_os = "macos", test))]
 fn pressure_level(flags: u32) -> Option<u64> {
     // XNU exposes one NOTE_MEMORYSTATUS_PRESSURE_* flag, not an ordinal.
     match flags {
@@ -45,14 +48,31 @@ fn wired_limit(mib: i32) -> Option<WiredLimit> {
     }
 }
 
+// Every CPU gains 100 ticks per second in total, whatever it is doing.
 #[cfg(any(target_os = "macos", test))]
-fn cpu_percent(start: [u32; 4], end: [u32; 4]) -> Option<f64> {
-    // Mach exposes cumulative 32-bit tick counts in user, system, idle, nice order.
-    let [user, system, idle, nice] =
-        std::array::from_fn(|i| u64::from(end[i].wrapping_sub(start[i])));
-    let busy = user + system + nice;
-    let total = busy + idle;
-    (total > 0).then(|| 100.0 * busy as f64 / total as f64)
+const TICKS_PER_SECOND: f64 = 100.0;
+
+#[cfg(any(target_os = "macos", test))]
+fn cpu_percent(start: &[[u32; 4]], end: &[[u32; 4]], elapsed: Duration) -> Option<f64> {
+    if start.len() != end.len() {
+        return None;
+    }
+    let (mut busy, mut total, mut online) = (0, 0, 0);
+    for (start, end) in start.iter().zip(end) {
+        // Mach exposes cumulative 32-bit tick counts in user, system, idle, nice order.
+        let [user, system, idle, nice] =
+            std::array::from_fn(|i| u64::from(end[i].wrapping_sub(start[i])));
+        let ticks = user + system + nice + idle;
+        busy += ticks - idle;
+        total += ticks;
+        // The kernel also lists switched-off CPUs, which gain no ticks.
+        online += u32::from(ticks > 0);
+    }
+    // Rounding to whole ticks moves the total by about 1%. A larger gap means
+    // that the counters do not describe this window.
+    let expected = f64::from(online) * TICKS_PER_SECOND * elapsed.as_secs_f64();
+    (total > 0 && (total as f64 - expected).abs() <= expected * 0.05)
+        .then(|| 100.0 * busy as f64 / total as f64)
 }
 
 // Activity Monitor's Memory Used: installed RAM without free or file-backed
@@ -106,14 +126,65 @@ mod tests {
 
     #[test]
     fn cpu_combines_busy_ticks_and_preserves_idle_zero() {
-        assert_eq!(cpu_percent([0; 4], [12, 5, 80, 3]), Some(20.0));
-        assert_eq!(cpu_percent([10; 4], [10, 10, 40, 10]), Some(0.0));
-        assert_eq!(cpu_percent([100; 4], [100; 4]), None);
+        let second = Duration::from_secs(1);
+        let start = [[0; 4], [500; 4]];
+        let end = [[12, 5, 80, 3], [500, 500, 600, 500]];
+        assert_eq!(cpu_percent(&start, &end, second), Some(10.0));
+        assert_eq!(cpu_percent(&start[..1], &end[..1], second), Some(20.0));
+        assert_eq!(cpu_percent(&start[1..], &end[1..], second), Some(0.0));
     }
 
     #[test]
-    fn cpu_counter_can_wrap() {
-        assert_eq!(cpu_percent([u32::MAX, 0, 0, 0], [4, 0, 5, 0]), Some(50.0));
+    fn each_cpu_counter_can_wrap() {
+        let start = [[u32::MAX, 0, 0, 0], [0, 0, u32::MAX - 9, 0]];
+        let end = [[49, 0, 50, 0], [0, 0, 90, 0]];
+        assert_eq!(
+            cpu_percent(&start, &end, Duration::from_secs(1)),
+            Some(25.0)
+        );
+    }
+
+    #[test]
+    fn cpu_ticks_must_fill_the_elapsed_time() {
+        let percent = |idle, ms| {
+            cpu_percent(
+                &[[0; 4]; 2],
+                &[[50, 0, idle, 0], [50, 0, 50, 0]],
+                Duration::from_millis(ms),
+            )
+        };
+        // Two CPUs at 100 ticks per second each.
+        assert_eq!(percent(50, 1000), Some(50.0));
+        assert!(percent(42, 1000).is_some());
+        assert!(percent(58, 1000).is_some());
+        assert_eq!(percent(38, 1000), None);
+        assert_eq!(percent(62, 1000), None);
+        assert_eq!(percent(50, 900), None);
+        assert_eq!(percent(50, 1100), None);
+    }
+
+    #[test]
+    fn a_switched_off_cpu_does_not_spoil_the_others() {
+        let start = [[0; 4], [7; 4]];
+        let end = [[20, 0, 80, 0], [7; 4]];
+        assert_eq!(
+            cpu_percent(&start, &end, Duration::from_secs(1)),
+            Some(20.0)
+        );
+    }
+
+    #[test]
+    fn cpu_rejects_frozen_reversed_and_mismatched_counters() {
+        let second = Duration::from_secs(1);
+        let start = [[100; 4]; 2];
+        let end = [[120, 100, 180, 100]; 2];
+        assert_eq!(cpu_percent(&start, &end, second), Some(20.0));
+        assert_eq!(cpu_percent(&start, &start, second), None);
+        assert_eq!(cpu_percent(&start, &start, Duration::ZERO), None);
+        assert_eq!(cpu_percent(&end, &start, second), None);
+        assert_eq!(cpu_percent(&start, &end[..1], second), None);
+        assert_eq!(cpu_percent(&start[..1], &end, second), None);
+        assert_eq!(cpu_percent(&[], &[], second), None);
     }
 
     #[test]
