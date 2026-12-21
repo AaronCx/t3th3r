@@ -135,6 +135,19 @@ fn assert_snapshot(snapshot: &Value, schema: &Value) {
     assert!(metrics["memory_pressure"]["status"] == "unsupported");
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     {
+        let power = &metrics["gpu_power"];
+        assert!(power["source"] == "macos_ioreport" && power["unit"] == "watts");
+        if power["status"] == "estimated" {
+            assert!(
+                power["value"]
+                    .as_f64()
+                    .is_some_and(|x| x.is_finite() && x >= 0.0)
+            );
+            let start = power["window_start_unix_ms"].as_u64().unwrap();
+            assert!(start > 0 && start < power["observed_at_unix_ms"].as_u64().unwrap());
+        } else {
+            assert!(power["status"] == "unavailable");
+        }
         let gpu = &metrics["gpu_usage"];
         assert!(gpu["source"] == "macos_ioreport" && gpu["unit"] == "percent");
         if gpu["status"] == "measured" {
@@ -157,6 +170,8 @@ fn assert_snapshot(snapshot: &Value, schema: &Value) {
     }
     #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
     assert!(metrics["gpu_wired_limit"]["status"] == "unsupported");
+    #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+    assert!(metrics["gpu_power"]["status"] == "unsupported");
     #[cfg(not(any(
         target_os = "windows",
         all(target_os = "macos", target_arch = "aarch64")
@@ -226,10 +241,14 @@ fn count_outputs_two_complete_snapshots_with_independent_rate_windows() {
         assert_snapshot(snapshot, &schema);
     }
 
-    for name in ["cpu_usage", "gpu_usage"] {
+    for (name, status) in [
+        ("cpu_usage", "measured"),
+        ("gpu_usage", "measured"),
+        ("gpu_power", "estimated"),
+    ] {
         let first = &snapshots[0]["metrics"][name];
         let second = &snapshots[1]["metrics"][name];
-        if first["status"] == "measured" && second["status"] == "measured" {
+        if first["status"] == status && second["status"] == status {
             let first_end = first["observed_at_unix_ms"].as_u64().unwrap();
             let second_start = second["window_start_unix_ms"].as_u64().unwrap();
             assert!(first_end <= second_start, "overlapping {name} windows");

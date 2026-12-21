@@ -261,70 +261,87 @@ function validateMetric(snapshot, name, metric) {
   return validate({ ...snapshot, metrics: { ...snapshot.metrics, [name]: metric } });
 }
 
-const macosGpuUsage = {
-  status: "measured", unit: "percent", source: "macos_ioreport", value: 0,
-  window_start_unix_ms: 1000, observed_at_unix_ms: 2000,
+const macosGpuRates = {
+  gpu_usage: {
+    status: "measured", wrongStatus: "estimated", values: [0, 42.5, 100],
+    invalidValues: [100.1], wrongUnit: "bytes", otherSlots: [],
+  },
+  gpu_power: {
+    status: "estimated", wrongStatus: "measured", values: [0, 0.125, 164.25],
+    invalidValues: [], wrongUnit: "percent", otherSlots: ["cpu_power", "ane_power", "package_power"],
+  },
 };
-const unavailableMacosGpuUsage = {
-  status: "unavailable", unit: "percent", source: "macos_ioreport", attempted_at_unix_ms: 2000,
-};
-for (const value of [0, 42.5, 100]) {
-  assert.ok(validateMetric(defaults.macos, "gpu_usage", { ...macosGpuUsage, value }),
-    "schema rejected measured macOS GPU usage");
-}
-assert.ok(validateMetric(defaults.macos, "gpu_usage", unavailableMacosGpuUsage),
-  "schema rejected unavailable macOS GPU usage");
-const unavailableWindowsGpuUsage = { ...unavailableMacosGpuUsage, source: "windows_pdh" };
-assert.ok(validateMetric(defaults.windows, "gpu_usage", unavailableWindowsGpuUsage),
-  "schema rejected unavailable Windows GPU usage");
 
-function rejectMacosGpuUsage(metric, label) {
-  assert.ok(!validateMetric(defaults.macos, "gpu_usage", metric), `schema accepted macOS GPU usage ${label}`);
-  negativeCount += 1;
-}
-
-for (const [reading, invalidFields] of [
-  [macosGpuUsage, [
-    ["below zero", { value: -0.1 }],
-    ["above 100", { value: 100.1 }],
-    ["with a string value", { value: "0" }],
-    ["as estimated", { status: "estimated" }],
-    ["with an attempt timestamp", { attempted_at_unix_ms: 2000 }],
-  ]],
-  [unavailableMacosGpuUsage, [
-    ["with a value", { value: 0 }],
-    ["with a window start", { window_start_unix_ms: 1000 }],
-    ["with an observation time", { observed_at_unix_ms: 2000 }],
-    ["with a reason", { reason: "system_default" }],
-  ]],
-]) {
-  for (const field of Object.keys(reading)) {
-    const candidate = { ...reading };
-    delete candidate[field];
-    rejectMacosGpuUsage(candidate, `${reading.status} without ${field}`);
+for (const [name, config] of Object.entries(macosGpuRates)) {
+  const { status, wrongStatus, values, invalidValues, wrongUnit, otherSlots } = config;
+  const unit = units[name];
+  const source = "macos_ioreport";
+  const rate = {
+    status, unit, source, value: 0, window_start_unix_ms: 1000, observed_at_unix_ms: 2000,
+  };
+  const unavailable = { status: "unavailable", unit, source, attempted_at_unix_ms: 2000 };
+  for (const value of values) {
+    assert.ok(validateMetric(defaults.macos, name, { ...rate, value }),
+      `schema rejected ${status} macOS ${name} value ${value}`);
   }
-  for (const [label, fields] of [
-    ["with the wrong unit", { unit: "bytes" }],
-    ["with the Windows source", { source: "windows_pdh" }],
-    ["with an unknown source", { source: "unknown" }],
-    ["with a null source", { source: null }],
-    ["with a device ID", { device_id: "synthetic" }],
-    ["with a channel ID", { channel_id: "synthetic" }],
-    ...invalidFields,
+  assert.ok(validateMetric(defaults.macos, name, unavailable), `schema rejected unavailable macOS ${name}`);
+
+  for (const [reading, invalidFields] of [
+    [rate, [
+      ...[-0.1, "0", null, true, ...invalidValues].map((value) =>
+        [`with invalid value ${JSON.stringify(value)}`, { value }]),
+      [`as ${wrongStatus}`, { status: wrongStatus }],
+      ["with an attempt timestamp", { attempted_at_unix_ms: 2000 }],
+    ]],
+    [unavailable, [
+      ["with a value", { value: 0 }],
+      ["with a window start", { window_start_unix_ms: 1000 }],
+      ["with an observation time", { observed_at_unix_ms: 2000 }],
+    ]],
   ]) {
-    rejectMacosGpuUsage({ ...reading, ...fields }, `${reading.status} ${label}`);
-  }
-  for (const field of Object.keys(reading).filter((name) => name.endsWith("_unix_ms"))) {
-    for (const value of [0, 1000.5, "1000"]) {
-      rejectMacosGpuUsage({ ...reading, [field]: value }, `${reading.status} with invalid ${field}`);
+    const label = `${reading.status} macOS ${name}`;
+    const invalidReadings = [
+      ["with the wrong unit", { unit: wrongUnit }],
+      ["with the Windows source", { source: "windows_pdh" }],
+      ["with a different macOS source", { source: "macos_sysctl" }],
+      ["with an unknown source", { source: "unknown" }],
+      ["with a null source", { source: null }],
+      ["with a device ID", { device_id: "synthetic" }],
+      ["with a channel ID", { channel_id: "synthetic" }],
+      ["with a reason", { reason: "system_default" }],
+      ...invalidFields,
+    ].map(([description, fields]) => [description, { ...reading, ...fields }]);
+    for (const field of Object.keys(reading)) {
+      const candidate = { ...reading };
+      delete candidate[field];
+      invalidReadings.push([`without ${field}`, candidate]);
+      if (field.endsWith("_unix_ms")) {
+        for (const value of [0, -1, 1000.5, "1000", null]) {
+          invalidReadings.push([`with invalid ${field} ${JSON.stringify(value)}`, { ...reading, [field]: value }]);
+        }
+      }
+    }
+    for (const [description, candidate] of invalidReadings) {
+      assert.ok(!validateMetric(defaults.macos, name, candidate), `schema accepted ${label} ${description}`);
+      negativeCount += 1;
+    }
+    for (const platform of ["linux", "windows"]) {
+      assert.ok(!validateMetric(defaults[platform], name, reading),
+        `schema accepted ${reading.status} IOReport ${name} on ${platform}`);
+      negativeCount += 1;
+    }
+    for (const slot of otherSlots) {
+      assert.ok(!validateMetric(defaults.macos, slot, reading), `schema accepted ${label} in ${slot}`);
+      negativeCount += 1;
     }
   }
-  for (const platform of ["linux", "windows"]) {
-    assert.ok(!validateMetric(defaults[platform], "gpu_usage", reading),
-      `schema accepted ${reading.status} IOReport GPU usage on ${platform}`);
-    negativeCount += 1;
-  }
 }
+
+const unavailableWindowsGpuUsage = {
+  status: "unavailable", unit: "percent", source: "windows_pdh", attempted_at_unix_ms: 2000,
+};
+assert.ok(validateMetric(defaults.windows, "gpu_usage", unavailableWindowsGpuUsage),
+  "schema rejected unavailable Windows GPU usage");
 
 for (const [name, { platform, measuredValues, invalidValues, allowSystemDefault }] of Object.entries(supplementalMetrics)) {
   const snapshot = defaults[platform];
@@ -408,7 +425,7 @@ const supplementalCoverage = Object.entries(supplementalMetrics)
   .filter(([, { platform }]) => platform === native.platform)
   .map(([name]) => `${name}=${native.metrics[name].status}`);
 if (native.platform === "macos") {
-  supplementalCoverage.push(`gpu_usage=${native.metrics.gpu_usage.status}`);
+  supplementalCoverage.push(...Object.keys(macosGpuRates).map((name) => `${name}=${native.metrics[name].status}`));
 }
 if (supplementalCoverage.length > 0) {
   process.stdout.write(`Native ${native.platform} supplemental status: ${supplementalCoverage.join(" ")}\n`);

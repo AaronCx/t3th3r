@@ -82,6 +82,8 @@ pub enum Metric<T> {
         unit: Unit,
         source: Source,
         observed_at_unix_ms: u64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        window_start_unix_ms: Option<u64>,
     },
     Unavailable {
         unit: Unit,
@@ -123,6 +125,17 @@ impl<T> Metric<T> {
             unit,
             source,
             observed_at_unix_ms,
+            window_start_unix_ms: None,
+        }
+    }
+
+    pub fn estimated_over(value: T, unit: Unit, source: Source, window: SampleWindow) -> Self {
+        Self::Estimated {
+            value,
+            unit,
+            source,
+            observed_at_unix_ms: window.end_ms,
+            window_start_unix_ms: Some(window.start_ms),
         }
     }
 
@@ -146,6 +159,7 @@ enum Observation {
     Pressure,
     ConfiguredWiredLimit,
     Estimated,
+    EstimatedRate,
     Rate,
 }
 
@@ -192,7 +206,7 @@ metric_slots! {
     gpu_memory_total: u64 => Bytes, Windows(WindowsD3dkmt, Measured);
     gpu_wired_limit: u64 => Bytes, Macos(MacosSysctl, ConfiguredWiredLimit);
     cpu_power: f64 => Watts;
-    gpu_power: f64 => Watts;
+    gpu_power: f64 => Watts, Macos(MacosIoreport, EstimatedRate);
     ane_power: f64 => Watts;
     package_power: f64 => Watts;
     temperature: f64 => Celsius, Windows(WindowsD3dkmt, Measured);
@@ -272,7 +286,7 @@ fn metric_schema(
         | Observation::Pressure
         | Observation::ConfiguredWiredLimit
         | Observation::Rate => "measured",
-        Observation::Estimated => "estimated",
+        Observation::Estimated | Observation::EstimatedRate => "estimated",
     };
     let mut reading = json!({
         "type": "object",
@@ -286,7 +300,7 @@ fn metric_schema(
             "observed_at_unix_ms": timestamp
         }
     });
-    if matches!(observation, Observation::Rate) {
+    if matches!(observation, Observation::Rate | Observation::EstimatedRate) {
         reading["required"]
             .as_array_mut()
             .unwrap()
@@ -318,6 +332,11 @@ fn platform_schema(platform: Platform) -> Value {
             gpu["title"] = json!("GPU non-OFF residency");
             gpu["description"] = json!(
                 "Percentage of the measured window spent in non-OFF Apple GPU performance states. This does not measure engine utilization or compute saturation. It cannot establish spare capacity or justify workload placement."
+            );
+            let power = &mut metrics["properties"]["gpu_power"];
+            power["title"] = json!("Estimated average GPU power");
+            power["description"] = json!(
+                "Watts estimated from the Apple Energy Model GPU Energy counter over its publication interval. Window timestamps mark the two reads. This excludes other component estimates and cannot establish package or wall power."
             );
         }
         Platform::Windows => {
@@ -413,6 +432,18 @@ mod tests {
         );
         assert_eq!(estimated["status"], "estimated");
         assert_eq!(estimated["observed_at_unix_ms"], 102);
+        assert!(estimated.get("window_start_unix_ms").is_none());
+        let window = SampleWindow::new(1000, 2000, SAMPLE_INTERVAL).unwrap();
+        assert_eq!(
+            json!(Metric::estimated_over(
+                0.0,
+                Unit::Watts,
+                Source::MacosIoreport,
+                window
+            )),
+            json!({"status":"estimated", "value":0.0, "source":"macos_ioreport", "unit":"watts",
+                "window_start_unix_ms":1000, "observed_at_unix_ms":2000})
+        );
         assert_eq!(
             unavailable,
             json!({"status": "unavailable", "unit": "bytes", "source": "mach_vm", "attempted_at_unix_ms": 103})

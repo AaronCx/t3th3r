@@ -29,6 +29,10 @@ fn fixture(duplicate: bool) -> Object {
     } else {
         channel.to_owned()
     };
+    catalog(&entries)
+}
+
+fn catalog(entries: &str) -> Object {
     let xml = format!(
         "<plist version=\"1.0\"><dict><key>IOReportChannels</key>\
                        <array>{entries}</array></dict></plist>"
@@ -119,4 +123,68 @@ fn validates_before_and_after_subscription() {
     assert!(!SUBSCRIBED.get());
     assert!(open(c"single", wrong_subscription).is_none());
     assert!(SUBSCRIBED.get());
+}
+
+unsafe extern "C" fn unit_label(channel: Object) -> Object {
+    unsafe { property(channel, c"unit") }
+}
+
+unsafe extern "C" fn unit(_: Object) -> u64 {
+    crate::energy::NANOJOULES
+}
+
+unsafe extern "C" fn driver(_: Object) -> u64 {
+    8
+}
+
+unsafe extern "C" fn identifier(_: Object) -> u64 {
+    12
+}
+
+#[test]
+fn selects_only_a_unique_gpu_total_and_verifies_its_identity() {
+    let info = ChannelInfo {
+        array_key: Owned::string(c"IOReportChannels").unwrap(),
+        group,
+        subgroup,
+        name,
+    };
+    let energy = EnergyInfo {
+        unit,
+        label: unit_label,
+        driver,
+        channel: identifier,
+    };
+    let total = "<dict><key>name</key><string>GPU Energy</string>\
+                 <key>group</key><string>Energy Model</string>\
+                 <key>unit</key><string>nJ</string></dict>";
+    let rail = total.replace("GPU Energy", "GPU SRAM");
+    let fixture = |entries: &str| {
+        let dict = catalog(entries);
+        assert!(!dict.is_null());
+        Owned(dict)
+    };
+    for invalid in [
+        rail.clone(),
+        total.repeat(2),
+        total.replace("nJ", "mJ"),
+        total.replace("Energy Model", "Unknown"),
+        total.replace("</dict>", "<key>subgroup</key><string>sub</string></dict>"),
+        total.replace("GPU Energy", "GPU Energy Extra"),
+    ] {
+        assert!(energy.select(&info, &fixture(&invalid)).is_none());
+    }
+
+    let (request, ids) = {
+        let original = fixture(&format!("{rail}{total}{rail}"));
+        let selected = energy.select(&info, &original).unwrap();
+        assert!(info.single(&original).is_none());
+        selected
+    };
+    assert!(energy.matching(&info, &request, [8, 13]).is_none());
+    assert!(energy.matching(&info, &request, [9, 12]).is_none());
+    let valid = |set: &Owned| energy.matching(&info, set, ids).is_some();
+    assert!(valid(&request));
+    assert!(Group::checked(request, subscribe, valid).is_some());
+    assert!(Group::checked(fixture(total), wrong_subscription, valid).is_none());
 }

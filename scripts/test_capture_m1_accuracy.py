@@ -378,6 +378,7 @@ class CaptureTests(unittest.TestCase):
             if index % 2:
                 metrics["gpu_wired_limit"] = dict(point, value=7340032)
                 metrics["gpu_usage"] = dict(metrics["cpu_usage"], source="macos_ioreport", value=73.421)
+                metrics["gpu_power"] = dict(metrics["gpu_usage"], status="estimated", unit="watts", value=12.367)
             else:
                 metrics["gpu_wired_limit"] = {
                     "unit": "bytes", "source": "macos_sysctl", "status": "unavailable",
@@ -387,6 +388,7 @@ class CaptureTests(unittest.TestCase):
                     "unit": "percent", "source": "macos_ioreport", "status": "unavailable",
                     "attempted_at_unix_ms": point["observed_at_unix_ms"],
                 }
+                metrics["gpu_power"] = dict(metrics["gpu_usage"], unit="watts")
         with tempfile.TemporaryDirectory() as directory:
             folder = Path(directory)
             out, err = self.run_session("macos", lines, snapshots, ticks, folder=folder)
@@ -397,7 +399,7 @@ class CaptureTests(unittest.TestCase):
                     self.assertEqual(set(sample[side]), {"cpu_usage", "memory_total", "memory_used", "swap_used"})
             for text in (saved, out, err):
                 for field in ("memory_pressure", "gpu_wired_limit", "system_default", "7340032",
-                              "gpu_usage", "macos_ioreport", "73.421"):
+                              "gpu_usage", "macos_ioreport", "73.421", "gpu_power", "watts", "12.367"):
                     self.assertNotIn(field, text)
 
     def test_windows_gpu_zero_capacity_is_a_measured_point(self):
