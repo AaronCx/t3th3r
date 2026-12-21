@@ -285,6 +285,28 @@ class GuardTests(unittest.TestCase):
             with self.assertRaisesRegex(OSError, "regular file"):
                 check(Path(directory), ["crates/missing.rs"])
 
+    def test_names_the_file_that_could_not_be_read(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            write(root, {"web/large.png": b"x" * (MAX_FILE_BYTES + 1), "crates/denied.rs": ""})
+            (root / "crates/linked.rs").symlink_to(root / "web/large.png")
+            for name in ("web/large.png", "crates/linked.rs", "crates/deleted.rs"):
+                with self.subTest(name=name), self.assertRaisesRegex(OSError, f"^'{name}': "):
+                    check(root, [name])
+            denied = PermissionError(13, "Permission denied", str(root / "crates/denied.rs"))
+            with patch.object(Path, "open", side_effect=denied):
+                with self.assertRaisesRegex(OSError, "^'crates/denied.rs': Permission denied$"):
+                    check(root, ["crates/denied.rs"])
+
+    def test_reports_an_unreadable_file_on_one_escaped_line(self):
+        result = subprocess.run([sys.executable, "-B", str(SCRIPT), "crates/gone\n::notice::##[notice]text.rs"],
+                                capture_output=True, text=True, check=False, timeout=30)
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stderr.count("\n"), 1)
+        self.assertIn(r"'crates/gone\n\x3a\x3anotice", result.stderr)
+        self.assertNotIn("::", result.stderr)
+        self.assertNotIn("##[", result.stderr)
+
     def test_rejects_linked_source_directories(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)

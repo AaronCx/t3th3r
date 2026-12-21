@@ -73,22 +73,30 @@ def project_files(root):
     return os.fsdecode(result.stdout).rstrip("\0").split("\0")
 
 
+def read_source(root, relative):
+    path = root / relative
+    if any(is_linked(root / parent) for parent in relative.parents):
+        raise OSError("linked source directory")
+    if is_linked(path) or not path.is_file():
+        raise OSError("source is missing or not a regular file")
+    with path.open("rb") as handle:
+        data = handle.read(MAX_FILE_BYTES + 1)
+    if len(data) > MAX_FILE_BYTES:
+        raise OSError("source exceeds scan limit")
+    # Without its zero bytes, UTF-16 text reads like UTF-8. Bytes that are not text match nothing.
+    return data.replace(b"\0", b"").decode("utf-8", errors="replace")
+
+
 def check(root, files=None):
     violations = []
     for relative in sorted(map(Path, project_files(root) if files is None else files)):
         if relative.as_posix() in NOT_CHECKED:
             continue
-        path = root / relative
-        if any(is_linked(root / parent) for parent in relative.parents):
-            raise OSError("linked source directory")
-        if is_linked(path) or not path.is_file():
-            raise OSError("source is not a regular file")
-        with path.open("rb") as handle:
-            data = handle.read(MAX_FILE_BYTES + 1)
-        if len(data) > MAX_FILE_BYTES:
-            raise OSError("source exceeds scan limit")
-        # Without its zero bytes, UTF-16 text reads like UTF-8. Bytes that are not text match nothing.
-        source = data.replace(b"\0", b"").decode("utf-8", errors="replace")
+        try:
+            source = read_source(root, relative)
+        except OSError as error:
+            # The system's own message can hold the full local path. Keep only its reason.
+            raise OSError(f"{displayed(relative.as_posix())}: {error.strerror or error}") from error
         for label, pattern in RULES.items():
             last_offset = 0
             number = 1
@@ -101,16 +109,19 @@ def check(root, files=None):
     return sorted(set(violations))
 
 
+def displayed(path):
+    return ascii(path).replace("#", r"\x23").replace(":", r"\x3a")
+
+
 def diagnostic(path, line, label):
-    displayed = ascii(path).replace("#", r"\x23").replace(":", r"\x3a")
-    return f"Blocked source at {displayed}:{line} ({label})"
+    return f"Blocked source at {displayed(path)}:{line} ({label})"
 
 
 def main():
     try:
         violations = check(Path(__file__).resolve().parents[1], sys.argv[1:] or None)
-    except OSError:
-        print("Blocked-source check could not read project source.", file=sys.stderr)
+    except OSError as error:
+        print(f"Blocked-source check could not read project source: {error}", file=sys.stderr)
         return 1
     for path, line, label in violations:
         print(diagnostic(path, line, label), file=sys.stderr)
