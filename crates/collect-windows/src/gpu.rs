@@ -60,6 +60,15 @@ impl Inventory {
         Some(())
     }
 
+    // The performance counters also list software and display-only adapters and
+    // neural processors. The adapter list leaves out the last kind.
+    fn has_gpu(&self, luid: u64) -> bool {
+        self.devices.contains_key(&Adapter {
+            luid,
+            physical_index: 0,
+        })
+    }
+
     pub(super) fn total(&self) -> Option<u64> {
         if self.devices.is_empty() {
             return None;
@@ -139,9 +148,11 @@ fn parse_engine(name: &str) -> Option<(u32, Engine)> {
         return None;
     }
     let index = parts.next()?.parse().ok()?;
-    if parts.next()? != "engtype" || parts.next()?.is_empty() {
+    // Some drivers leave the type empty. Only the index identifies an engine.
+    if parts.next()? != "engtype" {
         return None;
     }
+    parts.next()?;
     Some((process_id, Engine { adapter, index }))
 }
 
@@ -157,7 +168,7 @@ pub(super) fn busiest_engine<'a>(
             continue;
         }
         let (process_id, engine) = parse_engine(name)?;
-        if inventory.excluded.contains(&engine.adapter.luid) {
+        if !inventory.has_gpu(engine.adapter.luid) {
             continue;
         }
         inventory.devices.get(&engine.adapter)?;
@@ -190,7 +201,7 @@ pub(super) fn dedicated_memory<'a>(
     for (name, bytes) in readings {
         let mut parts = name.split('_');
         let adapter = parse_adapter(&mut parts)?;
-        if inventory.excluded.contains(&adapter.luid) {
+        if !inventory.has_gpu(adapter.luid) {
             continue;
         }
         if parts.next().is_some() || !adapters.insert(adapter) {
@@ -326,13 +337,6 @@ mod tests {
         assert_eq!(sample(1), None); // Over the first node's limit, even if the sum fits.
         assert_eq!(dedicated_memory(&scope, [(a, Some(0)), (c, Some(0))]), None);
         assert_eq!(dedicated_memory(&scope, [(a, Some(0)), (b, Some(0))]), None);
-        assert_eq!(
-            dedicated_memory(
-                &scope,
-                [(a, Some(0)), (b, Some(0)), ("luid_0x0_0x3_phys_0", Some(0))]
-            ),
-            None
-        );
         assert!(scope.add(2, 1, || Some(1), |_| memory(Some(128))).is_none());
     }
 
@@ -419,6 +423,68 @@ mod tests {
                 None
             );
         }
+    }
+
+    #[test]
+    fn an_engine_without_a_type_name_still_counts() {
+        // Intel drivers leave the type of some engines empty.
+        let scope = inventory(&[(0xe7c4, 1)]);
+        let unnamed = "pid_10092_luid_0x00000000_0x0000E7C4_phys_0_eng_11_engtype_";
+        let named = "pid_10092_luid_0x00000000_0x0000E7C4_phys_0_eng_0_engtype_3D";
+        assert_eq!(
+            busiest_engine(&scope, [(unnamed, Some(18.0)), (named, Some(4.0))]),
+            Some(18.0)
+        );
+        // The field itself is still part of the format.
+        for broken in [
+            "pid_1_luid_0x0_0xE7C4_phys_0_eng_11",
+            "pid_1_luid_0x0_0xE7C4_phys_0_eng_11_type_3D",
+        ] {
+            let rows = [(named, Some(4.0)), (broken, Some(18.0))];
+            assert_eq!(busiest_engine(&scope, rows), None);
+        }
+    }
+
+    #[test]
+    fn an_adapter_outside_the_gpu_inventory_does_not_hide_the_gpus() {
+        // The counters list neural processors, which the adapter list omits.
+        let scope = inventory(&[(1, 1)]);
+        assert_eq!(
+            busiest_engine(
+                &scope,
+                [
+                    ("pid_1_luid_0x0_0x1_phys_0_eng_0_engtype_3D", Some(30.0)),
+                    (
+                        "pid_1_luid_0x0_0x2_phys_0_eng_0_engtype_Compute",
+                        Some(90.0)
+                    ),
+                    ("pid_1_luid_0x0_0x2_phys_0_eng_1_engtype_Compute", None),
+                ]
+            ),
+            Some(30.0)
+        );
+        assert_eq!(
+            dedicated_memory(
+                &scope,
+                [
+                    ("luid_0x0_0x1_phys_0", Some(512)),
+                    ("luid_0x0_0x2_phys_0", Some(64)),
+                    ("luid_0x0_0x3_phys_0", None),
+                ]
+            ),
+            Some(512)
+        );
+        // An unlisted device of a known linked adapter is a contradiction.
+        let rows = [
+            ("pid_1_luid_0x0_0x1_phys_0_eng_0_engtype_3D", Some(30.0)),
+            ("pid_1_luid_0x0_0x1_phys_1_eng_0_engtype_3D", Some(30.0)),
+        ];
+        assert_eq!(busiest_engine(&scope, rows), None);
+        let rows = [
+            ("luid_0x0_0x1_phys_0", Some(1)),
+            ("luid_0x0_0x1_phys_1", Some(1)),
+        ];
+        assert_eq!(dedicated_memory(&scope, rows), None);
     }
 
     #[test]
