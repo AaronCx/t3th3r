@@ -186,7 +186,7 @@ class AccuracyCheckTests(unittest.TestCase):
                 sample["reference"][name]["value"] = reference
                 report = self.check_capture(capture, 1)
                 self.assertIn(f"sample=1 metric={name} issue=outside_tolerance", report)
-                self.assertIn("issues outside_tolerance=1\n", report)
+                self.assertIn("issues outside_tolerance=1", report.splitlines())
 
     def test_exact_percent_limits_and_extra_pair(self):
         # 5% of 5 is 0.25. Half of a hundredth, the last digit shown, adds 0.005.
