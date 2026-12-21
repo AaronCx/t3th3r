@@ -89,9 +89,9 @@ A fanless system, a changed count, an unknown layout, denied access or any inval
 
 On Windows 10 version 1803 and later, the agent requests [WDDM 2.4 sensor capabilities](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmthk/ns-d3dkmthk-_d3dkmt_adapter_perfdatacaps) and [current performance data](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmthk/ns-d3dkmthk-_d3dkmt_adapter_perfdata) during the same inventory pass. Each physical GPU adds at most two queries and no additional wait. The `windows_d3dkmt` point timestamp marks the end of the pass. A driver's internal sensor refresh time can differ.
 
-- `temperature` is the highest main GPU sensor reading in °C, in tenths. The agent accepts 0.1–200 °C for the reading and the reported damage threshold as a broad data check. It never substitutes a threshold for a reading or clamps at the throttling point.
-- `fan_speed` is the highest main GPU fan speed in RPM. A reading must be positive and within that adapter's reported maximum. WDDM does not distinguish every stopped fan from a missing counter. Zero is unavailable here.
-- Each maximum requires valid data from **every** eligible GPU, with matching physical indexes and a powered-on indication. The two maxima can come from different GPUs. Missing or ambiguous sensors leave that metric unavailable independently of utilization and memory. These readings describe GPU hardware only.
+- `temperature` is the highest main GPU sensor reading in °C, in tenths. The agent accepts 0.1–200 °C as a broad data check. It never substitutes a threshold for a reading or clamps at the throttling point.
+- `fan_speed` is the highest main GPU fan speed in RPM, from 0 to 65,535. Zero means every fan is stopped, which is normal for a cool graphics card. The measured speed can pass the rated maximum.
+- A GPU that answers and reports no such sensor is left out of that maximum, for example an integrated GPU without a fan. A failed query or an impossible value from **any** eligible GPU makes that maximum unavailable, because it could hide the highest one. The two maxima can come from different GPUs and do not depend on utilization or memory. The power-state flag in the same data is ignored: a graphics card can report it as off under full load. These readings describe GPU hardware only.
 
 The WDDM power field is in tenths of a percent. Windows power in watts is unsupported.
 

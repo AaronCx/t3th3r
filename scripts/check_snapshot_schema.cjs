@@ -228,8 +228,7 @@ let negativeCount = invalidMacos.length + invalidWindows.length;
 
 const mib = 1024 * 1024;
 const maxGpuWiredLimit = 2147483647 * mib;
-const maxMacosFanSpeed = 65535;
-const maxWindowsFanSpeed = 4294967294;
+const maxFanSpeed = 65535;
 const supplementalMetrics = [
   {
     name: "memory_pressure",
@@ -253,16 +252,16 @@ const supplementalMetrics = [
   {
     name: "fan_speed",
     platform: "windows",
-    measuredValues: [1, 1200, maxWindowsFanSpeed],
-    invalidValues: [-1, 0, 1.5, maxWindowsFanSpeed + 1, "1200", null, true],
+    measuredValues: [1200, 0, maxFanSpeed],
+    invalidValues: [-1, 1.5, maxFanSpeed + 1, "1200", null, true],
   },
   {
     name: "fan_speed",
     platform: "macos",
     sources: { source: "macos_smc", wrongSource: "macos_sysctl" },
     // Use an RPM valid on both platforms as the cross-platform source control.
-    measuredValues: [1200, 0, maxMacosFanSpeed],
-    invalidValues: [-1, 1.5, maxMacosFanSpeed + 1, "1200", null, true],
+    measuredValues: [1200, 0, maxFanSpeed],
+    invalidValues: [-1, 1.5, maxFanSpeed + 1, "1200", null, true],
   },
 ];
 const supplementalSources = {

@@ -1,4 +1,4 @@
-use crate::thermals::Thermals;
+use crate::thermals::{Sensor, Thermals};
 use std::collections::{HashMap, HashSet};
 use std::str::Split;
 
@@ -69,12 +69,19 @@ impl Inventory {
             .try_fold(0_u64, |sum, device| sum.checked_add(device.capacity?))
     }
 
-    // A partial maximum could hide the hottest GPU. The fan and temperature
-    // maxima need independent coverage and can come from different GPUs.
-    fn maximum(&self, field: impl Fn(Thermals) -> Option<u32>) -> Option<u32> {
-        let mut readings = self.devices.values().map(|device| field(device.thermals));
-        let first = readings.next()??;
-        readings.try_fold(first, |highest, next| Some(highest.max(next?)))
+    // A failed query could hide the hottest GPU, so it makes the maximum
+    // unknown. A GPU without the sensor has nothing to hide. The fan and
+    // temperature maxima are independent and can come from different GPUs.
+    fn maximum(&self, field: impl Fn(Thermals) -> Sensor) -> Option<u32> {
+        let mut highest = None;
+        for device in self.devices.values() {
+            match field(device.thermals) {
+                Sensor::Unknown => return None,
+                Sensor::Absent => {}
+                Sensor::Reading(value) => highest = highest.max(Some(value)),
+            }
+        }
+        highest
     }
 
     pub(super) fn temperature(&self) -> Option<f64> {
@@ -201,6 +208,7 @@ pub(super) fn dedicated_memory<'a>(
 
 #[cfg(test)]
 mod tests {
+    use super::Sensor::{Absent, Reading, Unknown};
     use super::*;
 
     fn memory(capacity: Option<u64>) -> Readings {
@@ -220,65 +228,80 @@ mod tests {
         result
     }
 
+    fn sensors(readings: &[(Sensor, Sensor)]) -> Inventory {
+        let mut result = Inventory::default();
+        for (id, &(temperature_deci_c, fan_rpm)) in (1..).zip(readings) {
+            let thermals = Thermals {
+                temperature_deci_c,
+                fan_rpm,
+            };
+            result
+                .add(
+                    id,
+                    1,
+                    || Some(1),
+                    |_| Readings {
+                        thermals,
+                        ..Readings::default()
+                    },
+                )
+                .unwrap();
+        }
+        result
+    }
+
     #[test]
-    fn thermal_maxima_require_independent_complete_physical_coverage() {
+    fn the_two_sensor_maxima_can_come_from_different_gpus() {
+        let scope = sensors(&[
+            (Reading(657), Reading(1200)),
+            (Reading(521), Reading(1500)),
+            (Reading(400), Reading(0)),
+        ]);
+        assert_eq!(scope.temperature(), Some(65.7));
+        assert_eq!(scope.fan_speed(), Some(1500));
+    }
+
+    #[test]
+    fn a_gpu_without_a_sensor_does_not_hide_the_others() {
+        // An integrated GPU without a fan beside a graphics card.
+        let scope = sensors(&[(Reading(370), Absent), (Reading(327), Reading(0))]);
+        assert_eq!(scope.temperature(), Some(37.0));
+        assert_eq!(scope.fan_speed(), Some(0));
+        let scope = sensors(&[(Absent, Absent), (Reading(571), Reading(701))]);
+        assert_eq!(scope.temperature(), Some(57.1));
+        assert_eq!(scope.fan_speed(), Some(701));
+    }
+
+    #[test]
+    fn a_failed_sensor_hides_only_its_own_maximum() {
+        let scope = sensors(&[(Reading(657), Unknown), (Reading(521), Reading(1500))]);
+        assert_eq!(scope.temperature(), Some(65.7));
+        assert_eq!(scope.fan_speed(), None);
+        let scope = sensors(&[(Unknown, Reading(900)), (Reading(521), Reading(1200))]);
+        assert_eq!(scope.temperature(), None);
+        assert_eq!(scope.fan_speed(), Some(1200));
+    }
+
+    #[test]
+    fn no_sensor_at_all_is_not_a_zero_reading() {
+        for scope in [
+            sensors(&[]),
+            sensors(&[(Absent, Absent)]),
+            sensors(&[(Absent, Absent), (Absent, Absent)]),
+        ] {
+            assert_eq!(scope.temperature(), None);
+            assert_eq!(scope.fan_speed(), None);
+        }
+    }
+
+    #[test]
+    fn excluded_adapters_are_never_sampled_for_sensors() {
         let mut scope = Inventory::default();
         scope
             .add(4, 5, || panic!("software"), |_| panic!("software"))
             .unwrap();
         assert_eq!(scope.temperature(), None);
         assert_eq!(scope.fan_speed(), None);
-        scope
-            .add(
-                9,
-                1,
-                || Some(2),
-                |index| Readings {
-                    capacity: Some(16),
-                    thermals: Thermals {
-                        temperature_deci_c: Some([657, 521][index as usize]),
-                        fan_rpm: Some([1200, 1500][index as usize]),
-                    },
-                },
-            )
-            .unwrap();
-        assert_eq!(scope.temperature(), Some(65.7));
-        assert_eq!(scope.fan_speed(), Some(1500));
-        let second = scope
-            .devices
-            .get_mut(&Adapter {
-                luid: 9,
-                physical_index: 1,
-            })
-            .unwrap();
-        second.thermals.fan_rpm = None;
-        assert_eq!(scope.temperature(), Some(65.7));
-        assert_eq!(scope.fan_speed(), None);
-        let second = scope
-            .devices
-            .get_mut(&Adapter {
-                luid: 9,
-                physical_index: 1,
-            })
-            .unwrap();
-        second.thermals.temperature_deci_c = None;
-        second.thermals.fan_rpm = Some(900);
-        assert_eq!(scope.temperature(), None);
-        assert_eq!(scope.fan_speed(), Some(1200));
-        assert_eq!(scope.total(), Some(32));
-        assert_eq!(
-            dedicated_memory(
-                &scope,
-                [
-                    ("luid_0x0_0x9_phys_0", Some(1)),
-                    ("luid_0x0_0x9_phys_1", Some(2))
-                ]
-            ),
-            Some(3)
-        );
-        scope.add(10, 1, || Some(1), |_| memory(Some(1))).unwrap();
-        assert_eq!(scope.fan_speed(), None);
-        assert_eq!(scope.total(), Some(33));
     }
 
     #[test]
