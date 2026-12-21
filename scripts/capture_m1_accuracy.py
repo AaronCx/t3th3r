@@ -36,6 +36,7 @@ BYTE_UNITS = {
 }
 MAX_SNAPSHOT_BYTES = 64 * 1024
 AGENT_TIMEOUT_SECONDS = 5
+TEMPERATURE_PAIRS = 3
 
 
 class Incomplete(Exception):
@@ -121,12 +122,12 @@ def transcribe(platform, pane):
 def native_number(text):
     # The agent emits round-trippable f64. Do not round an invalid response into a pass.
     number = Decimal(text)
-    if not gate.safe_percent(number) or Decimal(str(float(number))) != number:
-        raise gate.InputError("invalid agent percentage")
+    if not gate.safe_decimal(number, gate.MAX_SAFE_INTEGER) or Decimal(str(float(number))) != number:
+        raise gate.InputError("invalid agent number")
     return number
 
 
-def selected_metrics(data, platform, pane):
+def snapshot_metrics(data, platform, names):
     if len(data) > MAX_SNAPSHOT_BYTES:
         raise gate.InputError("agent response too large")
     try:
@@ -137,13 +138,21 @@ def selected_metrics(data, platform, pane):
     except (ValueError, ArithmeticError, RecursionError):
         raise gate.InputError("invalid agent JSON") from None
     gate.require_fields(snapshot, ("version", "platform", "agent_version", "metrics"), "agent snapshot")
-    names = gate.PANES[platform][pane]
     if (type(snapshot["version"]) is not int or snapshot["version"] != 1
             or not isinstance(snapshot["agent_version"], str) or not snapshot["agent_version"]
             or snapshot["platform"] != platform or not isinstance(snapshot["metrics"], dict)
             or not all(name in snapshot["metrics"] for name in names)):
         raise gate.InputError("expected a local v1 snapshot with the required metrics")
-    selected = {name: snapshot["metrics"][name] for name in names}
+    # Keep percentage limits even on panes outside the current selection.
+    for metric in snapshot["metrics"].values():
+        if (isinstance(metric, dict) and metric.get("unit") == "percent"
+                and "value" in metric and not gate.safe_percent(metric["value"])):
+            raise gate.InputError("invalid agent percentage")
+    return {name: snapshot["metrics"][name] for name in names}
+
+
+def selected_metrics(data, platform, pane):
+    selected = snapshot_metrics(data, platform, gate.PANES[platform][pane])
     for name, metric in selected.items():
         gate.parse_agent_metric(metric, platform, name)
         if isinstance(metric.get("value"), Decimal):
@@ -162,7 +171,7 @@ def remaining_timeout(started):
     return max(0, AGENT_TIMEOUT_SECONDS - elapsed)
 
 
-def observe(platform, pane):
+def marked_snapshot(platform, *, points_only):
     binary = ROOT / "target" / "debug" / ("t3th3r.exe" if platform == "windows" else "t3th3r")
     start = mark("Enter at the first refresh.")
     with subprocess.Popen(
@@ -171,9 +180,8 @@ def observe(platform, pane):
     ) as agent, ThreadPoolExecutor(max_workers=1) as reader:
         try:
             end = mark("Enter at the next refresh. Remember the displayed readings.")
-            # The memory pane has only point readings. Its first mark is not
-            # retained in the capture, so check the observer's interval here.
-            if pane == "Memory" and not gate.MIN_WINDOW_MS <= end - start <= gate.MAX_WINDOW_MS:
+            # Point readings retain only the second mark. Check their interval now.
+            if points_only and not gate.MIN_WINDOW_MS <= end - start <= gate.MAX_WINDOW_MS:
                 raise Incomplete
             # A bounded pipe read works on both Windows and macOS. Kill the child
             # before joining the reader if the deadline or byte limit is hit.
@@ -187,6 +195,11 @@ def observe(platform, pane):
         finally:
             if agent.poll() is None:
                 agent.kill()
+    return start, end, data
+
+
+def observe(platform, pane):
+    start, end, data = marked_snapshot(platform, points_only=pane == "Memory")
     selected = selected_metrics(data, platform, pane)
     reference = {}
     for name, value in transcribe(platform, pane).items():
@@ -198,6 +211,78 @@ def observe(platform, pane):
     if pane == "GPU":
         gate.check_gpu_memory_bounds(reference)
     return selected, reference
+
+
+def observe_temperature():
+    _, end, data = marked_snapshot("windows", points_only=True)
+    selected = snapshot_metrics(data, "windows", ("temperature",))
+    status, agent = gate.parse_agent_metric(selected["temperature"], "windows", "temperature")
+    text = prompt("Highest main GPU temperature at the second refresh (Celsius, number only)?")
+    if not text:
+        raise Incomplete
+    if not re.fullmatch(r"[0-9]{1,3}(?:\.[0-9])?", text):
+        raise gate.InputError("expected Celsius with at most one fractional digit")
+    reference = gate.parse_reading(
+        {"value": Decimal(text), "unit": "celsius", "observed_at_unix_ms": end}, "celsius",
+    )
+    return status, agent, reference
+
+
+def temperature_summary(decision, results, too_close):
+    print(f"Supplemental Windows GPU temperature {decision} (Task Manager, in memory only)")
+    for scenario, result in results.items():
+        print(f"{scenario} temperature {result.summary()}")
+    if any(too_close.values()):
+        print(f"agent_too_close={too_close['agent']} reference_too_close={too_close['reference']}")
+
+
+def compare_gpu_temperature():
+    print("Supplemental Task Manager check, in memory only. Use idle and approved steady conditions.\n"
+          "Mark consecutive one-second refreshes. Enter ? if a reading or its definition is uncertain.\n"
+          "Exclude software and display-only adapters, hot-spot and memory temperatures.", file=sys.stderr)
+    if prompt("Can you see comparable main GPU Celsius readings for ALL the same physical render GPUs "
+              "at the same refresh? Type yes to confirm.").lower() != "yes":
+        raise Incomplete
+
+    results = {scenario: gate.MetricResult() for scenario in gate.SCENARIOS}
+    previous = {}
+    too_close = {"agent": 0, "reference": 0}
+    interrupted = False
+    try:
+        for scenario, result in results.items():
+            for number in range(1, TEMPERATURE_PAIRS + 1):
+                print(f"{scenario} / GPU temperature / {number} of {TEMPERATURE_PAIRS}", file=sys.stderr)
+                status, agent, reference = observe_temperature()
+                # Preserve aligned misses even if spacing or another pair makes the run incomplete.
+                for side, reading in (("agent", agent), ("reference", reference)):
+                    if reading is None:
+                        continue
+                    if side in previous and reading.end - previous[side] < gate.MIN_WINDOW_MS:
+                        too_close[side] += 1
+                        if reading.end == previous[side]:
+                            result.counts[f"reused_{side}"] += 1
+                    previous[side] = reading.end
+                outcome = status if agent is None else result.score(agent, reference)
+                result.counts[outcome] += 1
+    except (Incomplete, KeyboardInterrupt):
+        interrupted = True
+    except (gate.InputError, OSError, subprocess.TimeoutExpired, UnicodeError):
+        # There is no saved file to recover earlier misses from. Preserve only
+        # finished aggregates and let main return the original invalid result.
+        if any(result.counts for result in results.values()):
+            temperature_summary("INVALID", results, too_close)
+        raise
+
+    complete = all(result.counts["passed"] + result.counts["outside_tolerance"] == TEMPERATURE_PAIRS
+                   for result in results.values())
+    if interrupted or any(too_close.values()) or not complete:
+        decision, code = "INCOMPLETE", 3
+    elif any(result.counts["outside_tolerance"] for result in results.values()):
+        decision, code = "FAIL", 1
+    else:
+        decision, code = "PASS", 0
+    temperature_summary(decision, results, too_close)
+    return code
 
 
 def collect(platform):
@@ -257,12 +342,16 @@ def save_capture(target, platform, encoded):
 
 def main():
     try:
-        if sys.argv[1:] not in ([], ["--save"]):
-            raise gate.InputError("usage: capture_m1_accuracy.py [--save]")
+        if sys.argv[1:] not in ([], ["--save"], ["--gpu-temperature"]):
+            raise gate.InputError("usage: capture_m1_accuracy.py [--save | --gpu-temperature]")
         platform = PLATFORMS.get(sys.platform)
         if not platform or not sys.stdin.isatty() or not sys.stderr.isatty():
             raise gate.InputError("use an interactive local terminal on macOS or Windows")
-        folder = private_directory() if sys.argv[1:] else None
+        if sys.argv[1:] == ["--gpu-temperature"]:
+            if platform != "windows":
+                raise gate.InputError("--gpu-temperature requires Windows")
+            return compare_gpu_temperature()
+        folder = private_directory() if sys.argv[1:] == ["--save"] else None
         print("Use authorized idle and steady conditions. Mark consecutive one-second UI updates.\n"
               "Enter percentages without %, memory with units (e.g. 8 GiB). Type ? if unsure.",
               file=sys.stderr)

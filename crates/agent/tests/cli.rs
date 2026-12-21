@@ -152,6 +152,8 @@ fn assert_snapshot(snapshot: &Value, schema: &Value) {
         ("gpu_usage", "windows_pdh"),
         ("gpu_memory_used", "windows_pdh"),
         ("gpu_memory_total", "windows_d3dkmt"),
+        ("temperature", "windows_d3dkmt"),
+        ("fan_speed", "windows_d3dkmt"),
         ("memory_used", "windows_memory"),
     ] {
         assert!(metrics[name]["source"] == source, "{name}");
@@ -159,6 +161,21 @@ fn assert_snapshot(snapshot: &Value, schema: &Value) {
             metrics[name]["status"].as_str().unwrap(),
             "measured" | "unavailable"
         ));
+    }
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(value) = metrics["temperature"].get("value") {
+            let degrees = value.as_f64().unwrap();
+            assert!((0.1..=200.0).contains(&degrees));
+            assert!((degrees * 10.0).fract() == 0.0);
+        }
+        if let Some(value) = metrics["fan_speed"].get("value") {
+            assert!((1..u64::from(u32::MAX)).contains(&value.as_u64().unwrap()));
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    for name in ["temperature", "fan_speed"] {
+        assert!(metrics[name]["status"] == "unsupported");
     }
     #[cfg(target_os = "windows")]
     if let (Some(used), Some(total)) = (

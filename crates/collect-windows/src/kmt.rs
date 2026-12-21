@@ -1,7 +1,8 @@
 //! Read-only user-mode GDI32 adapter queries. The Windows CI SDK check
 //! verifies these layouts and selectors against d3dkmthk.h.
 
-use crate::gpu::{Inventory, luid};
+use crate::gpu::{Inventory, Readings, luid};
+use crate::thermals::{Caps, Performance, Thermals};
 use std::ffi::c_void;
 use std::mem::{offset_of, size_of};
 use std::ptr::null_mut;
@@ -9,6 +10,8 @@ use std::ptr::null_mut;
 const ADAPTER_TYPE: i32 = 15;
 const PHYSICAL_COUNT: i32 = 30;
 const SEGMENT_GROUP_SIZE: i32 = 42;
+const ADAPTER_PERFDATA: i32 = 62;
+const ADAPTER_PERFDATA_CAPS: i32 = 63;
 
 #[repr(C)]
 #[derive(Default, Clone, Copy)]
@@ -121,6 +124,14 @@ impl AdapterInfo {
         // SAFETY: GETSEGMENTGROUPSIZE takes D3DKMT_SEGMENTGROUPSIZEINFO.
         unsafe { self.query(SEGMENT_GROUP_SIZE, input) }?.dedicated_bytes(physical_index)
     }
+
+    fn thermals(&self, index: u32) -> Option<Thermals> {
+        // SAFETY: Both payloads match the respective WDDM 2.4 query layouts.
+        // No vendor libraries, performance control or power-state requests.
+        let caps = unsafe { self.query(ADAPTER_PERFDATA_CAPS, Caps::request(index)) }?;
+        let data = unsafe { self.query(ADAPTER_PERFDATA, Performance::request(index)) }?;
+        Some(data.thermals(index, &caps))
+    }
 }
 
 pub(super) fn inventory() -> Option<Inventory> {
@@ -153,7 +164,10 @@ pub(super) fn inventory() -> Option<Inventory> {
             luid(adapter.luid_high as u32, adapter.luid_low),
             flags,
             || unsafe { adapter.query(PHYSICAL_COUNT, 0_u32) },
-            |index| adapter.capacity(index),
+            |index| Readings {
+                capacity: adapter.capacity(index),
+                thermals: adapter.thermals(index).unwrap_or_default(),
+            },
         )?;
     }
     Some(inventory)
@@ -162,6 +176,20 @@ pub(super) fn inventory() -> Option<Inventory> {
 #[cfg(test)]
 mod tests {
     use super::SegmentGroup;
+
+    // The regular tests also run on machines without access to WDDM.
+    // The Windows CI step requests this environment-specific check explicitly.
+    #[test]
+    #[ignore = "requires user-mode WDDM enumeration"]
+    fn native_inventory() {
+        let devices = super::inventory().expect("WDDM enumeration or topology query failed");
+        let state = if devices.has_hardware() {
+            "eligible hardware"
+        } else {
+            "no eligible hardware"
+        };
+        println!("WDDM inventory succeeded: {state}");
+    }
 
     #[test]
     fn counts_only_dedicated_segments_on_the_requested_physical_adapter() {

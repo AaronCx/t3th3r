@@ -61,8 +61,25 @@ def session(platform):
     return lines, snapshots, ticks
 
 
+def temperature_session():
+    """Simulated Task Manager readings and agents are test evidence only."""
+    lines, snapshots, ticks = ["yes"], [], []
+    for index in range(6):
+        end = 1700000001000 + index * 3000
+        ticks.extend([(end - 1000) * 1_000_000, end * 1_000_000])
+        lines.extend(["", "", "102"])
+        snapshots.append({
+            "platform": "windows", "version": 1, "agent_version": "private-extra",
+            "metrics": {"temperature": {
+                "status": "measured", "unit": "celsius", "source": "windows_d3dkmt",
+                "observed_at_unix_ms": end, "value": 107.1,
+            }},
+        })
+    return lines, snapshots, ticks
+
+
 class CaptureTests(unittest.TestCase):
-    def run_session(self, platform, lines, snapshots, ticks, *, folder=None, code=0):
+    def run_session(self, platform, lines, snapshots, ticks, *, folder=None, code=0, flags=(), launches=None):
         stdout, stderr = io.StringIO(), Terminal()
         tty = Terminal("\n".join(lines) + "\n")
         processes = []
@@ -100,7 +117,9 @@ class CaptureTests(unittest.TestCase):
             events.append("mark")
             return next(clock)
 
-        args = ["capture"] if folder is None else ["capture", "--save"]
+        args = ["capture", *flags]
+        if folder is not None:
+            args.append("--save")
         with (
             patch.object(sys, "argv", args), patch.object(sys, "stdin", tty),
             patch.dict(observer.PLATFORMS, {sys.platform: platform}),
@@ -112,7 +131,9 @@ class CaptureTests(unittest.TestCase):
             actual = observer.main()
         self.assertEqual(actual, code, (stdout.getvalue(), stderr.getvalue()))
         self.assertEqual(events, ["mark", "launch", "mark", "read"] * len(processes))
-        if code != 2:
+        if launches is not None:
+            self.assertEqual(len(processes), launches)
+        elif code != 2:
             self.assertEqual(len(processes), 12 if platform == "macos" else 18)
         for process in processes:
             process.kill.assert_not_called()
@@ -121,6 +142,171 @@ class CaptureTests(unittest.TestCase):
         for raw in ("private-extra", "1700000000000", "17179869184", "9079869184", "4294967296"):
             self.assertNotIn(raw, stdout.getvalue() + stderr.getvalue())
         return stdout.getvalue(), stderr.getvalue()
+
+    def run_temperature(self, lines, snapshots, ticks, code=0, launches=6):
+        with patch.object(observer, "save_capture") as save, patch.object(observer, "private_directory") as folder:
+            out, err = self.run_session("windows", lines, snapshots, ticks, code=code,
+                                        flags=("--gpu-temperature",), launches=launches)
+            save.assert_not_called()
+            folder.assert_not_called()
+        for raw in ("102", "107.1", "1700000001000", "private-extra", "Traceback"):
+            self.assertNotIn(raw, out + err)
+        return out, err
+
+    def test_temperature_requires_windows_confirmation_and_no_save(self):
+        with patch.object(observer, "private_directory") as folder:
+            for platform, flags in (("macos", ("--gpu-temperature",)),
+                                    ("windows", ("--gpu-temperature", "--save")),
+                                    ("windows", ("--save", "--gpu-temperature"))):
+                out, err = self.run_session(platform, [], [], [], flags=flags, launches=0, code=2)
+                self.assertEqual(out, "")
+                self.assertIn("INVALID", err)
+            folder.assert_not_called()
+        for answer in ("?", "", "no", "private-extra"):
+            out, err = self.run_temperature([answer], [], [], code=3, launches=0)
+            self.assertEqual(out, "")
+            self.assertIn("INCOMPLETE", err)
+            self.assertIn("ALL the same physical render GPUs", err)
+            self.assertIn("Exclude software and display-only", err)
+
+    def test_temperature_exact_limits_above_100_and_range_endpoints(self):
+        for value, code in ((96.8, 1), (96.9, 0), (107.1, 0), (107.2, 1)):
+            with self.subTest(value=value):
+                lines, snapshots, ticks = temperature_session()
+                snapshots[0]["metrics"]["temperature"]["value"] = value
+                for index, endpoint in ((1, 0.1), (2, 200)):
+                    snapshots[index]["metrics"]["temperature"]["value"] = endpoint
+                    lines[3 + index * 3] = str(endpoint)
+                out, err = self.run_temperature(lines, snapshots, ticks, code)
+                self.assertIn("temperature FAIL" if code else "temperature PASS", out)
+                self.assertIn(f"idle temperature passed={3 - code} outside_tolerance={code}", out)
+                self.assertIn("steady temperature passed=3", out)
+                self.assertIn("max_error_pct=5 ", out)
+                self.assertEqual(err.count("Highest main GPU temperature"), 6)
+                self.assertNotIn(str(value), out + err)
+
+    def test_temperature_incomplete_preserves_aligned_misses(self):
+        for problem in ("?", "", "unavailable", "unsupported", "skew"):
+            with self.subTest(problem=problem):
+                lines, snapshots, ticks = temperature_session()
+                snapshots[0]["metrics"]["temperature"]["value"] = 107.2
+                metric = snapshots[-1]["metrics"]
+                if problem in ("?", ""):
+                    lines[-1] = problem
+                elif problem == "skew":
+                    metric["temperature"]["observed_at_unix_ms"] += 501
+                else:
+                    metric["temperature"] = {"status": problem, "unit": "celsius", "source": None}
+                    if problem == "unavailable":
+                        metric["temperature"].update(source="windows_d3dkmt", attempted_at_unix_ms=1700000016000)
+                out, _ = self.run_temperature(lines, snapshots, ticks, 3)
+                self.assertIn("temperature INCOMPLETE", out)
+                self.assertIn("idle temperature passed=2 outside_tolerance=1", out)
+                self.assertIn("steady temperature passed=2", out)
+                if problem in ("unavailable", "unsupported"):
+                    self.assertIn(f"{problem}=1", out)
+                if problem == "skew":
+                    self.assertIn("unaligned=1", out)
+
+    def test_temperature_skew_and_spacing_across_scenarios(self):
+        for side in ("agent", "reference"):
+            for gap in (0, 749, 750):
+                with self.subTest(side=side, gap=gap):
+                    lines, snapshots, ticks = temperature_session()
+                    last_idle = ticks[5] // 1_000_000
+                    agent_gap = gap if side == "agent" else 750
+                    reference_gap = gap if side == "reference" else 750
+                    snapshots[3]["metrics"]["temperature"]["observed_at_unix_ms"] = last_idle + agent_gap
+                    end = last_idle + reference_gap
+                    ticks[6:8] = [(end - 750) * 1_000_000, end * 1_000_000]
+                    ticks[0] -= 500_000_000
+                    snapshots[-1]["metrics"]["temperature"]["observed_at_unix_ms"] -= 500
+                    out, _ = self.run_temperature(lines, snapshots, ticks, 3 if gap < 750 else 0)
+                    if gap < 750:
+                        self.assertIn(f"{side}_too_close=1", out)
+                    else:
+                        self.assertIn("max_skew_ms=500", out)
+
+    def test_temperature_rejects_invalid_native_readings_and_transcriptions(self):
+        for fields in (None, {"status": "estimated"}, {"unit": "percent"}, {"source": "private-extra"},
+                       {"window_start_unix_ms": 1}, {"private-extra": 42}, {"observed_at_unix_ms": True},
+                       {"value": True}, {"value": "102"}, {"value": 0}, {"value": 200.1}, {"value": 99.99}):
+            with self.subTest(fields=fields):
+                lines, snapshots, ticks = temperature_session()
+                if fields is None:
+                    del snapshots[0]["metrics"]["temperature"]
+                else:
+                    snapshots[0]["metrics"]["temperature"].update(fields)
+                out, err = self.run_temperature(lines, snapshots, ticks, 2, launches=1)
+                self.assertEqual(out, "")
+                self.assertNotIn("Highest main GPU temperature", err)
+        for text in ("NaN", "1e2", "0", "200.1", "100.01", "private-extra"):
+            lines, snapshots, ticks = temperature_session()
+            lines[3] = text
+            self.run_temperature(lines, snapshots, ticks, 2, launches=1)
+
+    def test_temperature_late_invalid_pair_keeps_prior_misses(self):
+        for side in ("agent", "reference"):
+            with self.subTest(side=side):
+                lines, snapshots, ticks = temperature_session()
+                snapshots[0]["metrics"]["temperature"]["value"] = 107.2
+                if side == "agent":
+                    snapshots[-1]["metrics"]["temperature"]["source"] = "private-extra"
+                else:
+                    lines[-1] = "private-extra"
+                out, err = self.run_temperature(lines, snapshots, ticks, code=2)
+                self.assertIn("temperature INVALID", out)
+                self.assertIn("idle temperature passed=2 outside_tolerance=1", out)
+                self.assertIn("steady temperature passed=2 outside_tolerance=0", out)
+                self.assertNotIn("107.2", out + err)
+                self.assertNotIn("temperature PASS", out)
+
+    def test_temperature_timeout_keeps_prior_summary_private(self):
+        pair = ("measured", gate.Reading(67, 1000, None), gate.Reading(60, 1000, None))
+        timeout = subprocess.TimeoutExpired("private-extra", 5)
+        with patch.object(observer, "observe_temperature", side_effect=[pair, timeout]):
+            out, err = self.run_temperature(["yes"], [], [], code=2, launches=0)
+        self.assertIn("temperature INVALID", out)
+        self.assertIn("idle temperature passed=0 outside_tolerance=1", out)
+        self.assertIn("INVALID", err)
+
+    def test_temperature_bad_refresh_stops_child_before_transcription(self):
+        for interval in (749, 1501):
+            with (
+                self.subTest(interval=interval),
+                patch.object(observer, "mark", side_effect=[1000, 1000 + interval]),
+                patch.object(observer.subprocess, "Popen") as launch,
+                patch.object(observer, "prompt") as prompt,
+            ):
+                child = launch.return_value.__enter__.return_value
+                child.poll.return_value = None
+                with self.assertRaises(observer.Incomplete):
+                    observer.observe_temperature()
+                child.kill.assert_called_once()
+                child.stdout.read.assert_not_called()
+                prompt.assert_not_called()
+
+    def test_windows_core_omits_temperature_and_still_bounds_percentages(self):
+        lines, snapshots, ticks = session("windows")
+        temperature = temperature_session()[1][0]["metrics"]["temperature"]
+        for snapshot in snapshots:
+            snapshot["metrics"]["temperature"] = temperature
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            out, err = self.run_session("windows", lines, snapshots, ticks, folder=folder)
+            path, = folder.glob("m1-windows-*.json")
+            self.assertNotIn(b"temperature", path.read_bytes())
+            self.assertNotIn("107.1", out + err)
+            self.assertIn("GPU temperature is scored separately", out)
+        payload = json.dumps(snapshots[0]).encode()
+        for token in (b"107.10000000000000001", b"1e10000", b"0e-513", b"NaN", b"Infinity",
+                      b"107.1" + b"0" * 128):
+            with self.subTest(token=token), self.assertRaises(gate.InputError):
+                observer.selected_metrics(payload.replace(b"107.1", token), "windows", "CPU")
+        snapshots[0]["metrics"]["gpu_usage"]["value"] = 100.1
+        for pane in ("CPU", "GPU"):
+            with self.assertRaises(gate.InputError):
+                observer.selected_metrics(json.dumps(snapshots[0]).encode(), "windows", pane)
 
     def test_complete_observations_in_memory_by_default(self):
         with patch.object(observer, "save_capture") as save:

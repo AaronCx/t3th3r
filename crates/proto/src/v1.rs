@@ -194,9 +194,9 @@ metric_slots! {
     gpu_power: f64 => Watts;
     ane_power: f64 => Watts;
     package_power: f64 => Watts;
-    temperature: f64 => Celsius;
+    temperature: f64 => Celsius, Windows(WindowsD3dkmt, Measured);
     thermal_state: u64 => Level, Macos(MacosProcessInfo, Measured);
-    fan_speed: u64 => Rpm;
+    fan_speed: u64 => Rpm, Windows(WindowsD3dkmt, Measured);
 }
 
 #[derive(Debug, Serialize)]
@@ -248,7 +248,8 @@ fn metric_schema(
     let value = match unit {
         Unit::Percent => json!({"type": "number", "minimum": 0, "maximum": 100}),
         Unit::Watts => json!({"type": "number", "minimum": 0}),
-        Unit::Celsius => json!({"type": "number"}),
+        Unit::Celsius => json!({"type": "number", "minimum": 0.1, "maximum": 200}),
+        Unit::Rpm => json!({"type": "integer", "minimum": 1, "maximum": u32::MAX - 1}),
         Unit::Level if matches!(observation, Observation::Pressure) => {
             json!({"type": "integer", "minimum": 0, "maximum": 2})
         }
