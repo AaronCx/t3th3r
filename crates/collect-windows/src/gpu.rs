@@ -37,6 +37,8 @@ impl Inventory {
         // D3DKMT_ADAPTERTYPE. Render-only GPUs can have no display outputs.
         const RENDER: u32 = 1;
         const SOFTWARE: u32 = 1 << 2;
+        // Neural processors, and graphics cards in a mode without graphics.
+        const COMPUTE_ONLY: u32 = 1 << 11;
         const MAX_PHYSICAL: usize = 256;
         let key = |physical_index| Adapter {
             luid,
@@ -45,7 +47,7 @@ impl Inventory {
         if self.excluded.contains(&luid) || self.devices.contains_key(&key(0)) {
             return None;
         }
-        if flags & (RENDER | SOFTWARE) != RENDER {
+        if flags & (RENDER | SOFTWARE | COMPUTE_ONLY) != RENDER {
             self.excluded.insert(luid);
             return Some(());
         }
@@ -60,8 +62,8 @@ impl Inventory {
         Some(())
     }
 
-    // The performance counters also list software and display-only adapters and
-    // neural processors. The adapter list leaves out the last kind.
+    // The performance counters also list excluded adapters, and can list some
+    // that the adapter list leaves out.
     fn has_gpu(&self, luid: u64) -> bool {
         self.devices.contains_key(&Adapter {
             luid,
@@ -181,21 +183,18 @@ pub(super) fn engine_shares<'a>(
     let started = started.min()?;
     let share = |name: &str, now: EngineTime| {
         let then = match earlier.get(name) {
-            Some(time) => (*time)?,
-            // The process began to use the GPU after the first refresh.
-            None => EngineTime {
-                running: 0,
-                at: started,
-            },
+            Some(time) => Some((*time)?),
+            None => None,
         };
         // A smaller total belongs to a new process that got the same number.
-        let base = if now.running < then.running {
-            0
-        } else {
-            then.running
+        let known = then.filter(|then| then.running <= now.running);
+        let at = then.map_or(started, |then| then.at);
+        let elapsed = now.at.checked_sub(at).filter(|&time| time > 0)?;
+        let busy = match known {
+            Some(then) => now.running.checked_sub(then.running)?,
+            // The process began to use the GPU after the first refresh.
+            None => Some(now.running).filter(|&busy| busy <= elapsed)?,
         };
-        let busy = now.running.checked_sub(base)?;
-        let elapsed = now.at.checked_sub(then.at).filter(|&time| time > 0)?;
         Some(busy as f64 / elapsed as f64 * 100.0)
     };
     Some(
@@ -336,6 +335,31 @@ mod tests {
     }
 
     #[test]
+    fn every_device_of_a_linked_adapter_counts_for_the_maxima() {
+        let linked = |second: Sensor| {
+            let mut scope = Inventory::default();
+            scope
+                .add(
+                    9,
+                    1,
+                    || Some(2),
+                    |index| Readings {
+                        thermals: Thermals {
+                            temperature_deci_c: [Reading(521), second][index as usize],
+                            fan_rpm: Reading(900 + index),
+                        },
+                        ..Readings::default()
+                    },
+                )
+                .unwrap();
+            scope
+        };
+        assert_eq!(linked(Reading(657)).temperature(), Some(65.7));
+        assert_eq!(linked(Unknown).temperature(), None);
+        assert_eq!(linked(Unknown).fan_speed(), Some(901));
+    }
+
+    #[test]
     fn a_failed_sensor_hides_only_its_own_maximum() {
         let scope = sensors(&[(Reading(657), Unknown), (Reading(521), Reading(1500))]);
         assert_eq!(scope.temperature(), Some(65.7));
@@ -390,6 +414,28 @@ mod tests {
         assert_eq!(dedicated_memory(&scope, [(a, Some(0)), (c, Some(0))]), None);
         assert_eq!(dedicated_memory(&scope, [(a, Some(0)), (b, Some(0))]), None);
         assert!(scope.add(2, 1, || Some(1), |_| memory(Some(128))).is_none());
+    }
+
+    #[test]
+    fn a_neural_processor_is_not_a_gpu() {
+        const RENDER_AND_COMPUTE_ONLY: u32 = 1 | 1 << 11;
+        let mut scope = inventory(&[(1, 1)]);
+        scope
+            .add(
+                2,
+                RENDER_AND_COMPUTE_ONLY,
+                || panic!("excluded"),
+                |_| panic!("excluded"),
+            )
+            .unwrap();
+        let rows = [
+            ("pid_1_luid_0x0_0x1_phys_0_eng_0_engtype_3D", Some(5.0)),
+            (
+                "pid_1_luid_0x0_0x2_phys_0_eng_0_engtype_Compute",
+                Some(90.0),
+            ),
+        ];
+        assert_eq!(busiest_engine(&scope, rows), Some(5.0));
     }
 
     #[test]
@@ -660,6 +706,29 @@ mod tests {
                 ("new", Some(25.0)),
                 ("reused", Some(50.0))
             ])
+        );
+    }
+
+    #[test]
+    fn a_new_row_cannot_have_worked_longer_than_the_window() {
+        let before = times(SECOND, &[("a", 1), ("back", 15 * SECOND / 10)]);
+        let after = times(
+            2 * SECOND,
+            &[
+                ("full", SECOND),
+                ("older", 24 * SECOND / 10),
+                ("back", 149 * SECOND / 100),
+            ],
+        );
+        assert_eq!(
+            engine_shares(&before, &after),
+            Some(vec![("full", Some(100.0)), ("older", None), ("back", None)])
+        );
+        // Work booked late can exceed the window if the first value is known.
+        let after = times(2 * SECOND, &[("a", 1 + 13 * SECOND / 10)]);
+        assert_eq!(
+            engine_shares(&before, &after),
+            Some(vec![("a", Some(130.0))])
         );
     }
 
