@@ -48,6 +48,95 @@ class GuardTests(unittest.TestCase):
     def test_allows_public_usage_paths(self):
         self.assertEqual(scan({"crates/fixture.rs": "/organization/usage/completions\n"}), [])
 
+    # One test per item the project forbids. This file is not checked, so the examples are written plainly.
+    def assert_blocked(self, label, snippets):
+        files = {f"crates/usage/src/fixture_{index}.rs": source for index, source in enumerate(snippets)}
+        found = scan(files)
+        for name, source in files.items():
+            with self.subTest(source=source):
+                self.assertIn((name, label), {(path, reason) for path, _, reason in found})
+
+    def test_forbids_stored_claude_and_codex_credentials(self):
+        self.assert_blocked("stored credentials", (
+            '"~/.claude/.credentials.json"',
+            'home.join(".claude").join(".credentials.json")',
+            'security find-generic-password -s "Claude Code-credentials"',
+            '"~/.codex/auth.json"',
+            r'"%USERPROFILE%\\.codex\\auth.json"',
+            'home\n    .join(".codex")\n    .join("auth.json")',
+            'Path(os.environ["CODEX_HOME"]) / "auth.json"',
+            'Entry::new("Codex Auth", account)',
+        ))
+
+    def test_forbids_the_oauth_usage_endpoint(self):
+        self.assert_blocked("private web backend", (
+            "https://api.anthropic.com/api/oauth/usage",
+            'format!("{base}/oauth/usage")',
+        ))
+
+    def test_forbids_private_chatgpt_and_claude_routes(self):
+        self.assert_blocked("private web backend", (
+            "https://chatgpt.com/backend-api/wham/usage",
+            "https://chatgpt.com/api/auth/session",
+            "https://chat.openai.com/api/auth/session",
+            "https://claude.ai/api/organizations",
+        ))
+
+    def test_forbids_browser_cookies(self):
+        self.assert_blocked("browser session or page scraping", (
+            # Chrome and other Chromium browsers
+            '"Library/Application Support/Google/Chrome/Default/Cookies"',
+            '".config/google-chrome/Profile 2/Cookies"',
+            r'"Google\\Chrome\\User Data\\Default\\Network\\Cookies"',
+            'home.join("Google/Chrome").join(profile).join("Cookies")',
+            'support\n    .join("Default")\n    .join("Cookies")',
+            '"BraveSoftware/Brave-Browser/{profile}/Cookies"',
+            'Entry::new("Chrome Safe Storage", "Chrome")',
+            # Firefox and Safari
+            '"Firefox/Profiles/abc.default/cookies.sqlite"',
+            '"Library/Cookies/Cookies.binarycookies"',
+            # Cookie crates and packages, in manifests, lock files and code
+            'rookie = "0.5"', '[[package]]\nname = "rookie"', "use rookie::chrome;",
+            'bench_scraper = "0.4"', 'decrypt-cookies = "0.9"', "import browser_cookie3", "import browsercookie",
+            "import pycookiecheat", '"chrome-cookies-secure": "2"',
+            # The page itself
+            "document.cookie",
+        ))
+
+    def test_forbids_scraping_usage_or_status_from_a_terminal(self):
+        self.assert_blocked("terminal usage scraping", (
+            'Command::new("claude").args(["-p", "/usage"])',
+            'Command::new("codex")\n    .arg("/status")',
+            "pexpect.spawn('claude')\nchild.send('/usage')",
+            'let program = "claude.exe";\nrun(program, &["/status"]);',
+            'writer.write_all(b"/usage\\r")',
+            'writer.write_all(b"/usage")',
+            'write!(pty, "/status")',
+            'pty.write("/usage\\n")',
+            'const KEYS: &str = "/status\\r";',
+            "claude -p /usage",
+            'claude "/status"',
+            "echo /usage | claude",
+            "codex exec --json '/status'",
+        ))
+
+    def test_allows_documented_interfaces_and_ordinary_routes(self):
+        for source in (
+            "https://api.anthropic.com/v1/organizations/usage_report/messages",
+            "https://api.anthropic.com/v1/organizations/cost_report",
+            "https://api.openai.com/v1/organization/usage/completions",
+            "https://code.claude.com/docs/en/statusline",
+            'Command::new("codex").arg("app-server")', '"account/rateLimits/read"',
+            'status["rate_limits"]["five_hour"]["used_percentage"]',
+            'Router::new().route("/status", get(status)).route("/usage", get(usage))',
+            'Router::new().route("/claude", get(claude)).route("/status", get(status))',
+            'client.get("/status").send()', 'stream.write_all(b"GET /status HTTP/1.1\\r\\n\\r\\n")',
+            "/// By default, cookies are never set.", "Codex auth is left to the vendor tool.",
+            'config.join("t3th3r").join("auth.json")',
+        ):
+            with self.subTest(source=source):
+                self.assertEqual(scan({"crates/hub/src/fixture.rs": source}), [])
+
     def test_skips_only_the_listed_documents_and_the_check_itself(self):
         skipped = (
             "README.md", "CLAUDE.md", "LICENSE", "docs/usage.md", "docs/guides/usage.md",

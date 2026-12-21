@@ -10,11 +10,23 @@ import sys
 
 # Report labels and relative locations only. Never echo source text.
 RULES = {
-    "stored credentials": re.compile(r"\.credentials\.json|claude\s+code-credentials", re.I),
-    "private web backend": re.compile(r"backend[-_]api", re.I),
+    "stored credentials": re.compile(
+        r"\.credentials\.json|claude\s+code-credentials"
+        r"|codex[\s\S]{0,80}?auth\.json|['\"]codex\s+auth['\"]", re.I
+    ),
+    "private web backend": re.compile(
+        r"backend[-_]api|oauth/+usage|chatgpt\.com|chat\.openai\.com|claude\.ai", re.I
+    ),
     "browser session or page scraping": re.compile(
-        r"cookies\.sqlite|login\s+data|browser_cookie|(?:network|storage)\W+cookies"
-        r"|document\.cookie|storageState\s*\(|chatgpt\.com|claude\.ai", re.I
+        r"cookies\.sqlite|binarycookies|login\s+data|(?:network|storage)\W+cookies"
+        r"|(?:chrome|chromium|brave|edge|claude|chatgpt|codex)\s+safe\s+storage"
+        # A Chromium profile path, in one string or joined piece by piece.
+        r"|(?:default|profile\s\d+)['\"/\\]\W*(?:join\W+)?cookies\b"
+        r"|\b(?:chrom(?:e|ium)|brave|(?:ms)?edge)[^\n]{0,120}['\"/\\]cookies\b"
+        # Packages and helpers that read cookies out of a browser.
+        r"|(?:browser|chrome|firefox|safari)[-_]?cookie|\brookie|bench[-_]scraper"
+        r"|decrypt[-_]cookies|pycookiecheat"
+        r"|document\.cookie|storageState\s*\(", re.I
     ),
     "terminal usage scraping": re.compile(
         r"(?:send[-_]keys|sendline|capture[-_]pane|screen[-_ ]?scrap)"
@@ -23,7 +35,17 @@ RULES = {
         r"(?>[\\,([{`^][ \t]{0,160}+\r?\n"
         r"|\r?\n(?=[ \t]{0,160}+(?:['\"`]?/|[.-]|\r?\n))|[^\r\n]){0,160}?"
         # Require a standalone command token, including when it is quoted.
-        r"(?<![^\s'\"`(\[,])/(?:usage|status)(?=$|[\s'\"`)\]},;]|\\[nr])", re.I
+        r"(?<![^\s'\"`(\[,])/(?:usage|status)(?=$|[\s'\"`)\]},;]|\\[nr])"
+        # A program launch that names Claude or Codex, then the slash command.
+        r"|(?:command|spawn|popen|exec|run|program|cmd|bin)[^\n]{0,80}?"
+        r"\b(?:claude|codex)(?:\.exe|\.cmd)?['\"`][\s\S]{0,160}?"
+        r"(?<![^\s'\"`(\[,])/(?:usage|status)(?=['\"`]|\\[nr])"
+        # The slash command typed into a terminal, with or without its Enter key.
+        r"|(?<![^\s'\"`(\[,])/(?:usage|status)\\[nr]"
+        r"|\bwrite(?:_all|_str|ln|line)?!?\s*\([^\n]{0,60}?['\"`]/(?:usage|status)['\"`]"
+        # A shell line.
+        r"|\b(?:claude|codex)(?:[ \t]+(?:-[\w=-]+|exec))*[ \t]+['\"]?/(?:usage|status)(?=$|[\s'\"`)])"
+        r"|/(?:usage|status)['\"]?[ \t]*\|[ \t]*(?:claude|codex)\b", re.I
     ),
 }
 # The only tracked files left out, along with Markdown under docs/. They name the
