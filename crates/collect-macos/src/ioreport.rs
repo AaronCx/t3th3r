@@ -6,6 +6,9 @@ use std::ffi::{CStr, c_char, c_int, c_void};
 use std::mem::MaybeUninit;
 use std::ptr::{self, NonNull};
 
+#[cfg(test)]
+mod tests;
+
 type Object = *const c_void;
 type TypeId = unsafe extern "C" fn() -> usize;
 type Property = unsafe extern "C" fn(Object) -> Object;

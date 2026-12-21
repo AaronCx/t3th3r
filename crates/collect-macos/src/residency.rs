@@ -78,10 +78,13 @@ impl Frame {
         }
         let mut states = [State::default(); STATE_COUNT];
         let mut newest = 0;
-        for (index, element) in raw.chunks_exact(ELEMENT_BYTES).enumerate() {
+        let mut remaining = raw;
+        for (index, expected) in LABELS.iter().enumerate() {
+            let (element, tail) = remaining.split_first_chunk::<ELEMENT_BYTES>()?;
+            remaining = tail;
             if element[..22] != identity
                 || usize::from(u16::from_le_bytes([element[22], element[23]])) != index
-                || !label_matches(index, LABELS[index])
+                || !label_matches(index, expected)
             {
                 return None;
             }
@@ -201,14 +204,16 @@ mod tests {
     }
 
     fn variable_elements(time: u64, counts: &[u64]) -> Vec<u8> {
-        let mut raw = vec![0; counts.len() * ELEMENT_BYTES];
-        for (i, element) in raw.chunks_exact_mut(ELEMENT_BYTES).enumerate() {
+        let mut raw = Vec::with_capacity(counts.len() * ELEMENT_BYTES);
+        for (i, ticks) in counts.iter().enumerate() {
+            let mut element = [0; ELEMENT_BYTES];
             element[16] = 2;
             element[20..22].copy_from_slice(&(counts.len() as u16).to_le_bytes());
             element[22..24].copy_from_slice(&(i as u16).to_le_bytes());
             element[24..32].copy_from_slice(&time.to_le_bytes());
             element[32..40].copy_from_slice(&(100 + i as u64).to_le_bytes());
-            element[48..56].copy_from_slice(&counts[i].to_le_bytes());
+            element[48..56].copy_from_slice(&ticks.to_le_bytes());
+            raw.extend_from_slice(&element);
         }
         raw
     }
@@ -280,6 +285,25 @@ mod tests {
     }
 
     #[test]
+    fn exact_length_is_required_before_decoding_states() {
+        let valid = elements(SECOND, &[1, 2, 3]);
+        assert!(read(&valid, TICKS_24_MHZ, SECOND, &NAMES).is_some());
+        for size in 1..=ELEMENT_BYTES {
+            let short = &valid[..valid.len() - size];
+            let mut extra = valid.clone();
+            extra.resize(valid.len() + size, 0);
+            for raw in [short, extra.as_slice()] {
+                assert!(
+                    Frame::decode(raw, TICKS_24_MHZ, NS, SECOND, |_, _| {
+                        panic!("a malformed length must be rejected before querying a state name")
+                    })
+                    .is_none()
+                );
+            }
+        }
+    }
+
+    #[test]
     fn rejects_malformed_missing_duplicate_or_ambiguous_states() {
         let valid = elements(SECOND, &[10, 20, 30]);
         let parse = |raw: &[u8]| read(raw, TICKS_24_MHZ, SECOND, &NAMES);
@@ -306,8 +330,8 @@ mod tests {
         }
         for (index, value) in [(17, &[1u8][..]), (18, &[255u8, 255][..])] {
             let mut bad = valid.clone();
-            for element in bad.chunks_exact_mut(ELEMENT_BYTES) {
-                element[index..index + value.len()].copy_from_slice(value);
+            for offset in (index..bad.len()).step_by(ELEMENT_BYTES) {
+                bad[offset..offset + value.len()].copy_from_slice(value);
             }
             assert!(parse(&bad).is_none());
         }
