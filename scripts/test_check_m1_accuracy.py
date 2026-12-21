@@ -364,24 +364,28 @@ class AccuracyCheckTests(unittest.TestCase):
                         report = self.check_capture(capture, 3)
                         self.assertIn(f"sample=1 metric={name} issue={status}", report)
 
-    def test_new_metrics_use_the_exact_tolerance(self):
+    def test_point_metrics_use_the_exact_tolerance(self):
         # Largest whole difference allowed: 5% of the reference plus half of the last digit shown.
         # The processor count is shown exactly, so it gets no rounding allowance.
-        limits = {
-            "swap_used": (100 * GIB, 5_374_077_829), "gpu_memory_total": (100 * GIB, 5_422_396_211),
-            "uptime": (110, 6), "cpu_logical_cores": (110, 5),
-        }
-        for platform, name in NEW_METRICS:
-            reference, limit = limits[name]
+        for platform, name, reference, limit in (
+            ("macos", "memory_total", 100 * GIB, 5_374_077_829), ("macos", "memory_used", 100 * GIB, 5_374_077_829),
+            ("macos", "swap_used", 100 * GIB, 5_374_077_829),
+            ("windows", "memory_total", 100 * GIB, 5_422_396_211), ("windows", "memory_used", 100 * GIB, 5_422_396_211),
+            ("windows", "gpu_memory_total", 100 * GIB, 5_422_396_211),
+            ("windows", "uptime", 110, 6), ("windows", "uptime", 100, 5), ("windows", "cpu_logical_cores", 110, 5),
+        ):
             for difference, exit_code in ((-limit, 0), (limit, 0), (-limit - 1, 1), (limit + 1, 1)):
-                with self.subTest(name=name, difference=difference):
+                with self.subTest(platform=platform, name=name, reference=reference, difference=difference):
                     capture = json.loads(fixture(platform))
                     sample = capture["samples"][0]
+                    for side in ("agent", "reference"):
+                        # Used memory may not exceed the total.
+                        if name == "memory_used":
+                            sample[side]["memory_total"]["value"] = 200 * GIB
+                        elif name == "gpu_memory_total":
+                            sample[side]["gpu_memory_used"]["value"] = 90
                     sample["agent"][name]["value"] = reference + difference
                     sample["reference"][name]["value"] = reference
-                    if name == "gpu_memory_total":
-                        for side in ("agent", "reference"):
-                            sample[side]["gpu_memory_used"]["value"] = 90
                     report = self.check_capture(capture, exit_code)
                     if exit_code:
                         self.assertIn(f"sample=1 metric={name} issue=outside_tolerance", report)
