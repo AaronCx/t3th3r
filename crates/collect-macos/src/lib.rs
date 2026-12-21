@@ -5,6 +5,32 @@ mod native;
 pub use native::MacosCollector;
 
 #[cfg(any(target_os = "macos", test))]
+fn pressure_level(flags: u32) -> Option<u64> {
+    // XNU exposes one NOTE_MEMORYSTATUS_PRESSURE_* flag, not an ordinal.
+    match flags {
+        0x01 => Some(0), // normal
+        0x02 => Some(1), // warning, including internal urgent pressure
+        0x04 => Some(2), // critical
+        _ => None,
+    }
+}
+
+#[cfg(any(all(target_os = "macos", target_arch = "aarch64"), test))]
+#[derive(Debug, PartialEq)]
+enum WiredLimit {
+    SystemDefault,
+    ConfiguredBytes(u64),
+}
+
+#[cfg(any(all(target_os = "macos", target_arch = "aarch64"), test))]
+fn wired_limit(mib: i32) -> Option<WiredLimit> {
+    match u64::try_from(mib).ok()? {
+        0 => Some(WiredLimit::SystemDefault),
+        n => Some(WiredLimit::ConfiguredBytes(n.checked_mul(1 << 20)?)),
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
 fn cpu_percent(start: [u32; 4], end: [u32; 4]) -> Option<f64> {
     // Mach exposes cumulative 32-bit tick counts in user, system, idle, nice order.
     let [user, system, idle, nice] =
@@ -32,6 +58,32 @@ fn used_bytes(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pressure_requires_a_single_known_flag() {
+        assert_eq!(pressure_level(1), Some(0));
+        assert_eq!(pressure_level(2), Some(1));
+        assert_eq!(pressure_level(4), Some(2));
+        for invalid in [0, 3, 5, 6, 7, 8, u32::MAX] {
+            assert_eq!(pressure_level(invalid), None);
+        }
+    }
+
+    #[test]
+    fn wired_limit_distinguishes_default_invalid_and_explicit_mib() {
+        assert_eq!(wired_limit(0), Some(WiredLimit::SystemDefault));
+        assert_eq!(wired_limit(-1), None);
+        assert_eq!(wired_limit(i32::MIN), None);
+        assert_eq!(wired_limit(1), Some(WiredLimit::ConfiguredBytes(1_048_576)));
+        assert_eq!(
+            wired_limit(8192),
+            Some(WiredLimit::ConfiguredBytes(1 << 33))
+        );
+        assert_eq!(
+            wired_limit(i32::MAX),
+            Some(WiredLimit::ConfiguredBytes((1 << 51) - (1 << 20)))
+        );
+    }
 
     #[test]
     fn cpu_combines_busy_ticks_and_preserves_idle_zero() {

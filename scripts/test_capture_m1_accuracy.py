@@ -183,6 +183,27 @@ class CaptureTests(unittest.TestCase):
         self.assertIn("idle cpu_usage passed=2 outside_tolerance=0 unaligned=1", out)
         self.assertIn("idle gpu_usage passed=2 outside_tolerance=0 unaligned=0 unavailable=1", out)
 
+    def test_macos_supplemental_memory_stays_out_of_ui_evidence(self):
+        lines, snapshots, ticks = session("macos")
+        for index, snapshot in enumerate(snapshots):
+            metrics = snapshot["metrics"]
+            point = metrics["memory_total"]
+            metrics["memory_pressure"] = dict(point, unit="level", value=2)
+            if index % 2:
+                metrics["gpu_wired_limit"] = dict(point, value=7340032)
+            else:
+                metrics["gpu_wired_limit"] = {
+                    "unit": "bytes", "source": "macos_sysctl", "status": "unavailable",
+                    "reason": "system_default", "attempted_at_unix_ms": point["observed_at_unix_ms"],
+                }
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            out, err = self.run_session("macos", lines, snapshots, ticks, folder=folder)
+            path, = folder.glob("m1-macos-*.json")
+            for text in (path.read_text(encoding="utf-8"), out, err):
+                for field in ("memory_pressure", "gpu_wired_limit", "system_default", "7340032"):
+                    self.assertNotIn(field, text)
+
     def test_windows_gpu_zero_capacity_is_a_measured_point(self):
         lines, snapshots, ticks = session("windows")
         first_capacity = lines.index("4 GiB")

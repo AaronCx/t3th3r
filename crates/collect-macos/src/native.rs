@@ -186,6 +186,25 @@ fn measured<T>(read: impl FnOnce() -> Option<T>, unit: Unit, source: Source) -> 
     }
 }
 
+#[cfg(target_arch = "aarch64")]
+fn configured_wired_limit(setting: Option<i32>, at: u64) -> Metric<u64> {
+    use super::{WiredLimit, wired_limit};
+    use t3th3r_proto::v1::UnavailableReason;
+
+    match setting.and_then(wired_limit) {
+        Some(WiredLimit::ConfiguredBytes(value)) => {
+            Metric::measured(value, Unit::Bytes, Source::MacosSysctl, at)
+        }
+        Some(WiredLimit::SystemDefault) => Metric::Unavailable {
+            unit: Unit::Bytes,
+            source: Source::MacosSysctl,
+            attempted_at_unix_ms: at,
+            reason: Some(UnavailableReason::SystemDefault),
+        },
+        None => Metric::unavailable(Unit::Bytes, Source::MacosSysctl, at),
+    }
+}
+
 impl Collector for MacosCollector {
     fn collect(&self) -> Snapshot {
         let mut snapshot = Snapshot::new(Platform::Macos);
@@ -212,6 +231,22 @@ impl Collector for MacosCollector {
             Unit::Bytes,
             Source::MacosSysctl,
         );
+        metrics.memory_pressure = measured(
+            // SAFETY: XNU returns a uint32_t dispatch pressure flag.
+            || {
+                unsafe { sysctl::<u32>(c"kern.memorystatus_vm_pressure_level") }
+                    .and_then(super::pressure_level)
+            },
+            Unit::Level,
+            Source::MacosSysctl,
+        );
+        #[cfg(target_arch = "aarch64")]
+        {
+            // SAFETY: Accept only the observed 32-bit scalar layout for this
+            // driver setting. No write is requested.
+            let setting = unsafe { sysctl::<i32>(c"iogpu.wired_limit_mb") };
+            metrics.gpu_wired_limit = configured_wired_limit(setting, unix_ms());
+        }
         let used = host.as_ref().and_then(|host| {
             let page_size = host.page_size()?;
             let vm = host.memory()?;
@@ -236,5 +271,44 @@ impl Collector for MacosCollector {
         metrics.thermal_state = measured(|| thermal_state, Unit::Level, Source::MacosProcessInfo);
         metrics.uptime = measured(|| uptime, Unit::Seconds, Source::MacosProcessInfo);
         snapshot
+    }
+}
+
+#[cfg(all(test, target_arch = "aarch64"))]
+mod tests {
+    use super::*;
+    use t3th3r_proto::v1::UnavailableReason;
+
+    #[test]
+    fn only_the_default_setting_gets_a_default_reason() {
+        for raw in [None, Some(-1)] {
+            assert!(matches!(
+                configured_wired_limit(raw, 100),
+                Metric::Unavailable {
+                    reason: None,
+                    attempted_at_unix_ms: 100,
+                    ..
+                }
+            ));
+        }
+        assert!(matches!(
+            configured_wired_limit(Some(0), 101),
+            Metric::Unavailable {
+                unit: Unit::Bytes,
+                source: Source::MacosSysctl,
+                reason: Some(UnavailableReason::SystemDefault),
+                attempted_at_unix_ms: 101,
+            }
+        ));
+        assert!(matches!(
+            configured_wired_limit(Some(2), 102),
+            Metric::Measured {
+                unit: Unit::Bytes,
+                source: Source::MacosSysctl,
+                value: 2_097_152,
+                observed_at_unix_ms: 102,
+                window_start_unix_ms: None,
+            }
+        ));
     }
 }

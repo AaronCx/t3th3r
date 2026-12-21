@@ -77,7 +77,18 @@ fn assert_snapshot(snapshot: &Value, schema: &Value) {
             _ => panic!("unrecognized status in {name}"),
         }
         let required = branch["required"].as_array().unwrap();
-        assert_eq!(metric.as_object().unwrap().len(), required.len());
+        let has_reason = metric.get("reason").is_some();
+        #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+        assert!(!has_reason);
+        if has_reason {
+            assert!(name == "gpu_wired_limit" && status == "unavailable");
+            assert!(metric["reason"] == "system_default");
+            assert!(metric["reason"] == branch["properties"]["reason"]["const"]);
+        }
+        assert_eq!(
+            metric.as_object().unwrap().len(),
+            required.len() + usize::from(has_reason)
+        );
         assert!(
             required
                 .iter()
@@ -107,6 +118,7 @@ fn assert_snapshot(snapshot: &Value, schema: &Value) {
         for (name, source, available) in [
             ("cpu_usage", "mach_cpu", "measured"),
             ("memory_used", "mach_vm", "estimated"),
+            ("memory_pressure", "macos_sysctl", "measured"),
             ("swap_used", "macos_sysctl", "measured"),
             ("thermal_state", "macos_process_info", "measured"),
             ("uptime", "macos_process_info", "measured"),
@@ -115,7 +127,25 @@ fn assert_snapshot(snapshot: &Value, schema: &Value) {
             let status = metrics[name]["status"].as_str().unwrap();
             assert!(status == available || status == "unavailable", "{name}");
         }
+        if let Some(value) = metrics["memory_pressure"].get("value") {
+            assert!(value.as_u64().is_some_and(|level| level <= 2));
+        }
     }
+    #[cfg(not(target_os = "macos"))]
+    assert!(metrics["memory_pressure"]["status"] == "unsupported");
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    {
+        let wired = &metrics["gpu_wired_limit"];
+        assert!(wired["source"] == "macos_sysctl" && wired["unit"] == "bytes");
+        if wired["status"] == "measured" {
+            let bytes = wired["value"].as_u64().unwrap();
+            assert!(bytes > 0 && bytes.is_multiple_of(1 << 20) && (bytes >> 20) <= i32::MAX as u64);
+        } else {
+            assert!(wired["status"] == "unavailable");
+        }
+    }
+    #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+    assert!(metrics["gpu_wired_limit"]["status"] == "unsupported");
     #[cfg(target_os = "windows")]
     for (name, source) in [
         ("cpu_usage", "windows_pdh"),

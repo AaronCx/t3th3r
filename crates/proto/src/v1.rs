@@ -59,6 +59,12 @@ impl SampleWindow {
     }
 }
 
+#[derive(Clone, Copy, Debug, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UnavailableReason {
+    SystemDefault,
+}
+
 #[derive(Debug, Serialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum Metric<T> {
@@ -80,6 +86,8 @@ pub enum Metric<T> {
         unit: Unit,
         source: Source,
         attempted_at_unix_ms: u64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        reason: Option<UnavailableReason>,
     },
     Unsupported {
         unit: Unit,
@@ -122,6 +130,7 @@ impl<T> Metric<T> {
             unit,
             source,
             attempted_at_unix_ms,
+            reason: None,
         }
     }
 
@@ -133,6 +142,8 @@ impl<T> Metric<T> {
 enum Observation {
     Measured,
     PositiveInteger,
+    Pressure,
+    ConfiguredWiredLimit,
     Estimated,
     Rate,
 }
@@ -172,13 +183,13 @@ metric_slots! {
     cpu_logical_cores: u64 => Count, Macos(MacosSysctl, PositiveInteger), Windows(WindowsSystemInfo, PositiveInteger);
     memory_total: u64 => Bytes, Macos(MacosSysctl, PositiveInteger), Windows(WindowsMemory, PositiveInteger);
     memory_used: u64 => Bytes, Macos(MachVm, Estimated), Windows(WindowsMemory, Measured);
-    memory_pressure: u64 => Level;
+    memory_pressure: u64 => Level, Macos(MacosSysctl, Pressure);
     swap_used: u64 => Bytes, Macos(MacosSysctl, Measured);
     uptime: u64 => Seconds, Macos(MacosProcessInfo, Measured), Windows(WindowsTickCount, Measured);
     gpu_usage: f64 => Percent, Windows(WindowsPdh, Rate);
     gpu_memory_used: u64 => Bytes, Windows(WindowsPdh, Measured);
     gpu_memory_total: u64 => Bytes, Windows(WindowsD3dkmt, Measured);
-    gpu_wired_limit: u64 => Bytes;
+    gpu_wired_limit: u64 => Bytes, Macos(MacosSysctl, ConfiguredWiredLimit);
     cpu_power: f64 => Watts;
     gpu_power: f64 => Watts;
     ane_power: f64 => Watts;
@@ -238,7 +249,15 @@ fn metric_schema(
         Unit::Percent => json!({"type": "number", "minimum": 0, "maximum": 100}),
         Unit::Watts => json!({"type": "number", "minimum": 0}),
         Unit::Celsius => json!({"type": "number"}),
+        Unit::Level if matches!(observation, Observation::Pressure) => {
+            json!({"type": "integer", "minimum": 0, "maximum": 2})
+        }
         Unit::Level => json!({"type": "integer", "minimum": 0, "maximum": 3}),
+        Unit::Bytes if matches!(observation, Observation::ConfiguredWiredLimit) => {
+            const MIB: u64 = 1 << 20;
+            json!({"type": "integer", "minimum": MIB, "multipleOf": MIB,
+                   "maximum": (i32::MAX as u64) * MIB})
+        }
         _ if matches!(observation, Observation::PositiveInteger) => {
             json!({"type": "integer", "minimum": 1})
         }
@@ -246,7 +265,11 @@ fn metric_schema(
     };
     let timestamp = json!({"type": "integer", "minimum": 1});
     let status = match observation {
-        Observation::Measured | Observation::PositiveInteger | Observation::Rate => "measured",
+        Observation::Measured
+        | Observation::PositiveInteger
+        | Observation::Pressure
+        | Observation::ConfiguredWiredLimit
+        | Observation::Rate => "measured",
         Observation::Estimated => "estimated",
     };
     let mut reading = json!({
@@ -268,23 +291,21 @@ fn metric_schema(
             .push(json!("window_start_unix_ms"));
         reading["properties"]["window_start_unix_ms"] = timestamp.clone();
     }
-    json!({
-        "oneOf": [
-            unsupported,
-            reading,
-            {
-                "type": "object",
-                "additionalProperties": false,
-                "required": ["status", "unit", "source", "attempted_at_unix_ms"],
-                "properties": {
-                    "status": {"const": "unavailable"},
-                    "unit": {"const": unit},
-                    "source": {"const": source},
-                    "attempted_at_unix_ms": timestamp
-                }
-            }
-        ]
-    })
+    let mut unavailable = json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["status", "unit", "source", "attempted_at_unix_ms"],
+        "properties": {
+            "status": {"const": "unavailable"},
+            "unit": {"const": unit},
+            "source": {"const": source},
+            "attempted_at_unix_ms": timestamp
+        }
+    });
+    if matches!(observation, Observation::ConfiguredWiredLimit) {
+        unavailable["properties"]["reason"] = json!({"const": UnavailableReason::SystemDefault});
+    }
+    json!({"oneOf": [unsupported, reading, unavailable]})
 }
 
 fn platform_schema(platform: Platform) -> Value {
