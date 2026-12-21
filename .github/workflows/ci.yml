@@ -38,6 +38,15 @@ jobs:
       - name: Verify native WDDM enumeration
         if: runner.os == 'Windows'
         run: cargo +stable test --locked -p t3th3r-collect-windows --lib -- --exact --ignored --nocapture kmt::tests::native_inventory
+      - name: Verify Windows PDH collection times
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $test = 'windows_pdh_timestamps_match_process_bounds'
+          $result = cargo +stable test --locked -p t3th3r --test cli -- --ignored --exact $test --color never
+          $code = $LASTEXITCODE
+          $result
+          if ($code -ne 0 -or $result -notcontains "test $test ... ok") { throw 'Windows PDH timing test did not pass' }
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
