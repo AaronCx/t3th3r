@@ -34,6 +34,22 @@ Use `node scripts/check_snapshot_schema.cjs` after the build and dependency setu
 
 Both signals use `macos_sysctl` and point timestamps. Agreement with the source checks the mapping only. It cannot establish effective GPU capacity, an equivalent pressure graph, or the 5% UI gate.
 
+### Supplemental Windows GPU temperature
+
+The v3 file covers eight Windows metrics. GPU temperature has its own comparison because [Task Manager exposes Celsius only on some configurations](https://blogs.windows.com/windows-insider/2019/08/16/announcing-windows-10-insider-preview-build-18963/). First run the core procedure below. Use the same revision, one-second update setting and approved workload conditions for this additional check.
+
+```powershell
+py -3.12 -B scripts/capture_m1_accuracy.py --gpu-temperature
+```
+
+1. In Task Manager → Performance, confirm you can observe the main GPU temperature in °C for **all** eligible physical render GPUs at the same refresh. Exclude software and display-only adapters. A memory temperature, hot spot, limit or the busiest GPU alone cannot establish the maximum main sensor reading. If the definitions or coverage are unclear, leave this comparison incomplete.
+2. Type `yes` only after confirming coverage. Mark two successive refreshes with Enter as in the core procedure. Enter the highest applicable temperature at the second refresh as a number with at most one decimal place. Use `?` for uncertainty. The agent accepts 0.1–200 °C and records a `windows_d3dkmt` point reading. Its timestamp is the end of the query pass. Driver caching and UI rounding can affect agreement.
+3. Complete three idle and three steady observations. Each refresh interval must be 750–1,500 ms, point skew at most 500 ms, with at least 750 ms between observations on each side even across scenarios. Every aligned pair must meet the inclusive 5% rule. Retain misses and timing problems privately.
+
+This Windows-only mode runs in memory and cannot be combined with `--save`. Terminal input may remain in scrollback. A late input or collection error returns `INVALID` (exit 2) and reports the counts already collected, including prior misses. Retain the separate summary, revision, UI definitions and cadence privately.
+
+A core pass alone leaves temperature unverified. Missing Task Manager readings, nonmatching scope or missing telemetry cannot establish a temperature match. The main GPU fan speed has no established equivalent Task Manager reading. Validate that slot separately through the schema, source and availability checks.
+
 ## Record both sides from one terminal
 
 Build the same revision on each machine with `cargo build --locked --workspace -j 1`. Use the binary, capture helper and checker from that revision. Keep older results tied to the build that produced them. The helper uses the local debug binary at `target/debug/t3th3r` or `target\debug\t3th3r.exe`. Use Python 3.12 or later in a private local terminal with the UI visible beside it. Run from the checkout for an in-memory comparison.
@@ -99,7 +115,8 @@ Keep build/revision, OS version or Windows build, UI view and cadence, measureme
 | Synthetic comparison | Passing fixtures for both platforms and checker regression tests |
 | Native Windows execution | A successful native build/test and agent JSON/schema check on Windows |
 | macOS physical accuracy | Declared physical capture with a passing checker result and independently recorded Activity Monitor observations |
-| Windows physical accuracy | Declared physical capture with a passing checker result and independently recorded Task Manager observations |
+| Windows core physical accuracy | Declared physical capture with a passing checker result and independently recorded Task Manager observations for all eight v3 metrics |
+| Windows GPU temperature accuracy | Separate passing six-point comparison with independently verified Task Manager sensor coverage |
 | Hosted CI | Passed macOS, Windows and Linux jobs from the same revision |
 
 Only the first row can be established by fixture data. The physical accuracy rows require independent observations on both platforms.

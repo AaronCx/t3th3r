@@ -1,4 +1,4 @@
-// Verify the Windows x64 SDK ABI used by the Rust GPU capacity collector.
+// Verify the Windows x64 SDK ABI used by the Rust GPU capacity and thermal collectors.
 #include <windows.h>
 #include <winternl.h>
 #include <d3dkmthk.h>
@@ -12,6 +12,8 @@ static_assert(sizeof(NTSTATUS) == 4 && std::is_signed_v<NTSTATUS>);
 static_assert(KMTQAITYPE_ADAPTERTYPE == 15);
 static_assert(KMTQAITYPE_PHYSICALADAPTERCOUNT == 30);
 static_assert(KMTQAITYPE_GETSEGMENTGROUPSIZE == 42);
+static_assert(KMTQAITYPE_ADAPTERPERFDATA == 62);
+static_assert(KMTQAITYPE_ADAPTERPERFDATA_CAPS == 63);
 
 static_assert(sizeof(D3DKMT_ADAPTERINFO) == 20);
 static_assert(offsetof(D3DKMT_ADAPTERINFO, hAdapter) == 0);
@@ -47,6 +49,33 @@ static_assert(offsetof(D3DKMT_SEGMENTGROUPSIZEINFO, LegacyInfo) == 8);
 static_assert(offsetof(D3DKMT_SEGMENTGROUPSIZEINFO, LocalMemory) == 32);
 static_assert(offsetof(D3DKMT_SEGMENTGROUPSIZEINFO, NonLocalMemory) == 40);
 static_assert(offsetof(D3DKMT_SEGMENTGROUPSIZEINFO, NonBudgetMemory) == 48);
+
+static_assert(sizeof(D3DKMT_ADAPTER_PERFDATA) == 64);
+static_assert(offsetof(D3DKMT_ADAPTER_PERFDATA, PhysicalAdapterIndex) == 0);
+static_assert(offsetof(D3DKMT_ADAPTER_PERFDATA, MemoryFrequency) == 8);
+static_assert(offsetof(D3DKMT_ADAPTER_PERFDATA, MaxMemoryFrequency) == 16);
+static_assert(offsetof(D3DKMT_ADAPTER_PERFDATA, MaxMemoryFrequencyOC) == 24);
+static_assert(offsetof(D3DKMT_ADAPTER_PERFDATA, MemoryBandwidth) == 32);
+static_assert(offsetof(D3DKMT_ADAPTER_PERFDATA, PCIEBandwidth) == 40);
+static_assert(offsetof(D3DKMT_ADAPTER_PERFDATA, FanRPM) == 48);
+static_assert(offsetof(D3DKMT_ADAPTER_PERFDATA, Power) == 52);
+static_assert(offsetof(D3DKMT_ADAPTER_PERFDATA, Temperature) == 56);
+static_assert(offsetof(D3DKMT_ADAPTER_PERFDATA, PowerStateOverride) == 60);
+static_assert(std::is_same_v<decltype(D3DKMT_ADAPTER_PERFDATA::MemoryFrequency), ULONGLONG>);
+static_assert(std::is_same_v<decltype(D3DKMT_ADAPTER_PERFDATA::MaxMemoryFrequency), ULONGLONG>);
+static_assert(std::is_same_v<decltype(D3DKMT_ADAPTER_PERFDATA::MaxMemoryFrequencyOC), ULONGLONG>);
+static_assert(std::is_same_v<decltype(D3DKMT_ADAPTER_PERFDATA::MemoryBandwidth), ULONGLONG>);
+static_assert(std::is_same_v<decltype(D3DKMT_ADAPTER_PERFDATA::PCIEBandwidth), ULONGLONG>);
+
+static_assert(sizeof(D3DKMT_ADAPTER_PERFDATACAPS) == 40);
+static_assert(offsetof(D3DKMT_ADAPTER_PERFDATACAPS, PhysicalAdapterIndex) == 0);
+static_assert(offsetof(D3DKMT_ADAPTER_PERFDATACAPS, MaxMemoryBandwidth) == 8);
+static_assert(offsetof(D3DKMT_ADAPTER_PERFDATACAPS, MaxPCIEBandwidth) == 16);
+static_assert(offsetof(D3DKMT_ADAPTER_PERFDATACAPS, MaxFanRPM) == 24);
+static_assert(offsetof(D3DKMT_ADAPTER_PERFDATACAPS, TemperatureMax) == 28);
+static_assert(offsetof(D3DKMT_ADAPTER_PERFDATACAPS, TemperatureWarning) == 32);
+static_assert(std::is_same_v<decltype(D3DKMT_ADAPTER_PERFDATACAPS::MaxMemoryBandwidth), ULONGLONG>);
+static_assert(std::is_same_v<decltype(D3DKMT_ADAPTER_PERFDATACAPS::MaxPCIEBandwidth), ULONGLONG>);
 
 static_assert(std::is_same_v<decltype(&D3DKMTEnumAdapters2), NTSTATUS (APIENTRY*)(const D3DKMT_ENUMADAPTERS2*)>);
 static_assert(std::is_same_v<decltype(&D3DKMTCloseAdapter), NTSTATUS (APIENTRY*)(const D3DKMT_CLOSEADAPTER*)>);

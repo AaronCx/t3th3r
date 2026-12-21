@@ -26,7 +26,7 @@ jobs:
       - run: cargo +stable build --locked --workspace
       - run: cargo +stable clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo +stable test --locked --workspace
-      - name: Verify Windows SDK GPU capacity ABI
+      - name: Verify Windows SDK GPU query ABI
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
@@ -35,6 +35,9 @@ jobs:
           if (-not $env:T3TH3R_VCVARS64) { throw 'MSVC x64 tools were not found' }
           # Keep both commands in the same shell so cl inherits the SDK environment.
           cmd.exe /d /c 'call "%T3TH3R_VCVARS64%" && cl.exe /nologo /std:c++17 /Zs scripts\check_windows_sdk.cpp'
+      - name: Verify native WDDM enumeration
+        if: runner.os == 'Windows'
+        run: cargo +stable test --locked -p t3th3r-collect-windows --lib -- --exact --ignored --nocapture kmt::tests::native_inventory
       - uses: actions/setup-node@v4
         with:
           node-version: '22'

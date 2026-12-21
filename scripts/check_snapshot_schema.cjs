@@ -228,36 +228,57 @@ let negativeCount = invalidMacos.length + invalidWindows.length;
 
 const mib = 1024 * 1024;
 const maxGpuWiredLimit = 2147483647 * mib;
+const maxFanSpeed = 4294967294;
 const supplementalMetrics = {
   memory_pressure: {
+    platform: "macos",
     measuredValues: [0, 1, 2],
     invalidValues: [-1, 0.5, 3],
   },
   gpu_wired_limit: {
+    platform: "macos",
+    allowSystemDefault: true,
     measuredValues: [mib, maxGpuWiredLimit],
     invalidValues: [-mib, 0, mib + 0.5, mib + 1, maxGpuWiredLimit + mib],
   },
+  temperature: {
+    platform: "windows",
+    measuredValues: [0.1, 0.3, 65.7, 65.75, 101.5, 200],
+    invalidValues: [-1, 0, 0.09, 200.1, "65.7"],
+  },
+  fan_speed: {
+    platform: "windows",
+    measuredValues: [1, 1200, maxFanSpeed],
+    invalidValues: [-1, 0, 1.5, maxFanSpeed + 1, "1200"],
+  },
+};
+const supplementalSources = {
+  macos: { source: "macos_sysctl", wrongSource: "macos_process_info" },
+  windows: { source: "windows_d3dkmt", wrongSource: "windows_pdh" },
 };
 
 function validateMetric(snapshot, name, metric) {
   return validate({ ...snapshot, metrics: { ...snapshot.metrics, [name]: metric } });
 }
 
-for (const [name, { measuredValues, invalidValues }] of Object.entries(supplementalMetrics)) {
+for (const [name, { platform, measuredValues, invalidValues, allowSystemDefault }] of Object.entries(supplementalMetrics)) {
+  const snapshot = defaults[platform];
   const unit = units[name];
+  const { source, wrongSource } = supplementalSources[platform];
   const measured = {
-    status: "measured", unit, source: "macos_sysctl", value: measuredValues[0], observed_at_unix_ms: 2000,
+    status: "measured", unit, source, value: measuredValues[0], observed_at_unix_ms: 2000,
   };
   const unavailable = {
-    status: "unavailable", unit, source: "macos_sysctl", attempted_at_unix_ms: 2000,
+    status: "unavailable", unit, source, attempted_at_unix_ms: 2000,
   };
   const systemDefault = { ...unavailable, reason: "system_default" };
-  assert.ok(validateMetric(macos, name, unavailable), `unavailable ${name} must be representable`);
-  if (name === "gpu_wired_limit") {
-    assert.ok(validateMetric(macos, name, systemDefault), `unavailable ${name} must allow system_default`);
+  const unsupported = snapshot.metrics[name];
+  assert.ok(validateMetric(snapshot, name, unavailable), `unavailable ${name} must be representable`);
+  if (allowSystemDefault) {
+    assert.ok(validateMetric(snapshot, name, systemDefault), `unavailable ${name} must allow system_default`);
   }
   for (const value of measuredValues) {
-    assert.ok(validateMetric(macos, name, { ...measured, value }), `schema rejected ${name} value ${value}`);
+    assert.ok(validateMetric(snapshot, name, { ...measured, value }), `schema rejected ${name} value ${value}`);
   }
 
   const missingObservation = { ...measured };
@@ -267,17 +288,21 @@ for (const [name, { measuredValues, invalidValues }] of Object.entries(supplemen
   const missingAttempt = { ...unavailable };
   delete missingAttempt.attempted_at_unix_ms;
   const invalidShapes = [
-    ...invalidValues.map((value) => [`invalid value ${value}`, { ...measured, value }]),
+    ...invalidValues.map((value) => [`invalid value ${JSON.stringify(value)}`, { ...measured, value }]),
     ["estimated", { ...measured, status: "estimated" }],
     ["wrong unit", { ...measured, unit: "count" }],
-    ["wrong measured source", { ...measured, source: "macos_process_info" }],
-    ["wrong unavailable source", { ...unavailable, source: "macos_process_info" }],
+    ["wrong unavailable unit", { ...unavailable, unit: "count" }],
+    ["wrong measured source", { ...measured, source: wrongSource }],
+    ["wrong unavailable source", { ...unavailable, source: wrongSource }],
+    ["null measured source", { ...measured, source: null }],
+    ["null unavailable source", { ...unavailable, source: null }],
     ["measured with window", { ...measured, window_start_unix_ms: 1000 }],
     ["measured with reason", { ...measured, reason: "system_default" }],
     ["measured with extra field", { ...measured, extra: true }],
     ["measured without value", missingValue],
     ["measured without observation time", missingObservation],
     ["measured with nonpositive observation time", { ...measured, observed_at_unix_ms: 0 }],
+    ["measured with fractional observation time", { ...measured, observed_at_unix_ms: 2000.5 }],
     ["measured with attempt time", { ...measured, attempted_at_unix_ms: 2000 }],
     ["unavailable with unknown reason", { ...unavailable, reason: "synthetic" }],
     ["unavailable with null reason", { ...unavailable, reason: null }],
@@ -287,19 +312,25 @@ for (const [name, { measuredValues, invalidValues }] of Object.entries(supplemen
     ["unavailable with observation time", { ...unavailable, observed_at_unix_ms: 2000 }],
     ["unavailable without attempt time", missingAttempt],
     ["unavailable with nonpositive attempt time", { ...unavailable, attempted_at_unix_ms: 0 }],
-    ["unsupported with reason", { ...defaults.macos.metrics[name], reason: "system_default" }],
-    ["unsupported with value", { ...defaults.macos.metrics[name], value: measuredValues[0] }],
+    ["unavailable with fractional attempt time", { ...unavailable, attempted_at_unix_ms: 2000.5 }],
+    ["unsupported with reason", { ...unsupported, reason: "system_default" }],
+    ["unsupported with value", { ...unsupported, value: measuredValues[0] }],
+    ["unsupported with source", { ...unsupported, source }],
+    ["unsupported with observation time", { ...unsupported, observed_at_unix_ms: 2000 }],
+    ["unsupported with attempt time", { ...unsupported, attempted_at_unix_ms: 2000 }],
+    ["unsupported with window", { ...unsupported, window_start_unix_ms: 1000 }],
   ];
-  if (name === "memory_pressure") {
+  if (!allowSystemDefault) {
     invalidShapes.push(["unavailable with system_default", systemDefault]);
   }
   for (const [label, metric] of invalidShapes) {
-    assert.ok(!validateMetric(macos, name, metric), `schema accepted ${name} ${label}`);
+    assert.ok(!validateMetric(snapshot, name, metric), `schema accepted ${name} ${label}`);
     negativeCount += 1;
   }
-  for (const platform of ["linux", "windows"]) {
+  for (const [otherPlatform, otherSnapshot] of Object.entries(defaults)) {
+    if (otherPlatform === platform) continue;
     for (const [label, metric] of [["measured", measured], ["unavailable", unavailable], ["system_default", systemDefault]]) {
-      assert.ok(!validateMetric(defaults[platform], name, metric), `schema accepted ${name} ${label} on ${platform}`);
+      assert.ok(!validateMetric(otherSnapshot, name, metric), `schema accepted ${name} ${label} on ${otherPlatform}`);
       negativeCount += 1;
     }
   }
@@ -308,7 +339,9 @@ for (const [name, { measuredValues, invalidValues }] of Object.entries(supplemen
 process.stdout.write(`Snapshot schema validated native JSON, synthetic accuracy samples, all four status shapes, and ${negativeCount} negative controls.\n`);
 const coverage = gateMetrics[native.platform].map((name) => `${name}=${native.metrics[name].status}`);
 process.stdout.write(`Native ${native.platform} gate status: ${coverage.join(" ") || "no M1 gate on this platform"}\n`);
-if (native.platform === "macos") {
-  const supplementalCoverage = Object.keys(supplementalMetrics).map((name) => `${name}=${native.metrics[name].status}`);
-  process.stdout.write(`Native macos supplemental status: ${supplementalCoverage.join(" ")}\n`);
+const supplementalCoverage = Object.entries(supplementalMetrics)
+  .filter(([, { platform }]) => platform === native.platform)
+  .map(([name]) => `${name}=${native.metrics[name].status}`);
+if (supplementalCoverage.length > 0) {
+  process.stdout.write(`Native ${native.platform} supplemental status: ${supplementalCoverage.join(" ")}\n`);
 }

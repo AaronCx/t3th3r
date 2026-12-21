@@ -1,3 +1,4 @@
+use crate::thermals::Thermals;
 use std::collections::{HashMap, HashSet};
 use std::str::Split;
 
@@ -11,12 +12,18 @@ pub(super) fn luid(high: u32, low: u32) -> u64 {
     (u64::from(high) << 32) | u64::from(low)
 }
 
+#[derive(Default)]
+pub(super) struct Readings {
+    pub capacity: Option<u64>,
+    pub thermals: Thermals,
+}
+
 // A linked display adapter has one LUID and several physical devices. Keep
 // the keys private to this sample. Only aggregate values enter the snapshot.
 #[derive(Default)]
 pub(super) struct Inventory {
     excluded: HashSet<u64>,
-    capacities: HashMap<Adapter, Option<u64>>,
+    devices: HashMap<Adapter, Readings>,
 }
 
 impl Inventory {
@@ -25,7 +32,7 @@ impl Inventory {
         luid: u64,
         flags: u32,
         count: impl FnOnce() -> Option<u32>,
-        mut capacity: impl FnMut(u32) -> Option<u64>,
+        mut sample: impl FnMut(u32) -> Readings,
     ) -> Option<()> {
         // D3DKMT_ADAPTERTYPE. Render-only GPUs can have no display outputs.
         const RENDER: u32 = 1;
@@ -35,7 +42,7 @@ impl Inventory {
             luid,
             physical_index,
         };
-        if self.excluded.contains(&luid) || self.capacities.contains_key(&key(0)) {
+        if self.excluded.contains(&luid) || self.devices.contains_key(&key(0)) {
             return None;
         }
         if flags & (RENDER | SOFTWARE) != RENDER {
@@ -43,23 +50,45 @@ impl Inventory {
             return Some(());
         }
         let count = count()?;
-        if count == 0 || count as usize > MAX_PHYSICAL - self.capacities.len() {
+        if count == 0 || count as usize > MAX_PHYSICAL - self.devices.len() {
             return None;
         }
         for index in 0..count {
-            // A missing size need not hide a valid PDH reading for this device.
-            self.capacities.insert(key(index), capacity(index));
+            // Keep the physical scope even when a particular query failed.
+            self.devices.insert(key(index), sample(index));
         }
         Some(())
     }
 
     pub(super) fn total(&self) -> Option<u64> {
-        if self.capacities.is_empty() {
+        if self.devices.is_empty() {
             return None;
         }
-        self.capacities
+        self.devices
             .values()
-            .try_fold(0_u64, |sum, &bytes| sum.checked_add(bytes?))
+            .try_fold(0_u64, |sum, device| sum.checked_add(device.capacity?))
+    }
+
+    // A partial maximum could hide the hottest GPU. The fan and temperature
+    // maxima need independent coverage and can come from different GPUs.
+    fn maximum(&self, field: impl Fn(Thermals) -> Option<u32>) -> Option<u32> {
+        let mut readings = self.devices.values().map(|device| field(device.thermals));
+        let first = readings.next()??;
+        readings.try_fold(first, |highest, next| Some(highest.max(next?)))
+    }
+
+    pub(super) fn temperature(&self) -> Option<f64> {
+        self.maximum(|t| t.temperature_deci_c)
+            .map(|tenths| f64::from(tenths) / 10.0)
+    }
+
+    pub(super) fn fan_speed(&self) -> Option<u64> {
+        self.maximum(|t| t.fan_rpm).map(u64::from)
+    }
+
+    #[cfg(all(windows, test))]
+    pub(super) fn has_hardware(&self) -> bool {
+        !self.devices.is_empty()
     }
 }
 
@@ -124,7 +153,7 @@ pub(super) fn busiest_engine<'a>(
         if inventory.excluded.contains(&engine.adapter.luid) {
             continue;
         }
-        inventory.capacities.get(&engine.adapter)?;
+        inventory.devices.get(&engine.adapter)?;
         adapters.insert(engine.adapter);
         if !contributions.insert((process_id, engine)) {
             return None;
@@ -132,7 +161,7 @@ pub(super) fn busiest_engine<'a>(
         let usage = usage.filter(|usage| (0.0..=100.0).contains(usage))?;
         *engine_usage.entry(engine).or_insert(0.0) += usage;
     }
-    if adapters.len() != inventory.capacities.len() {
+    if adapters.len() != inventory.devices.len() {
         return None;
     }
     // Processes share each engine. Different engines can run in parallel.
@@ -160,26 +189,96 @@ pub(super) fn dedicated_memory<'a>(
         if parts.next().is_some() || !adapters.insert(adapter) {
             return None;
         }
-        let capacity = inventory.capacities.get(&adapter)?;
+        let capacity = inventory.devices.get(&adapter)?.capacity;
         let used = u64::try_from(bytes?).ok()?;
         if capacity.is_some_and(|limit| used > limit) {
             return None;
         }
         total = total.checked_add(used)?;
     }
-    (!adapters.is_empty() && adapters.len() == inventory.capacities.len()).then_some(total)
+    (!adapters.is_empty() && adapters.len() == inventory.devices.len()).then_some(total)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn memory(capacity: Option<u64>) -> Readings {
+        Readings {
+            capacity,
+            ..Readings::default()
+        }
+    }
+
     fn inventory(groups: &[(u64, u32)]) -> Inventory {
         let mut result = Inventory::default();
         for &(id, count) in groups {
-            result.add(id, 1, || Some(count), |_| None).unwrap();
+            result
+                .add(id, 1, || Some(count), |_| Readings::default())
+                .unwrap();
         }
         result
+    }
+
+    #[test]
+    fn thermal_maxima_require_independent_complete_physical_coverage() {
+        let mut scope = Inventory::default();
+        scope
+            .add(4, 5, || panic!("software"), |_| panic!("software"))
+            .unwrap();
+        assert_eq!(scope.temperature(), None);
+        assert_eq!(scope.fan_speed(), None);
+        scope
+            .add(
+                9,
+                1,
+                || Some(2),
+                |index| Readings {
+                    capacity: Some(16),
+                    thermals: Thermals {
+                        temperature_deci_c: Some([657, 521][index as usize]),
+                        fan_rpm: Some([1200, 1500][index as usize]),
+                    },
+                },
+            )
+            .unwrap();
+        assert_eq!(scope.temperature(), Some(65.7));
+        assert_eq!(scope.fan_speed(), Some(1500));
+        let second = scope
+            .devices
+            .get_mut(&Adapter {
+                luid: 9,
+                physical_index: 1,
+            })
+            .unwrap();
+        second.thermals.fan_rpm = None;
+        assert_eq!(scope.temperature(), Some(65.7));
+        assert_eq!(scope.fan_speed(), None);
+        let second = scope
+            .devices
+            .get_mut(&Adapter {
+                luid: 9,
+                physical_index: 1,
+            })
+            .unwrap();
+        second.thermals.temperature_deci_c = None;
+        second.thermals.fan_rpm = Some(900);
+        assert_eq!(scope.temperature(), None);
+        assert_eq!(scope.fan_speed(), Some(1200));
+        assert_eq!(scope.total(), Some(32));
+        assert_eq!(
+            dedicated_memory(
+                &scope,
+                [
+                    ("luid_0x0_0x9_phys_0", Some(1)),
+                    ("luid_0x0_0x9_phys_1", Some(2))
+                ]
+            ),
+            Some(3)
+        );
+        scope.add(10, 1, || Some(1), |_| memory(Some(1))).unwrap();
+        assert_eq!(scope.fan_speed(), None);
+        assert_eq!(scope.total(), Some(33));
     }
 
     #[test]
@@ -190,10 +289,10 @@ mod tests {
                 luid(0xffff_ffff, 7),
                 3,
                 || Some(2),
-                |i| Some([0, 1 << 34][i as usize]),
+                |i| memory(Some([0, 1 << 34][i as usize])),
             )
             .unwrap();
-        scope.add(2, 1, || Some(1), |_| Some(128)).unwrap();
+        scope.add(2, 1, || Some(1), |_| memory(Some(128))).unwrap();
         assert_eq!(scope.total(), Some((1 << 34) + 128));
         let a = "luid_0xFFFFFFFF_0x7_phys_0";
         let b = "luid_0xffffffff_0x7_phys_1";
@@ -211,7 +310,7 @@ mod tests {
             ),
             None
         );
-        assert!(scope.add(2, 1, || Some(1), |_| Some(128)).is_none());
+        assert!(scope.add(2, 1, || Some(1), |_| memory(Some(128))).is_none());
     }
 
     #[test]
@@ -227,7 +326,7 @@ mod tests {
             dedicated_memory(&scope, [("luid_0x0_0x1_phys_0", Some(1))]),
             None
         );
-        scope.add(3, 1, || Some(1), |_| Some(0)).unwrap();
+        scope.add(3, 1, || Some(1), |_| memory(Some(0))).unwrap();
         assert_eq!(scope.total(), Some(0));
         assert_eq!(
             dedicated_memory(
@@ -271,7 +370,12 @@ mod tests {
         for other in [None, Some(u64::MAX)] {
             let mut scope = Inventory::default();
             scope
-                .add(1, 1, || Some(2), |i| if i == 0 { Some(1) } else { other })
+                .add(
+                    1,
+                    1,
+                    || Some(2),
+                    |i| memory(if i == 0 { Some(1) } else { other }),
+                )
                 .unwrap();
             assert_eq!(scope.total(), None);
             assert_eq!(

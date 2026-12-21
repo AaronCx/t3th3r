@@ -13,8 +13,8 @@ MAX_INPUT_BYTES = 1024 * 1024
 CAPTURE_VERSION = 3
 MAX_SAMPLES = 256
 MAX_SAFE_INTEGER = 2**53 - 1
-MAX_PERCENT_DIGITS = 128
-MAX_PERCENT_EXPONENT = 512
+MAX_DECIMAL_DIGITS = 128
+MAX_DECIMAL_EXPONENT = 512
 MIN_CPU_PAIRS = 3
 MIN_WINDOW_MS = 750
 MAX_WINDOW_MS = 1500
@@ -170,13 +170,22 @@ def safe_integer(value, minimum=0):
     return type(value) is int and minimum <= value <= MAX_SAFE_INTEGER
 
 
-def safe_percent(value):
+def safe_decimal(value, maximum):
     if type(value) is int:
-        return 0 <= value <= 100
-    if not isinstance(value, Decimal) or not value.is_finite() or not 0 <= value <= 100:
+        return 0 <= value <= maximum
+    if not isinstance(value, Decimal) or not value.is_finite() or not 0 <= value <= maximum:
         return False
     parts = value.as_tuple()
-    return len(parts.digits) <= MAX_PERCENT_DIGITS and abs(parts.exponent) <= MAX_PERCENT_EXPONENT
+    return len(parts.digits) <= MAX_DECIMAL_DIGITS and abs(parts.exponent) <= MAX_DECIMAL_EXPONENT
+
+
+def safe_percent(value):
+    return safe_decimal(value, 100)
+
+
+def safe_temperature(value):
+    # Exact multiples of one tenth. Avoid Decimal context rounding at the boundary.
+    return safe_decimal(value, 200) and value > 0 and (Fraction(value) * 10).denominator == 1
 
 
 def parse_reading(metric, unit, extra_fields=(), *, minimum=0):
@@ -190,7 +199,13 @@ def parse_reading(metric, unit, extra_fields=(), *, minimum=0):
     start = metric.get("window_start_unix_ms")
     if metric["unit"] != unit:
         raise InputError("unexpected reading unit")
-    if not (safe_percent(value) if unit == "percent" else safe_integer(value, minimum)):
+    if unit == "percent":
+        valid = safe_percent(value)
+    elif unit == "celsius":
+        valid = safe_temperature(value)
+    else:
+        valid = safe_integer(value, minimum)
+    if not valid:
         raise InputError("reading value is out of range or has the wrong type")
     if not safe_integer(end, minimum=1) or (unit == "percent" and not safe_integer(start, minimum=1)):
         raise InputError("reading timestamp is out of range or has the wrong type")
@@ -198,7 +213,11 @@ def parse_reading(metric, unit, extra_fields=(), *, minimum=0):
 
 
 def parse_agent_metric(metric, platform, name):
-    unit, source = METRICS[platform][name]
+    # Supplemental only. METRICS remains the exact v3 capture contract.
+    if platform == "windows" and name == "temperature":
+        unit, source = "celsius", "windows_d3dkmt"
+    else:
+        unit, source = METRICS[platform][name]
     expected_status = "estimated" if platform == "macos" and name == "memory_used" else "measured"
     minimum = 1 if name == "cpu_logical_cores" else 0
     if not isinstance(metric, dict):
@@ -370,6 +389,8 @@ def report(capture, results, overlaps, issues):
     )
     print(f"M1 accuracy {status} ({evidence_label})")
     print(f"platform={capture['platform']} samples={len(capture['samples'])}")
+    if capture["platform"] == "windows":
+        print("GPU temperature is scored separately with capture_m1_accuracy.py --gpu-temperature")
     for scenario, metrics in results.items():
         print(f"{scenario} cpu_pairs={cpu_pairs[scenario]} required={MIN_CPU_PAIRS}")
         for name, result in metrics.items():

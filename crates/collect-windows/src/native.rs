@@ -294,11 +294,24 @@ pub(super) fn collect(mut snapshot: Snapshot) -> Snapshot {
         dedicated.as_ref(),
         thread::sleep,
     );
-    // Capacity is a separate OS observation, even if both PDH queries failed.
+    // The point timestamp marks the end of this inventory pass, even if both
+    // PDH queries failed. Sensor refresh times are not exposed by WDDM.
     let (inventory, at_ms) = sample();
     snapshot.metrics.gpu_memory_total = metric(
         inventory.as_ref().and_then(Inventory::total),
         Unit::Bytes,
+        Source::WindowsD3dkmt,
+        *at_ms,
+    );
+    snapshot.metrics.temperature = metric(
+        inventory.as_ref().and_then(Inventory::temperature),
+        Unit::Celsius,
+        Source::WindowsD3dkmt,
+        *at_ms,
+    );
+    snapshot.metrics.fan_speed = metric(
+        inventory.as_ref().and_then(Inventory::fan_speed),
+        Unit::Rpm,
         Source::WindowsD3dkmt,
         *at_ms,
     );

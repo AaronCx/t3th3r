@@ -12,6 +12,8 @@ mod native;
 mod pdh;
 #[cfg(any(windows, test))]
 mod pdh_array;
+#[cfg(any(windows, test))]
+mod thermals;
 
 #[cfg(any(windows, test))]
 fn filetime_to_unix_ms(ticks: i64) -> Option<u64> {

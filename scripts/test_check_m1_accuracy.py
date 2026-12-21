@@ -49,6 +49,7 @@ class AccuracyCheckTests(unittest.TestCase):
                 self.assertNotIn("1700000001000", report)
                 self.assertNotIn("17179869184", report)
                 if platform == "windows":
+                    self.assertIn("GPU temperature is scored separately", report)
                     self.assertIn("idle cpu_logical_cores passed=3", report)
                     self.assertIn("steady uptime passed=3", report)
                     self.assertIn("idle gpu_usage passed=3", report)
@@ -58,7 +59,20 @@ class AccuracyCheckTests(unittest.TestCase):
                     self.assertIn("max_error_pct=n/a zero_references=3 zero_mismatches=0", report)
                     self.assertNotIn("4294967296", report)
                 else:
+                    self.assertNotIn("temperature", report)
                     self.assertIn("steady swap_used passed=3", report)
+
+    def test_supplemental_temperature_cannot_enter_v3_evidence(self):
+        for side in ("agent", "reference"):
+            with self.subTest(side=side):
+                capture = json.loads(fixture("windows"))
+                reading = {"value": 118.5, "unit": "celsius", "observed_at_unix_ms": 1700000001000}
+                if side == "agent":
+                    reading.update(status="measured", source="windows_d3dkmt")
+                capture["samples"][0][side]["temperature"] = reading
+                report = self.check_capture(capture, 2)
+                self.assertIn(f"missing {side} metric set fields", report)
+                self.assertNotIn("118.5", report)
 
     def test_legacy_capture_requires_recollection(self):
         for platform in ("macos", "windows"):
