@@ -265,17 +265,49 @@ impl IoReport {
     #[allow(deprecated)] // libc recommends mach2 for Darwin clock interfaces.
     pub fn open() -> Option<Self> {
         let library = Library::open()?;
+        let mut clock = libc::mach_timebase_info { numer: 0, denom: 0 };
+        // SAFETY: The output buffer matches mach_timebase_info_data_t.
+        if unsafe { libc::mach_timebase_info(&mut clock) } != libc::KERN_SUCCESS {
+            return None;
+        }
+        let timebase = Timebase {
+            numer: clock.numer,
+            denom: clock.denom,
+        };
+        let samples = library.symbol(c"IOReportCreateSamples").map(|address| {
+            // SAFETY: Verified system symbol with the Darwin Samples ABI.
+            // The library moves into the session on successful discovery.
+            unsafe { std::mem::transmute::<*mut c_void, Samples>(address) }
+        });
+        Self::when_ready(timebase, samples, |samples, data_key| {
+            Self::discover(library, timebase, samples, data_key)
+        })
+    }
+
+    fn when_ready(
+        timebase: Timebase,
+        samples: Option<Samples>,
+        discover: impl FnOnce(Samples, Owned) -> Option<Self>,
+    ) -> Option<Self> {
+        // Check shared prerequisites before paying for either group lookup.
+        if !timebase.valid() {
+            return None;
+        }
+        discover(samples?, Owned::string(c"RawElements")?)
+    }
+
+    fn discover(
+        library: Library,
+        timebase: Timebase,
+        samples: Samples,
+        data_key: Owned,
+    ) -> Option<Self> {
         macro_rules! load {
             ($name:expr, $ty:ty) => {{
                 // SAFETY: Fixed symbol and corresponding Darwin ABI below.
                 // IOReport retains the library for the signature's lifetime.
                 unsafe { std::mem::transmute::<*mut c_void, $ty>(library.symbol($name)?) }
             }};
-        }
-        let mut clock = libc::mach_timebase_info { numer: 0, denom: 0 };
-        // SAFETY: The output buffer matches mach_timebase_info_data_t.
-        if unsafe { libc::mach_timebase_info(&mut clock) } != libc::KERN_SUCCESS {
-            return None;
         }
         let info = ChannelInfo {
             array_key: Owned::string(c"IOReportChannels")?,
@@ -314,13 +346,10 @@ impl IoReport {
             gpu,
             energy,
             info,
-            data_key: Owned::string(c"RawElements")?,
-            samples: load!(c"IOReportCreateSamples", Samples),
+            data_key,
+            samples,
             unit,
-            timebase: Timebase {
-                numer: clock.numer,
-                denom: clock.denom,
-            },
+            timebase,
             _library: library,
         })
     }

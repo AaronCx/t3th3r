@@ -76,6 +76,30 @@ This Windows-only mode runs in memory and cannot be combined with `--save`. Term
 
 A core pass alone leaves temperature unverified. Missing Task Manager readings, nonmatching scope or missing telemetry cannot establish a temperature match. The main GPU fan speed has no established equivalent Task Manager reading. Validate that slot separately through the schema, source and availability checks.
 
+## Check agent overhead on macOS
+
+Use a quiet Apple Silicon Mac and record the revision and build profile privately. Finish other builds first. From the checkout root, after the [dependency setup](../README.md), run these commands in order. The default Cargo target directory is assumed.
+
+```sh
+cargo build --release --offline --locked -j 1
+file target/release/t3th3r
+```
+
+Confirm that `file` reports a native Mach-O `arm64` executable. An Intel build running under Rosetta skips IOReport and cannot measure its setup cost. Check sensor availability separately before interpreting timings. Run the following commands only with the native build.
+
+```sh
+/usr/bin/time -lp target/release/t3th3r agent --once --json > /dev/null
+/usr/bin/time -lp target/release/t3th3r agent --count 60 --json > /dev/null
+```
+
+The optimized profile builds a local executable. Run the executable directly so Cargo and compilation stay outside the measurement. The commands discard snapshots and leave timing information on standard error. Check that each command exits successfully. Keep resource results private.
+
+- **One launch.** The first timed command includes setup, one sample and shutdown. GPU channel lookup can take enough CPU to exceed 1% of one core for this interval. Repeat launches can have different costs.
+- **Sustained cost.** The second timed command shares setup across 60 samples. Include startup and shutdown. For each command compute `100 × (user + sys) / real` from the reported seconds. Compare the series with the targets of **under 1% of one core** and **under 50,000,000 bytes** of peak resident memory. On macOS use the `maximum resident set size` line, in bytes.
+- **Limits.** The output of `time` is rounded. Treat a borderline result as inconclusive. A one-shot launch is a separate run. Subtracting it from the series cannot isolate exact startup CPU time. The series average can pass while the first interval exceeds the target. These timings cannot verify individual sample cadence, sensor availability or UI accuracy.
+
+Use the debug build and matching helper for the independent UI procedure below. A successful overhead check does not count toward the 5% comparison.
+
 ## Record both sides from one terminal
 
 Build the same revision on each machine with `cargo build --locked --workspace -j 1`. Use the binary, capture helper and checker from that revision. Keep older results tied to the build that produced them. The helper uses the local debug binary at `target/debug/t3th3r` or `target\debug\t3th3r.exe`. Use Python 3.12 or later in a private local terminal with the UI visible beside it. Run from the checkout for an in-memory comparison.

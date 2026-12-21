@@ -16,6 +16,18 @@ pub struct MacosCollector {
     report: std::cell::OnceCell<Option<IoReport>>,
 }
 
+#[cfg(target_arch = "aarch64")]
+impl MacosCollector {
+    fn gpu_report(&self, open: impl FnOnce() -> Option<IoReport>) -> Option<&dyn ReportSource> {
+        // Cache the setup result, including failure, for this command only.
+        // The rate windows themselves always start with fresh baselines.
+        self.report
+            .get_or_init(open)
+            .as_ref()
+            .map(|report| report as &dyn ReportSource)
+    }
+}
+
 unsafe extern "C" {
     fn host_page_size(host: libc::mach_port_t, size: *mut libc::vm_size_t) -> libc::kern_return_t;
     fn mach_port_deallocate(
@@ -315,13 +327,11 @@ impl Collector for MacosCollector {
         let mut snapshot = Snapshot::new(Platform::Macos);
         let metrics = &mut snapshot.metrics;
         let host = HostPort::open();
-        #[cfg(target_arch = "aarch64")]
-        let report = self.report.get_or_init(IoReport::open);
         rates(
             metrics,
             host.as_ref(),
             #[cfg(target_arch = "aarch64")]
-            report.as_ref().map(|r| r as &dyn ReportSource),
+            self.gpu_report(IoReport::open),
             unix_ms,
             std::thread::sleep,
         );
@@ -396,6 +406,22 @@ impl Collector for MacosCollector {
 mod tests {
     use super::*;
     use t3th3r_proto::v1::UnavailableReason;
+
+    #[test]
+    fn failed_setup_is_attempted_only_once_per_command() {
+        let attempts = std::cell::Cell::new(0);
+        for expected in 1..=2 {
+            let collector = MacosCollector::default();
+            for _ in 0..3 {
+                let missing = collector.gpu_report(|| {
+                    attempts.set(attempts.get() + 1);
+                    None
+                });
+                assert!(missing.is_none());
+                assert_eq!(attempts.get(), expected);
+            }
+        }
+    }
 
     #[test]
     fn blocked_sources_share_one_wait_and_never_invent_a_zero() {
