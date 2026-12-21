@@ -181,7 +181,8 @@ fn rates(
         |first, last, start, end| {
             let elapsed = last.at.checked_duration_since(first.at)?;
             let window = SampleWindow::new(start, end, elapsed)?;
-            let value = super::cpu_percent(&first.per_cpu, &last.per_cpu, elapsed)?;
+            let running = logical_cpus()?;
+            let value = super::cpu_percent(&first.per_cpu, &last.per_cpu, running, elapsed)?;
             Some(Metric::measured_over(
                 value,
                 Unit::Percent,
@@ -261,6 +262,11 @@ unsafe fn sysctl<T>(name: &CStr) -> Option<T> {
     } else {
         None
     }
+}
+
+fn logical_cpus() -> Option<u32> {
+    // SAFETY: This fixed sysctl returns a 32-bit scalar.
+    unsafe { sysctl::<u32>(c"hw.logicalcpu") }.filter(|&value| value > 0)
 }
 
 // Time since boot. Darwin's CLOCK_MONOTONIC_RAW includes sleep, unlike Instant
@@ -380,11 +386,7 @@ impl Collector for MacosCollector {
         let total = || unsafe { sysctl::<u64>(c"hw.memsize") }.filter(|&value| value > 0);
         metrics.memory_total = measured(total, Unit::Bytes, Source::MacosSysctl);
         metrics.cpu_logical_cores = measured(
-            || {
-                unsafe { sysctl::<u32>(c"hw.logicalcpu") }
-                    .filter(|&value| value > 0)
-                    .map(u64::from)
-            },
+            || logical_cpus().map(u64::from),
             Unit::Count,
             Source::MacosSysctl,
         );

@@ -53,11 +53,16 @@ fn wired_limit(mib: i32) -> Option<WiredLimit> {
 const TICKS_PER_SECOND: f64 = 100.0;
 
 #[cfg(any(target_os = "macos", test))]
-fn cpu_percent(start: &[[u32; 4]], end: &[[u32; 4]], elapsed: Duration) -> Option<f64> {
+fn cpu_percent(
+    start: &[[u32; 4]],
+    end: &[[u32; 4]],
+    running: u32,
+    elapsed: Duration,
+) -> Option<f64> {
     if start.len() != end.len() {
         return None;
     }
-    let (mut busy, mut total, mut online) = (0, 0, 0);
+    let (mut busy, mut total, mut counted) = (0, 0, 0);
     for (start, end) in start.iter().zip(end) {
         // Mach exposes cumulative 32-bit tick counts in user, system, idle, nice order.
         let [user, system, idle, nice] =
@@ -65,12 +70,17 @@ fn cpu_percent(start: &[[u32; 4]], end: &[[u32; 4]], elapsed: Duration) -> Optio
         let ticks = user + system + nice + idle;
         busy += ticks - idle;
         total += ticks;
-        // The kernel also lists switched-off CPUs, which gain no ticks.
-        online += u32::from(ticks > 0);
+        counted += u32::from(ticks > 0);
+    }
+    // The kernel also lists switched-off CPUs. One that never started gains no
+    // ticks, but one that ran before can keep gaining idle ticks. More CPUs than
+    // are running may therefore count, but fewer means that a counter is frozen.
+    if counted < running {
+        return None;
     }
     // Rounding to whole ticks moves the total by about 1%. A larger gap means
     // that the counters do not describe this window.
-    let expected = f64::from(online) * TICKS_PER_SECOND * elapsed.as_secs_f64();
+    let expected = f64::from(counted) * TICKS_PER_SECOND * elapsed.as_secs_f64();
     (total > 0 && (total as f64 - expected).abs() <= expected * 0.05)
         .then(|| 100.0 * busy as f64 / total as f64)
 }
@@ -129,9 +139,9 @@ mod tests {
         let second = Duration::from_secs(1);
         let start = [[0; 4], [500; 4]];
         let end = [[12, 5, 80, 3], [500, 500, 600, 500]];
-        assert_eq!(cpu_percent(&start, &end, second), Some(10.0));
-        assert_eq!(cpu_percent(&start[..1], &end[..1], second), Some(20.0));
-        assert_eq!(cpu_percent(&start[1..], &end[1..], second), Some(0.0));
+        assert_eq!(cpu_percent(&start, &end, 2, second), Some(10.0));
+        assert_eq!(cpu_percent(&start[..1], &end[..1], 1, second), Some(20.0));
+        assert_eq!(cpu_percent(&start[1..], &end[1..], 1, second), Some(0.0));
     }
 
     #[test]
@@ -139,7 +149,7 @@ mod tests {
         let start = [[u32::MAX, 0, 0, 0], [0, 0, u32::MAX - 9, 0]];
         let end = [[49, 0, 50, 0], [0, 0, 90, 0]];
         assert_eq!(
-            cpu_percent(&start, &end, Duration::from_secs(1)),
+            cpu_percent(&start, &end, 2, Duration::from_secs(1)),
             Some(25.0)
         );
     }
@@ -150,6 +160,7 @@ mod tests {
             cpu_percent(
                 &[[0; 4]; 2],
                 &[[50, 0, idle, 0], [50, 0, 50, 0]],
+                2,
                 Duration::from_millis(ms),
             )
         };
@@ -165,12 +176,24 @@ mod tests {
 
     #[test]
     fn a_switched_off_cpu_does_not_spoil_the_others() {
+        let second = Duration::from_secs(1);
         let start = [[0; 4], [7; 4]];
-        let end = [[20, 0, 80, 0], [7; 4]];
-        assert_eq!(
-            cpu_percent(&start, &end, Duration::from_secs(1)),
-            Some(20.0)
-        );
+        let no_ticks = [[20, 0, 80, 0], [7; 4]];
+        assert_eq!(cpu_percent(&start, &no_ticks, 1, second), Some(20.0));
+        let only_idle = [[20, 0, 80, 0], [7, 7, 107, 7]];
+        assert_eq!(cpu_percent(&start, &only_idle, 1, second), Some(10.0));
+    }
+
+    #[test]
+    fn every_running_cpu_must_gain_ticks() {
+        let second = Duration::from_secs(1);
+        let start = [[7; 4]; 10];
+        for frozen in 0..=10 {
+            let mut end = [[97, 7, 17, 7]; 10];
+            end[..frozen].fill([7; 4]);
+            let expected = (frozen == 0).then_some(90.0);
+            assert_eq!(cpu_percent(&start, &end, 10, second), expected);
+        }
     }
 
     #[test]
@@ -178,13 +201,13 @@ mod tests {
         let second = Duration::from_secs(1);
         let start = [[100; 4]; 2];
         let end = [[120, 100, 180, 100]; 2];
-        assert_eq!(cpu_percent(&start, &end, second), Some(20.0));
-        assert_eq!(cpu_percent(&start, &start, second), None);
-        assert_eq!(cpu_percent(&start, &start, Duration::ZERO), None);
-        assert_eq!(cpu_percent(&end, &start, second), None);
-        assert_eq!(cpu_percent(&start, &end[..1], second), None);
-        assert_eq!(cpu_percent(&start[..1], &end, second), None);
-        assert_eq!(cpu_percent(&[], &[], second), None);
+        assert_eq!(cpu_percent(&start, &end, 2, second), Some(20.0));
+        assert_eq!(cpu_percent(&start, &start, 2, second), None);
+        assert_eq!(cpu_percent(&start, &start, 2, Duration::ZERO), None);
+        assert_eq!(cpu_percent(&end, &start, 2, second), None);
+        assert_eq!(cpu_percent(&start, &end[..1], 2, second), None);
+        assert_eq!(cpu_percent(&start[..1], &end, 2, second), None);
+        assert_eq!(cpu_percent(&[], &[], 0, second), None);
     }
 
     #[test]
