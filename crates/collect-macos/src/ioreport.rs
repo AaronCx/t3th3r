@@ -1,7 +1,12 @@
 //! Optional, read-only Apple Silicon IOReport access. This is private SPI.
 //! Keep the ABI here. A missing symbol or channel costs only its own metric.
 
-use crate::residency::{ELEMENT_BYTES, Frame, STATE_COUNT, Timebase};
+use crate::energy::GpuEnergy;
+use crate::report::{ELEMENT_BYTES, Timebase};
+use crate::residency::{Frame, STATE_COUNT};
+
+mod power;
+use power::{EnergyInfo, EnergySource};
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::mem::MaybeUninit;
 use std::ptr::{self, NonNull};
@@ -144,20 +149,35 @@ struct ChannelInfo {
 }
 
 impl ChannelInfo {
-    fn gpu_channel(&self, dictionary: &Owned) -> Option<Object> {
-        // SAFETY: The caller retains the dictionary while its borrowed
-        // channel is in use. Accept one exact channel at all three stages.
+    fn array(&self, dictionary: &Owned) -> Option<Object> {
+        // SAFETY: Both arguments are live owned CF objects.
         unsafe {
             if !is(dictionary.0, CFDictionaryGetTypeID) {
                 return None;
             }
             let array = CFDictionaryGetValue(dictionary.0, self.array_key.0);
-            if !is(array, CFArrayGetTypeID) || CFArrayGetCount(array) != 1 {
+            is(array, CFArrayGetTypeID).then_some(array)
+        }
+    }
+
+    fn single(&self, dictionary: &Owned) -> Option<Object> {
+        let array = self.array(dictionary)?;
+        // SAFETY: Check count before looking up the sole borrowed entry.
+        unsafe {
+            if CFArrayGetCount(array) != 1 {
                 return None;
             }
             let channel = CFArrayGetValueAtIndex(array, 0);
-            (is(channel, CFDictionaryGetTypeID)
-                && matches_label((self.name)(channel), "GPUPH")
+            is(channel, CFDictionaryGetTypeID).then_some(channel)
+        }
+    }
+
+    fn gpu_channel(&self, dictionary: &Owned) -> Option<Object> {
+        // SAFETY: The caller retains the dictionary while its borrowed
+        // channel is in use. Accept one exact channel at all three stages.
+        unsafe {
+            let channel = self.single(dictionary)?;
+            (matches_label((self.name)(channel), "GPUPH")
                 && matches_label((self.group)(channel), "GPU Stats")
                 && matches_label((self.subgroup)(channel), "GPU Performance States"))
             .then_some(channel)
@@ -189,15 +209,31 @@ impl Group {
             if requested.is_null() {
                 return None;
             }
-            let requested = Owned(requested);
-            // A changed subgroup must not expand the subscription.
-            info.gpu_channel(&requested)?;
+            Self::checked(Owned(requested), subscribe, |d| {
+                info.gpu_channel(d).is_some()
+            })
+        }
+    }
+
+    fn checked(
+        requested: Owned,
+        subscribe: Subscribe,
+        valid: impl Fn(&Owned) -> bool,
+    ) -> Option<Self> {
+        // A changed channel set must not expand a subscription.
+        if !valid(&requested) {
+            return None;
+        }
+        // SAFETY: The request was validated, and both outputs are owned.
+        unsafe {
             let mut actual = ptr::null();
             let handle = subscribe(ptr::null(), requested.0, &mut actual, 0, ptr::null());
             let channels = (!actual.is_null()).then(|| Owned(actual));
             let subscription = (!handle.is_null()).then(|| Owned(handle))?;
             let channels = channels?;
-            info.gpu_channel(&channels)?;
+            if !valid(&channels) {
+                return None;
+            }
             Some(Self {
                 subscription,
                 channels,
@@ -207,14 +243,19 @@ impl Group {
     }
 }
 
+struct ResidencySource {
+    group: Group,
+    states: Count,
+    state_name: StateName,
+}
+
 pub(crate) struct IoReport {
-    gpu: Group,
+    gpu: Option<ResidencySource>,
+    energy: Option<EnergySource>,
     info: ChannelInfo,
     data_key: Owned,
     samples: Samples,
     unit: Unit,
-    states: Count,
-    state_name: StateName,
     timebase: Timebase,
     // Drop subscriptions before closing the SPI image.
     _library: Library,
@@ -242,21 +283,40 @@ impl IoReport {
             subgroup: load!(c"IOReportChannelGetSubGroup", Property),
             name: load!(c"IOReportChannelGetChannelName", Property),
         };
-        let gpu = Group::open(
-            load!(c"IOReportCopyChannelsInGroup", CopyChannels),
-            load!(c"IOReportCreateSubscription", Subscribe),
-            c"GPU Stats",
-            c"GPU Performance States",
-            &info,
-        )?;
+        let copy = load!(c"IOReportCopyChannelsInGroup", CopyChannels);
+        let subscribe = load!(c"IOReportCreateSubscription", Subscribe);
+        let unit = load!(c"IOReportChannelGetUnit", Unit);
+        // Resolve the optional sources independently. Losing a state symbol
+        // or an energy counter must not disable the other subscription.
+        let gpu = (|| {
+            Some(ResidencySource {
+                states: load!(c"IOReportStateGetCount", Count),
+                state_name: load!(c"IOReportStateGetNameForIndex", StateName),
+                group: Group::open(
+                    copy,
+                    subscribe,
+                    c"GPU Stats",
+                    c"GPU Performance States",
+                    &info,
+                )?,
+            })
+        })();
+        let energy = (|| {
+            let properties = EnergyInfo {
+                unit,
+                label: load!(c"IOReportChannelGetUnitLabel", Property),
+                driver: load!(c"IOReportChannelGetDriverID", power::Identifier),
+                channel: load!(c"IOReportChannelGetChannelID", power::Identifier),
+            };
+            EnergySource::open(copy, subscribe, &info, properties)
+        })();
         Some(Self {
             gpu,
+            energy,
             info,
             data_key: Owned::string(c"RawElements")?,
             samples: load!(c"IOReportCreateSamples", Samples),
-            unit: load!(c"IOReportChannelGetUnit", Unit),
-            states: load!(c"IOReportStateGetCount", Count),
-            state_name: load!(c"IOReportStateGetNameForIndex", StateName),
+            unit,
             timebase: Timebase {
                 numer: clock.numer,
                 denom: clock.denom,
@@ -264,46 +324,72 @@ impl IoReport {
             _library: library,
         })
     }
+
+    #[allow(deprecated)]
+    fn sample(&self, group: &Group) -> Option<(Owned, u64)> {
+        // SAFETY: The live subscription and its actual channels form a pair.
+        let sample = unsafe { (self.samples)(group.subscription.0, group.channels.0, ptr::null()) };
+        let observed = unsafe { libc::mach_absolute_time() };
+        (!sample.is_null()).then(|| (Owned(sample), observed))
+    }
+
+    // SAFETY: The channel must belong to a sample held by the caller.
+    unsafe fn data<const N: usize>(&self, channel: Object) -> Option<[u8; N]> {
+        // SAFETY: Check type and exact length before copying into a fixed array.
+        unsafe {
+            let data = CFDictionaryGetValue(channel, self.data_key.0);
+            if !is(data, CFDataGetTypeID) || usize::try_from(CFDataGetLength(data)).ok()? != N {
+                return None;
+            }
+            let bytes = CFDataGetBytePtr(data);
+            if bytes.is_null() {
+                return None;
+            }
+            Some(bytes.cast::<[u8; N]>().read())
+        }
+    }
 }
 
 pub(crate) trait ReportSource {
     fn residency(&self) -> Option<Frame>;
+    fn gpu_energy(&self) -> Option<GpuEnergy>;
 }
 
 impl ReportSource for IoReport {
-    #[allow(deprecated)]
     fn residency(&self) -> Option<Frame> {
-        // SAFETY: Subscription and channel array belong to the same group.
-        // All borrowed objects and data stay within the live sample. Bound
-        // every CF length and state index before indexing the system data.
+        let gpu = self.gpu.as_ref()?;
+        let (sample, observed) = self.sample(&gpu.group)?;
+        let channel = self.info.gpu_channel(&sample)?;
+        // SAFETY: The channel stays live within the sample. Require the
+        // expected shape and state count before indexing state names.
         unsafe {
-            let sample = (self.samples)(self.gpu.subscription.0, self.gpu.channels.0, ptr::null());
-            let observed = libc::mach_absolute_time();
-            if sample.is_null() {
-                return None;
-            }
-            let sample = Owned(sample);
-            let channel = self.info.gpu_channel(&sample)?;
-            let data = CFDictionaryGetValue(channel, self.data_key.0);
-            if !is(data, CFDataGetTypeID) {
-                return None;
-            }
-            let len = usize::try_from(CFDataGetLength(data)).ok()?;
-            let bytes = CFDataGetBytePtr(data);
-            if bytes.is_null() || len != STATE_COUNT * ELEMENT_BYTES {
-                return None;
-            }
-            let raw = std::slice::from_raw_parts(bytes, len);
-            if raw[16] != 2 || usize::try_from((self.states)(channel)).ok()? != len / ELEMENT_BYTES
-            {
+            let raw = self.data::<{ STATE_COUNT * ELEMENT_BYTES }>(channel)?;
+            if raw[16] != 2 || usize::try_from((gpu.states)(channel)).ok()? != STATE_COUNT {
                 return None;
             }
             Frame::decode(
-                raw,
+                &raw,
                 (self.unit)(channel),
                 self.timebase,
                 observed,
-                |i, expected| matches_label((self.state_name)(channel, i as c_int), expected),
+                |i, expected| matches_label((gpu.state_name)(channel, i as c_int), expected),
+            )
+        }
+    }
+
+    fn gpu_energy(&self) -> Option<GpuEnergy> {
+        let energy = self.energy.as_ref()?;
+        let (sample, observed) = self.sample(&energy.group)?;
+        let channel = energy.channel(&self.info, &sample)?;
+        // SAFETY: Only the verified energy channel, while the sample is live.
+        unsafe {
+            let raw = self.data::<ELEMENT_BYTES>(channel)?;
+            GpuEnergy::decode(
+                &raw,
+                (self.unit)(channel),
+                energy.identity,
+                self.timebase,
+                observed,
             )
         }
     }

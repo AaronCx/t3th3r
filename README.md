@@ -4,7 +4,7 @@ T3TH3R is an [MIT-licensed](LICENSE), local-first fleet monitor for people runni
 
 | Platform | What the agent can report today |
 | --- | --- |
-| macOS | CPU busy percentage, logical core count, physical RAM, estimated RAM used, memory pressure, swap used, awake uptime and thermal state. On native Apple Silicon, GPU non-OFF residency and the configured GPU wired limit |
+| macOS | CPU busy percentage, logical core count, physical RAM, estimated RAM used, memory pressure, swap used, awake uptime and thermal state. On native Apple Silicon, GPU non-OFF residency, estimated GPU watts and the configured GPU wired limit |
 | Windows | CPU busy percentage, logical processor count, usable physical RAM, RAM used, uptime and, on supported WDDM hardware, busiest GPU engine utilization, dedicated memory used and capacity, main GPU temperature and fan speed |
 | Linux | The CLI and v1 schema work. All metric slots report `unsupported`. |
 
@@ -38,7 +38,7 @@ The agent stores no history. Snapshots contain a schema version, agent version, 
 | `unavailable` | Unit, attempted source and attempt time. No valid numeric reading is available. The macOS GPU wired limit can include a default-setting reason. |
 | `unsupported` | Unit and a null source. This platform has no collector for the metric. |
 
-Missing readings omit the value. A measured zero is a real reading. Times are Unix milliseconds. Measured `cpu_usage` and `gpu_usage` include `window_start_unix_ms` and `observed_at_unix_ms` for the start and end of the rate window. Point readings include only the observation time. An unsuccessful attempt uses `attempted_at_unix_ms`.
+Missing readings omit the value. A measured zero is a real reading. Times are Unix milliseconds. Measured `cpu_usage` and `gpu_usage` and estimated `gpu_power` include `window_start_unix_ms` and `observed_at_unix_ms` for the start and end of the rate window. Point readings include only the observation time. An unsuccessful attempt uses `attempted_at_unix_ms`.
 
 **Check the platform and source before using `gpu_usage`.** On macOS, 100% non-OFF residency means the GPU spent the full window in a performance state. Even light work can keep it there. On Windows, 100% means the busiest engine was fully utilized, which could be a video or graphics engine. Neither establishes compute saturation, spare capacity or a basis for workload placement. Do not rank machines by comparing these percentages. The exported schema describes both meanings.
 
@@ -52,11 +52,19 @@ Missing readings omit the value. A measured zero is a real reading. Times are Un
 
 #### Apple Silicon GPU residency
 
-Native Apple Silicon builds use the private system IOReport interface (`macos_ioreport`). The agent measures the percentage of [GPU state time](https://github.com/apple-oss-distributions/xnu/blob/main/iokit/IOKit/IOReportTypes.h) outside `OFF`, without weighting by clock frequency. It requests one GPU performance channel per command. Two reads per sample share the CPU wait and have their own timestamps. The agent starts no extra process and requests no elevated access.
+Native Apple Silicon builds use the private system IOReport interface (`macos_ioreport`). The agent measures the percentage of [GPU state time](https://github.com/apple-oss-distributions/xnu/blob/main/iokit/IOKit/IOReportTypes.h) outside `OFF`, without weighting by clock frequency. It requests one GPU performance-state channel per command. Two reads per sample share the CPU wait and have their own timestamps. The agent starts no extra process and requests no elevated access.
 
 For recurring samples, use one `--count` command. From launch through the first output, the agent can exceed its 1% CPU budget on one core. This interval includes startup and subscription setup. The `cpu_usage` metric reports system activity over a separate window. Repeating `--once` pays this startup cost every time. Check sustained CPU usage and peak memory over a full series, including startup.
 
 The collector requires one `GPUPH` channel with `OFF` followed by `P1` through `P15`. A missing interface, denied access, partial subscription, unknown layout, stale or inconsistent counters, or a clock discontinuity leaves the reading `unavailable`. Zero requires a valid interval entirely in `OFF`. Other Mac architectures report `unsupported`. The [validation procedure](docs/m1-accuracy.md) explains why this field is outside the Activity Monitor comparison.
+
+#### Apple Silicon GPU power
+
+`gpu_power` is an **estimate of average GPU power in watts**. The agent selects one [GPU Energy counter](https://github.com/kennss/SiliconScope/blob/main/docs/ioreport-channels.md) in the system Energy Model and skips the individual components. It opens a separate IOReport subscription once per command and takes two reads during the same CPU interval. It divides the change in nanojoules by the time in nanoseconds between counter updates. The exported window marks the two reads.
+
+On native Apple Silicon, the status is `estimated` with source `macos_ioreport` or `unavailable` when access, scope, units, counters or timestamps cannot be verified. A fresh unchanged counter can yield 0 W. A frozen timestamp cannot. Power and residency can be available independently. Other Mac architectures report `unsupported`.
+
+Use this estimate for local GPU trends. It cannot establish package power, wall power, energy cost or efficiency across machines. CPU, Neural Engine and package watts are unsupported. CPU and Neural Engine counters can [stall or update in batches](https://github.com/vladkens/macmon/issues/76). Summing the available components would give an incomplete package figure.
 
 ### Windows
 
@@ -74,11 +82,11 @@ On Windows 10 version 1803 and later, the agent requests [WDDM 2.4 sensor capabi
 - `fan_speed` is the highest main GPU fan speed in RPM. A reading must be positive and within that adapter's reported maximum. WDDM does not distinguish every stopped fan from a missing counter. Zero is unavailable here.
 - Each maximum requires valid data from **every** eligible GPU, with matching physical indexes and a powered-on indication. The two maxima can come from different GPUs. Missing or ambiguous sensors leave that metric unavailable independently of utilization and memory. These readings describe GPU hardware only.
 
-The WDDM power field is in tenths of a percent. Power in watts is unsupported in this build. macOS reports thermal state separately and has no temperature or fan readings.
+The WDDM power field is in tenths of a percent. Windows power in watts is unsupported. macOS reports thermal state separately and has no temperature or fan readings.
 
 ## Verify the build
 
-The [CI workflow](.github/workflows/ci.yml) builds and tests on macOS, Windows and Linux. At the [initial M1 merge](https://github.com/AaronCx/t3th3r/pull/1), [all three native jobs and the blocked-source check passed](https://github.com/AaronCx/t3th3r/actions/runs/50682419380). With physical adapter checks enabled, the [Windows capacity build](https://github.com/AaronCx/t3th3r/actions/runs/50709293185) passed native tests and reported GPU utilization, dedicated use and capacity as unavailable on the hosted runner. Counter availability varies by hardware, driver and permissions.
+The [CI workflow](.github/workflows/ci.yml) builds and tests on macOS, Windows and Linux. At the [initial M1 merge](https://github.com/AaronCx/t3th3r/pull/1), [all three native jobs and the blocked-source check passed](https://github.com/AaronCx/t3th3r/actions/runs/50682419380). With physical adapter checks enabled, the [Windows capacity build](https://github.com/AaronCx/t3th3r/actions/runs/50709293185) passed native tests and reported GPU utilization, dedicated use and capacity as unavailable on the hosted runner. The [GPU residency build](https://github.com/AaronCx/t3th3r/actions/runs/50716916987) passed its native checks with residency unavailable on the hosted Mac. Counter availability varies by hardware, driver and permissions.
 
 For local verification, use Python 3.12 or later and Node.js 22 or later with npm. The full sequence below uses a POSIX shell. Build once to populate the Rust dependency cache before using `--offline`. The npm command installs the locked schema validator dependencies with lifecycle scripts disabled.
 

@@ -25,7 +25,7 @@ The agent queries dedicated capacity per physical GPU using WDDM 2.2 or later. A
 
 ### Supplemental macOS checks
 
-Keep awake uptime, thermal state, logical core count, memory pressure, the GPU wired limit and GPU non-OFF residency outside the Activity Monitor score. These slots lack an established equivalent numeric reading in that UI. The observer omits them from comparison files. Unsupported slots have no value to compare.
+Keep awake uptime, thermal state, logical core count, memory pressure, the GPU wired limit, GPU non-OFF residency and estimated GPU power outside the Activity Monitor score. These slots lack an established equivalent numeric reading in that UI. The observer omits them from comparison files. Unsupported slots have no value to compare.
 
 Use `node scripts/check_snapshot_schema.cjs` after the build and dependency setup in the [README](../README.md). It checks the v1 contract and reports supplemental availability separately. For an optional local cross-check, compare the same revision's `agent --once --json` privately against read-only queries immediately before and after the run. If a signal changes during the window, leave the observation unconfirmed. Do not change settings or generate memory pressure for this check.
 
@@ -43,6 +43,14 @@ The v1 `gpu_usage` field with source `macos_ioreport` measures non-OFF residency
 3. For an independent source audit, match a single `GPU Stats` / `GPU Performance States` / `GPUPH` channel in the request, subscription and both samples. Require the same provider, channel, unit and all 16 states in order. Divide the sum of `P1` through `P15` tick differences by the total difference including `OFF`, then multiply by 100. Exclude resets and zero totals. Do not retain channel or provider identifiers.
 
 [Apple’s state reporter](https://github.com/apple-oss-distributions/xnu/blob/main/iokit/Kernel/IOStateReporter.cpp) can refresh one state while others keep older timestamps. The newest update must be within 20 ms of each read. A state gaining ticks must have an update after the start of the window. At each update, the cumulative duration of states updated by that time must fit the elapsed interval with a tolerance of 2% of the full read interval. The sum of state durations must agree with the read interval and the interval between newest updates to within 2% of the read interval. This internal consistency check is separate from the 5% UI criterion. Report missing, unsupported or invalid readings separately, without substituting zero.
+
+#### Estimated GPU watts on native Apple Silicon
+
+[Activity Monitor Energy Impact](https://support.apple.com/guide/activity-monitor/view-energy-consumption-actmntr43697/mac) is a relative application score. It cannot serve as a watt reference for the GPU. Do not mix `gpu_power` into the v3 comparison or use a zero to fill a gap.
+
+Use the same two-sample procedure above. If either estimate is missing, report an incomplete timing check. For each available estimate, require `estimated`, `watts`, `macos_ioreport`, a nonnegative value and an increasing window from `window_start_unix_ms` to `observed_at_unix_ms`. Consecutive windows must not overlap. A schema pass alone says nothing about numerical agreement.
+
+For an independent audit of the calculation, use just the `GPU Energy` total in `Energy Model`. Require one Simple counter with no subgroup, the same provider and channel at both reads, and the numeric unit and label for nanojoules. Do not add other GPU, memory or component channels. Divide the integer energy difference by the elapsed publication time in nanoseconds. Each update must be within 20 ms of its read and both the read and publication intervals must be 750–1500 ms. Reject stale timestamps, resets and partial pairs. Keep only aggregate results and no identifiers. This verifies the conversion, without establishing physical power accuracy.
 
 ### Supplemental Windows GPU temperature
 

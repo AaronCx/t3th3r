@@ -1,9 +1,9 @@
 //! Decoding for a single Apple GPU performance-state channel. The element
 //! layout and time units come from XNU's IOKit/IOReportTypes.h.
 
+use crate::report::{ELEMENT_BYTES, Timebase, identity, in_range, word};
 use std::time::Duration;
 
-pub(crate) const ELEMENT_BYTES: usize = 64;
 pub(crate) const STATE_COUNT: usize = 16;
 // Only the complete, verified GPUPH layout. A shorter list could omit active states.
 const LABELS: [&str; STATE_COUNT] = [
@@ -14,22 +14,6 @@ const TIME: u64 = 1 << 56;
 const MACH_TICKS: u64 = TIME | (1 << 48);
 const TICKS_24_MHZ: u64 = TIME | (121 << 32) | (1 << 31) | 24;
 const TICKS_1_GHZ: u64 = TIME | (118 << 32) | 1;
-
-#[derive(Clone, Copy, Eq, PartialEq)]
-pub(crate) struct Timebase {
-    pub numer: u32,
-    pub denom: u32,
-}
-
-impl Timebase {
-    pub fn duration(self, ticks: u64) -> Option<Duration> {
-        if self.numer == 0 || self.denom == 0 {
-            return None;
-        }
-        let ns = u128::from(ticks) * u128::from(self.numer) / u128::from(self.denom);
-        Some(Duration::from_nanos(ns.try_into().ok()?))
-    }
-}
 
 #[derive(Clone, Copy, Default)]
 struct State {
@@ -48,12 +32,6 @@ pub(crate) struct Frame {
     states: [State; STATE_COUNT],
 }
 
-fn word(element: &[u8], offset: usize) -> Option<u64> {
-    Some(u64::from_le_bytes(
-        element.get(offset..offset + 8)?.try_into().ok()?,
-    ))
-}
-
 impl Frame {
     pub fn decode(
         raw: &[u8],
@@ -62,20 +40,10 @@ impl Frame {
         observed: u64,
         mut label_matches: impl FnMut(usize, &str) -> bool,
     ) -> Option<Self> {
-        if !matches!(unit, MACH_TICKS | TICKS_24_MHZ | TICKS_1_GHZ)
-            || raw.len() != STATE_COUNT * ELEMENT_BYTES
-        {
+        if !matches!(unit, MACH_TICKS | TICKS_24_MHZ | TICKS_1_GHZ) {
             return None;
         }
-        let identity: [u8; 22] = raw[..22].try_into().ok()?;
-        // State format, one complete array, in the reported index order.
-        if identity[16] != 2
-            || identity[17] != 0
-            || u16::from_le_bytes([identity[18], identity[19]]) == u16::MAX
-            || usize::from(u16::from_le_bytes([identity[20], identity[21]])) != STATE_COUNT
-        {
-            return None;
-        }
+        let identity = identity(raw, 2, STATE_COUNT)?;
         let mut states = [State::default(); STATE_COUNT];
         let mut newest = 0;
         let mut remaining = raw;
@@ -107,7 +75,7 @@ impl Frame {
         }
         // IOStateReporter refreshes the current state. States not visited
         // since the previous sample can keep their earlier timestamps.
-        if newest == 0 || timebase.duration(observed - newest)? > Duration::from_millis(20) {
+        if !timebase.recent(observed, newest) {
             return None;
         }
         Some(Self {
@@ -143,7 +111,7 @@ impl Frame {
         let reported = self
             .timebase
             .duration(end.newest.checked_sub(self.newest)?)?;
-        if !(Duration::from_millis(750)..=Duration::from_millis(1500)).contains(&elapsed) {
+        if !in_range(elapsed) {
             return None;
         }
         let mut updates = [(0, 0); STATE_COUNT];

@@ -1,8 +1,14 @@
-#[cfg(target_os = "macos")]
-mod native;
+#[cfg(any(all(target_os = "macos", target_arch = "aarch64"), test))]
+mod energy;
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod ioreport;
+
+#[cfg(target_os = "macos")]
+mod native;
+
+#[cfg(any(all(target_os = "macos", target_arch = "aarch64"), test))]
+mod report;
 
 #[cfg(any(all(target_os = "macos", target_arch = "aarch64"), test))]
 mod residency;

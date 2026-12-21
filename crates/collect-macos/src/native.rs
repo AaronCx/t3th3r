@@ -82,22 +82,69 @@ impl HostPort {
     }
 }
 
+// Record the end of every attempt, including a failed baseline. A missing
+// baseline skips only this source's second read.
+struct Baseline<T> {
+    value: Option<T>,
+    at: u64,
+}
+
+impl<T> Baseline<T> {
+    fn finish(
+        self,
+        read: impl FnOnce() -> Option<T>,
+        now: &impl Fn() -> u64,
+        unit: Unit,
+        source: Source,
+        calculate: impl FnOnce(T, T, u64, u64) -> Option<Metric<f64>>,
+    ) -> Metric<f64> {
+        let Some(first) = self.value else {
+            return Metric::unavailable(unit, source, self.at);
+        };
+        let last = read();
+        let end = now();
+        last.and_then(|last| calculate(first, last, self.at, end))
+            .unwrap_or_else(|| Metric::unavailable(unit, source, end))
+    }
+}
+
 // The rate sources bracket one wait, with separate observation times and
 // failure paths. No counter data survives the end of this sample.
 fn rates(
     metrics: &mut Metrics,
     host: Option<&HostPort>,
     #[cfg(target_arch = "aarch64")] report: Option<&dyn ReportSource>,
+    now: impl Fn() -> u64,
     wait: impl FnOnce(Duration),
 ) {
     #[cfg(target_arch = "aarch64")]
-    let gpu = report.and_then(|source| Some((source, source.residency()?, unix_ms())));
-    let cpu = host.and_then(|host| Some((host, host.cpu_ticks()?, unix_ms(), Instant::now())));
+    let residency = || report.and_then(ReportSource::residency);
+    #[cfg(target_arch = "aarch64")]
+    let gpu = Baseline {
+        value: residency(),
+        at: now(),
+    };
+    #[cfg(target_arch = "aarch64")]
+    let gpu_energy = || report.and_then(ReportSource::gpu_energy);
+    #[cfg(target_arch = "aarch64")]
+    let energy = Baseline {
+        value: gpu_energy(),
+        at: now(),
+    };
+    let ticks = || host.and_then(HostPort::cpu_ticks);
+    let cpu = Baseline {
+        value: ticks(),
+        at: now(),
+    };
+    let timer = Instant::now();
     wait(SAMPLE_INTERVAL);
-    metrics.cpu_usage = cpu
-        .and_then(|(host, first, start, timer)| {
-            let last = host.cpu_ticks()?;
-            let window = SampleWindow::new(start, unix_ms(), timer.elapsed())?;
+    metrics.cpu_usage = cpu.finish(
+        ticks,
+        &now,
+        Unit::Percent,
+        Source::MachCpu,
+        |first, last, start, end| {
+            let window = SampleWindow::new(start, end, timer.elapsed())?;
             let value = super::cpu_percent(first, last)?;
             Some(Metric::measured_over(
                 value,
@@ -105,14 +152,32 @@ fn rates(
                 Source::MachCpu,
                 window,
             ))
-        })
-        .unwrap_or_else(|| Metric::unavailable(Unit::Percent, Source::MachCpu, unix_ms()));
+        },
+    );
     #[cfg(target_arch = "aarch64")]
     {
-        metrics.gpu_usage = gpu
-            .and_then(|(source, first, start)| {
-                let last = source.residency()?;
-                let end = unix_ms();
+        metrics.gpu_power = energy.finish(
+            gpu_energy,
+            &now,
+            Unit::Watts,
+            Source::MacosIoreport,
+            |first, last, start, end| {
+                let (value, elapsed) = first.watts(&last)?;
+                let window = SampleWindow::new(start, end, elapsed)?;
+                Some(Metric::estimated_over(
+                    value,
+                    Unit::Watts,
+                    Source::MacosIoreport,
+                    window,
+                ))
+            },
+        );
+        metrics.gpu_usage = gpu.finish(
+            residency,
+            &now,
+            Unit::Percent,
+            Source::MacosIoreport,
+            |first, last, start, end| {
                 let (value, elapsed) = first.percent(&last)?;
                 let window = SampleWindow::new(start, end, elapsed)?;
                 Some(Metric::measured_over(
@@ -121,10 +186,8 @@ fn rates(
                     Source::MacosIoreport,
                     window,
                 ))
-            })
-            .unwrap_or_else(|| {
-                Metric::unavailable(Unit::Percent, Source::MacosIoreport, unix_ms())
-            });
+            },
+        );
     }
 }
 
@@ -254,6 +317,7 @@ impl Collector for MacosCollector {
             host.as_ref(),
             #[cfg(target_arch = "aarch64")]
             report.as_ref().map(|r| r as &dyn ReportSource),
+            unix_ms,
             std::thread::sleep,
         );
         // SAFETY: These fixed sysctls return the corresponding SDK scalar/structure types.
@@ -328,15 +392,37 @@ mod tests {
             fn residency(&self) -> Option<crate::residency::Frame> {
                 None
             }
+            fn gpu_energy(&self) -> Option<crate::energy::GpuEnergy> {
+                None
+            }
         }
         for source in [None, Some(&Missing as &dyn ReportSource)] {
             let mut metrics = Metrics::default();
-            let mut waited = None;
-            rates(&mut metrics, None, source, |d| waited = Some(d));
-            assert_eq!(waited, Some(SAMPLE_INTERVAL));
+            let clock = std::cell::Cell::new(1000);
+            rates(
+                &mut metrics,
+                None,
+                source,
+                || clock.get(),
+                |d| {
+                    assert_eq!(d, SAMPLE_INTERVAL);
+                    clock.set(2000);
+                },
+            );
+            assert_eq!(clock.get(), 2000);
+            assert!(matches!(
+                metrics.gpu_power,
+                Metric::Unavailable {
+                    attempted_at_unix_ms: 1000,
+                    unit: Unit::Watts,
+                    source: Source::MacosIoreport,
+                    ..
+                }
+            ));
             assert!(matches!(
                 metrics.cpu_usage,
                 Metric::Unavailable {
+                    attempted_at_unix_ms: 1000,
                     source: Source::MachCpu,
                     ..
                 }
@@ -344,10 +430,105 @@ mod tests {
             assert!(matches!(
                 metrics.gpu_usage,
                 Metric::Unavailable {
+                    attempted_at_unix_ms: 1000,
                     source: Source::MacosIoreport,
                     ..
                 }
             ));
+        }
+    }
+
+    #[test]
+    fn independent_power_and_residency_share_the_wait() {
+        use crate::{
+            energy::{GpuEnergy, NANOJOULES},
+            report::{ELEMENT_BYTES, Timebase},
+            residency::{Frame, STATE_COUNT},
+        };
+        use std::cell::Cell;
+        const CLOCK: Timebase = Timebase { numer: 1, denom: 1 };
+
+        struct Synthetic {
+            time: Cell<u64>,
+            fail_power: bool,
+        }
+        impl ReportSource for Synthetic {
+            fn residency(&self) -> Option<Frame> {
+                let at = self.time.get() * 1_000_000;
+                if !self.fail_power && at > 1_000_000_000 {
+                    return None;
+                }
+                let mut raw = [0u8; ELEMENT_BYTES * STATE_COUNT];
+                for i in 0..STATE_COUNT {
+                    let entry = &mut raw[i * ELEMENT_BYTES..][..ELEMENT_BYTES];
+                    entry[16] = 2;
+                    entry[20] = STATE_COUNT as u8;
+                    entry[22] = i as u8;
+                    entry[24..32].copy_from_slice(&at.to_le_bytes());
+                    entry[32] = i as u8;
+                }
+                raw[48..56].copy_from_slice(&at.to_le_bytes());
+                Frame::decode(&raw, (1 << 56) | (1 << 48), CLOCK, at, |_, _| true)
+            }
+            fn gpu_energy(&self) -> Option<GpuEnergy> {
+                let at = self.time.get() * 1_000_000;
+                if self.fail_power && at > 1_000_000_000 {
+                    return None;
+                }
+                let mut raw = [0; ELEMENT_BYTES];
+                raw[16] = 1;
+                raw[20] = 1;
+                raw[24..32].copy_from_slice(&at.to_le_bytes());
+                raw[32..40].copy_from_slice(&(at * 2).to_le_bytes());
+                GpuEnergy::decode(&raw, NANOJOULES, [0, 0], CLOCK, at)
+            }
+        }
+        for fail_power in [true, false] {
+            let source = Synthetic {
+                time: Cell::new(1000),
+                fail_power,
+            };
+            let mut metrics = Metrics::default();
+            rates(
+                &mut metrics,
+                None,
+                Some(&source),
+                || source.time.get(),
+                |wait| {
+                    assert_eq!(wait, SAMPLE_INTERVAL);
+                    source.time.set(2000);
+                },
+            );
+            if fail_power {
+                assert!(matches!(
+                    metrics.gpu_power,
+                    Metric::Unavailable {
+                        attempted_at_unix_ms: 2000,
+                        ..
+                    }
+                ));
+                assert!(matches!(
+                    metrics.gpu_usage,
+                    Metric::Measured { value: 0.0, .. }
+                ));
+            } else {
+                assert!(matches!(
+                    metrics.gpu_usage,
+                    Metric::Unavailable {
+                        attempted_at_unix_ms: 2000,
+                        ..
+                    }
+                ));
+                assert!(matches!(
+                    metrics.gpu_power,
+                    Metric::Estimated {
+                        value: 2.0,
+                        window_start_unix_ms: Some(1000),
+                        observed_at_unix_ms: 2000,
+                        ..
+                    }
+                ));
+            }
         }
     }
 
