@@ -1,0 +1,27 @@
+# T3TH3R
+
+A local-first fleet monitor in Rust. The [README](README.md) covers what the agent reports today and what is planned. [docs/m1-accuracy.md](docs/m1-accuracy.md) covers the accuracy procedure.
+
+## Checks
+
+Run these from the repository root before you commit. They need stable Rust, Python 3.12 or later and Node.js 22 or later. Build once without `--offline` on a new machine.
+
+```sh
+npm ci --prefix scripts --ignore-scripts --no-audit --no-fund
+cargo fmt --all -- --check
+cargo build --offline --locked --workspace -j 1
+cargo clippy --offline --locked --workspace --all-targets -j 1 -- -D warnings
+cargo test --offline --locked --workspace -j 1 -- --test-threads=1
+python3 -B -m unittest discover -s scripts
+python3 -B scripts/check_blocked_sources.py
+node scripts/check_snapshot_schema.cjs
+```
+
+The schema check runs the debug binary, so build first. The [CI workflow](.github/workflows/ci.yml) runs the same checks, most of them on macOS, Windows and Linux, and adds a few that need Windows.
+
+## Fixed rules
+
+- **Documented sources only.** Never read stored Claude or Codex credentials, browser cookies or sessions. Never call private web endpoints or scrape terminal output. `scripts/check_blocked_sources.py` enforces this. If it flags your code, change the code, not the check.
+- **No elevated access.** Collectors run without root or administrator rights. Do not add a driver or a privileged helper.
+- **No real data in Git.** Keep real readings, captures, host names and other machine details out of code, tests, docs and commit messages. Tests use synthetic data.
+- **Ask first about licenses.** Get the owner's approval before you add a dependency with a non-permissive license.
