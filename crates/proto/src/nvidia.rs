@@ -14,6 +14,8 @@ const MILLIWATTS_PER_WATT: u32 = 1_000;
 pub enum Reason {
     LibraryUnavailable,
     TrustRejected,
+    SignatureUnverified,
+    DriverLoadRejected,
     DriverError,
     DeviceScope,
     SensorUnavailable,
@@ -25,9 +27,11 @@ pub enum Reason {
 
 impl Reason {
     const LOCAL: [Self; 3] = [Self::SensorUnavailable, Self::InvalidReading, Self::Timing];
-    const SHARED: [Self; 6] = [
+    const SHARED: [Self; 8] = [
         Self::LibraryUnavailable,
         Self::TrustRejected,
+        Self::SignatureUnverified,
+        Self::DriverLoadRejected,
         Self::DriverError,
         Self::DeviceScope,
         Self::Timeout,

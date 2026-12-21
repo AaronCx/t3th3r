@@ -26,6 +26,7 @@ unsafe extern "system" {
     fn GetLastError() -> u32;
     fn GetCurrentProcess() -> Handle;
     fn GetSystemDirectoryW(buffer: *mut u16, size: u32) -> u32;
+    fn GetSystemWindowsDirectoryW(buffer: *mut u16, size: u32) -> u32;
     fn GetDriveTypeW(root: *const u16) -> u32;
     fn GetModuleFileNameW(module: Handle, buffer: *mut u16, size: u32) -> u32;
     fn GetModuleHandleW(name: *const u16) -> Handle;
@@ -115,16 +116,41 @@ fn native_x64() -> bool {
     }
 }
 
-fn paths() -> Option<(String, String)> {
+struct SystemDirectory {
+    root: String,
+    system32: String,
+}
+
+fn plain_directory(attributes: u32) -> bool {
+    attributes != u32::MAX && attributes & (0x10 | 0x400) == 0x10
+}
+
+fn expected_system32(root: &str, system32: &str) -> bool {
+    system32.eq_ignore_ascii_case(&format!(r"{root}\System32"))
+}
+
+impl SystemDirectory {
+    fn native() -> Option<Self> {
+        let root = path_from(|buf, size| unsafe { GetSystemWindowsDirectoryW(buf, size) })?;
+        let system32 = path_from(|buf, size| unsafe { GetSystemDirectoryW(buf, size) })?;
+        if !native_x64()
+            || !fixed_local(&root)
+            || !expected_system32(&root, &system32)
+            || ![&root, &system32]
+                .into_iter()
+                .all(|path| plain_directory(unsafe { GetFileAttributesW(wide(path).as_ptr()) }))
+        {
+            return None;
+        }
+        Some(Self { root, system32 })
+    }
+}
+
+fn paths() -> Option<(String, SystemDirectory)> {
     let exe = module_path(null_mut())?;
     let exe = exe.strip_prefix(r"\\?\").unwrap_or(&exe);
-    let system = path_from(|buf, size| unsafe { GetSystemDirectoryW(buf, size) })?;
-    if !native_x64()
-        || !fixed_local(exe)
-        || !fixed_local(&system)
-        || !exe.to_ascii_lowercase().ends_with(".exe")
-        || !system.to_ascii_lowercase().ends_with(r"\system32")
-    {
+    let system = SystemDirectory::native()?;
+    if !fixed_local(exe) || !exe.to_ascii_lowercase().ends_with(".exe") {
         return None;
     }
     // DotLocal redirection can override even an absolute LoadLibraryEx path.
@@ -145,9 +171,10 @@ fn paths() -> Option<(String, String)> {
 /// and no inherited search paths, vendor overrides or unrelated environment.
 pub fn worker_command() -> Result<Command, Reason> {
     let (exe, system) = paths().ok_or(Reason::TrustRejected)?;
-    let (root, _) = system.rsplit_once('\\').ok_or(Reason::TrustRejected)?;
     let mut cmd = Command::new(exe);
-    cmd.current_dir(&system).env_clear().env("SystemRoot", root);
+    cmd.current_dir(&system.system32)
+        .env_clear()
+        .env("SystemRoot", system.root);
     Ok(cmd)
 }
 
@@ -211,16 +238,16 @@ impl Drop for Module {
 }
 
 impl Module {
-    fn load(path: &str) -> Result<Self, Reason> {
-        let file = wide(path);
-        let handle = unsafe { LoadLibraryExW(file.as_ptr(), null_mut(), SYSTEM32 | SIGNED_TARGET) };
+    // Take ownership of a new loader reference. Both loading paths must
+    // prove which image Windows actually mapped before resolving any export.
+    fn checked(handle: Handle, path: &str) -> Result<Self, Reason> {
         if handle.is_null() {
             // Capture the OS error before any other Win32 call. Only the
             // native test harness gets a code. Never print paths or messages.
             #[cfg(test)]
             {
                 let error = unsafe { GetLastError() };
-                eprintln!("Signed System32 load failed (Win32 {error})");
+                eprintln!("System32 load failed (Win32 {error})");
             }
             return Err(Reason::TrustRejected);
         }
@@ -259,6 +286,57 @@ fn not_loaded(name: &[u16]) -> bool {
     unsafe { GetModuleHandleW(name.as_ptr()).is_null() && GetLastError() == MOD_NOT_FOUND }
 }
 
+// Only these two Windows APIs are part of the platform trust root. This
+// boundary accepts neither caller-supplied DLL names nor selectable flags.
+// Retain both file locks until after releasing both module references.
+struct PlatformTrust {
+    wintrust: Module,
+    crypt32: Module,
+    _locks: [LockedFile; 2],
+}
+
+impl PlatformTrust {
+    fn open(system: &SystemDirectory) -> Result<Self, Reason> {
+        let names = ["wintrust.dll", "crypt32.dll"];
+        let paths = names.map(|name| format!(r"{}\{name}", system.system32));
+        let lock = |path: &str| LockedFile::open(path).map_err(|_| Reason::TrustRejected);
+        // WinTrust may itself depend on Crypt32. Lock and validate both
+        // protected system files before loading either one.
+        let locks = [lock(&paths[0])?, lock(&paths[1])?];
+        let full = paths.each_ref().map(|path| wide(path));
+        for i in 0..2 {
+            let name = wide(names[i]);
+            let existing = unsafe { GetModuleHandleW(name.as_ptr()) };
+            if existing.is_null() {
+                if unsafe { GetLastError() } != MOD_NOT_FOUND {
+                    return Err(Reason::TrustRejected);
+                }
+            } else if unsafe { GetModuleHandleW(full[i].as_ptr()) } != existing
+                || !module_path(existing).is_some_and(|s| s.eq_ignore_ascii_case(&paths[i]))
+            {
+                return Err(Reason::TrustRejected);
+            }
+        }
+        // Microsoft requires run-time linking of the WTHelper exports.
+        // Use the native Windows system directory, with no fallback search.
+        let load = |i: usize| {
+            let handle = unsafe { LoadLibraryExW(full[i].as_ptr(), null_mut(), SYSTEM32) };
+            let module = Module::checked(handle, &paths[i])?;
+            if unsafe { GetModuleHandleW(full[i].as_ptr()) } != handle
+                || unsafe { GetModuleHandleW(wide(names[i]).as_ptr()) } != handle
+            {
+                return Err(Reason::TrustRejected);
+            }
+            Ok(module)
+        };
+        Ok(Self {
+            wintrust: load(0)?,
+            crypt32: load(1)?,
+            _locks: locks,
+        })
+    }
+}
+
 pub(super) fn with_verified_driver<T>(
     read: impl FnOnce(&Module) -> Result<T, Reason>,
 ) -> Result<T, Reason> {
@@ -269,16 +347,20 @@ pub(super) fn with_verified_driver<T>(
     if unsafe { SetDefaultDllDirectories(SYSTEM32) } == 0 || !not_loaded(&name) {
         return Err(Reason::TrustRejected);
     }
-    let path = format!(r"{system}\nvml.dll");
+    let path = format!(r"{}\nvml.dll", system.system32);
     let full = wide(&path);
     let file = LockedFile::open(&path)?;
-    let wintrust = Module::load(&format!(r"{system}\wintrust.dll"))?;
-    let crypt32 = Module::load(&format!(r"{system}\crypt32.dll"))?;
-    if !authenticode::verified(&wintrust, &crypt32, &full, file.0) || !not_loaded(&name) {
+    let platform = PlatformTrust::open(&system)?;
+    if !authenticode::verified(&platform.wintrust, &platform.crypt32, &full, file.0) {
+        return Err(Reason::SignatureUnverified);
+    }
+    if !not_loaded(&name) {
         return Err(Reason::TrustRejected);
     }
-    // Keep the read lock through loading, all calls and unloading.
-    let driver = Module::load(&path)?;
+    // The third-party file additionally requires a verified NVIDIA publisher
+    // and OS load-time signature enforcement. No alternate load on failure.
+    let handle = unsafe { LoadLibraryExW(full.as_ptr(), null_mut(), SYSTEM32 | SIGNED_TARGET) };
+    let driver = Module::checked(handle, &path).map_err(|_| Reason::DriverLoadRejected)?;
     read(&driver)
 }
 
@@ -304,6 +386,20 @@ mod tests {
         assert!(path_from(|_, size| size).is_none());
         assert!(path_from(|_, _| 0).is_none());
         assert!(path_from(|_, _| 2).is_none());
+        assert!(plain_directory(0x10));
+        for invalid in [0, 0x80, 0x400, 0x410, u32::MAX] {
+            assert!(!plain_directory(invalid));
+        }
+        let root = r"C:\Windows";
+        assert!(expected_system32(root, r"C:\WINDOWS\system32"));
+        for path in [
+            r"C:\System32",
+            r"C:\Windows\SysWOW64",
+            r"C:\Windows\System32\sub",
+            r"D:\Windows\System32",
+        ] {
+            assert!(!expected_system32(root, path));
+        }
     }
 
     #[test]
@@ -312,8 +408,13 @@ mod tests {
         // local test executable must never pass the NVIDIA publisher check.
         let (exe, system) = paths().expect("trusted local test directory required");
         let file = LockedFile::open(&exe).unwrap();
-        let trust = Module::load(&format!(r"{system}\wintrust.dll")).unwrap();
-        let crypto = Module::load(&format!(r"{system}\crypt32.dll")).unwrap();
+        let platform = PlatformTrust::open(&system).unwrap();
+        let trust = &platform.wintrust;
+        let crypto = &platform.crypt32;
+        for (module, name) in [(trust, "wintrust.dll"), (crypto, "crypt32.dll")] {
+            let path = format!(r"{}\{name}", system.system32);
+            assert!(module_path(module.0).is_some_and(|s| s.eq_ignore_ascii_case(&path)));
+        }
         for name in [
             c"WinVerifyTrust",
             c"WTHelperProvDataFromStateData",
@@ -324,11 +425,6 @@ mod tests {
         }
         assert!(crypto.symbol(c"CertGetNameStringW").is_some());
         assert!(crypto.symbol(c"T3TH3R_MissingExport").is_none());
-        assert!(!authenticode::verified(
-            &trust,
-            &crypto,
-            &wide(&exe),
-            file.0
-        ));
+        assert!(!authenticode::verified(trust, crypto, &wide(&exe), file.0));
     }
 }

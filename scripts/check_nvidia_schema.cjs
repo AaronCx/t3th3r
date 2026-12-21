@@ -52,7 +52,8 @@ const fixture = {
   },
 };
 const shared = [
-  "library_unavailable", "trust_rejected", "driver_error", "device_scope", "timeout", "worker_error",
+  "library_unavailable", "trust_rejected", "signature_unverified", "driver_load_rejected",
+  "driver_error", "device_scope", "timeout", "worker_error",
 ];
 
 function unavailable(unit, reason) {
