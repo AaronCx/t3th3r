@@ -10,6 +10,25 @@ T3TH3R is an [MIT-licensed](LICENSE), local-first fleet monitor for people runni
 
 Linux metrics, inference-server adapters, the fleet dashboard and optional local routing are planned. **M1 accuracy is still open.** It requires independent comparisons with Activity Monitor and Task Manager.
 
+## Goals
+
+The plan is one dashboard that shows every machine you own, the models each one is serving and how much of your AI subscriptions you have used. **Most of this is planned.** Only the hardware readings in the table above exist today.
+
+1. One install per machine, with no required setup on a local or Tailscale network. *Planned.*
+2. Support for any inference server through adapters. *Planned.*
+3. Apple Silicon and Windows as equals, with Linux close behind. *In progress on macOS and Windows. Linux is planned.*
+4. Local hardware and cloud subscription usage side by side, read only through methods the vendors document. *Planned.*
+5. A stable, versioned API that other tools can build on. *Planned.*
+
+What should set it apart:
+
+- **Any inference server** (planned). One adapter interface, starting with oMLX, LM Studio, llama.cpp, Ollama and vLLM.
+- **Apple Silicon and Windows as equals** (in progress). Each system gets its own native collectors, not a Linux tool ported later.
+- **Local and subscription usage together** (planned). Claude and ChatGPT plan limits and API spending appear beside local tokens per second and watts.
+- **Cost per million tokens** (planned). Power use times your electricity rate, divided by tokens produced, for each machine and model. You can compare it with API list prices.
+
+Usage inside the Claude and ChatGPT apps has no documented API, so T3TH3R can only show what Claude Code and Codex report.
+
 ## Build and run
 
 From the repository root, use stable Rust with edition 2024 support. These commands run the source checkout.
@@ -112,11 +131,11 @@ python3 -B scripts/check_blocked_sources.py
 node scripts/check_snapshot_schema.cjs
 ```
 
-The Python tests cover the observer and offline comparison tools using synthetic captures. The blocked-source check scans project code and build files for known private-backend, stored-credential, browser-session and terminal-scraping references. The schema check validates a native snapshot and synthetic examples. Windows CI also checks GDI32 declarations against the installed x64 Windows SDK, runs WDDM enumeration and [checks live PDH timestamps](docs/m1-accuracy.md#windows-pdh-timestamps) against the CLI process lifetime. That timing test requires measured CPU usage and checks GPU readings when available. Enumeration can succeed without exposing an eligible GPU.
+The Python tests cover the observer and offline comparison tools using synthetic captures. The blocked-source check reads every file Git tracks, and every new file it does not ignore, and looks for known private-backend, stored-credential, browser-session and terminal-scraping references. It leaves out only itself and its own test. The schema check validates a native snapshot and synthetic examples. On the hosted Mac it also requires measured CPU usage, physical RAM and swap, and a reading for RAM used. Windows CI also checks GDI32 declarations against the installed x64 Windows SDK, runs WDDM enumeration and [checks live PDH timestamps](docs/m1-accuracy.md#windows-pdh-timestamps) against the CLI process lifetime. That timing test requires measured CPU usage and checks GPU readings when available. Enumeration can succeed without exposing an eligible GPU.
 
 ## What’s next
 
-The next gate is **within 5% of the corresponding UI readings** on both macOS and Windows. The [M1 accuracy procedure](docs/m1-accuracy.md) covers the one-terminal observer, aligned idle and steady samples, equivalent UI definitions and offline replay. Synthetic fixtures, CI and resource checks cannot establish physical accuracy.
+The next gate is **within 5% of the corresponding UI readings, plus half of the last digit the UI shows,** on both macOS and Windows. The [M1 accuracy procedure](docs/m1-accuracy.md) covers the one-terminal observer, aligned idle and steady samples, equivalent UI definitions and offline replay. Synthetic fixtures, CI and resource checks cannot establish physical accuracy.
 
 Build the agent and use the matching `scripts/capture_m1_accuracy.py` in a private terminal. On Windows, starting a new process at a Task Manager refresh can use up the entire 250 ms alignment allowance. For **CPU and GPU** the helper now prepares a separate `--once` process and its counters first. Wait for **Ready**, then press Enter at one visible refresh and again at the next. The first mark triggers real collection. Both ends of the measured window must still align within 250 ms. Windows CI [checks the timing path](docs/m1-accuracy.md#windows-observer-timing) using independent clock marks. GPU coverage requires working hardware counters.
 
@@ -124,7 +143,7 @@ The Windows Memory and temperature checks and all macOS panes still launch at th
 
 On Windows, run `py -3.12 -B scripts/capture_m1_accuracy.py --gpu-temperature` separately when Task Manager shows comparable temperatures for the full GPU set. This in-memory check takes three idle and three steady observations. The v3 comparison covers the other UI readings. It cannot certify GPU temperature. Neither Activity Monitor nor Task Manager provides a confirmed equivalent for the corresponding fan reading.
 
-After acceptance, the roadmap includes a hub and dashboard, Linux collectors and adapters for oMLX, LM Studio, llama.cpp, Ollama and vLLM. Other planned work includes optional local inference routing, vendor API spending and electricity cost estimates where measured power and throughput are available. The standalone agent has no provider or account integration. Planned subscription readings would use documented Claude Code and Codex interfaces. Direct usage from the Claude and ChatGPT apps is outside that coverage. A versioned API for optional consumers is planned for M5.
+After acceptance, the roadmap includes a hub and dashboard, Linux collectors and adapters for oMLX, LM Studio, llama.cpp, Ollama and vLLM. Other planned work includes optional local inference routing, vendor API spending and electricity cost estimates where measured power and throughput are available. The standalone agent has no provider or account integration. Planned subscription readings would use documented Claude Code and Codex interfaces. A versioned API for optional consumers is planned for M5.
 
 ## Prior art
 

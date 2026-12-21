@@ -41,6 +41,30 @@ METRICS = {
         "gpu_memory_total": ("bytes", "windows_d3dkmt"),
     },
 }
+GIB = 1024**3
+# The last digit each UI shows, in the metric's unit. Its GB is 2**30 bytes.
+# References are read off that display, so half of this step is rounding, not agent error.
+# Task Manager rounds to the nearest digit, as a real comparison showed.
+DISPLAY_STEPS = {
+    # Activity Monitor: hundredths of a percent and of a GB.
+    "macos": {
+        "cpu_usage": Fraction(1, 100),
+        "memory_total": Fraction(GIB, 100),
+        "memory_used": Fraction(GIB, 100),
+        "swap_used": Fraction(GIB, 100),
+    },
+    # Task Manager: whole percents, tenths of a GB and whole seconds.
+    "windows": {
+        "cpu_usage": Fraction(1),
+        "cpu_logical_cores": Fraction(0),  # An exact count. Nothing is rounded.
+        "uptime": Fraction(1),
+        "memory_total": Fraction(GIB, 10),
+        "memory_used": Fraction(GIB, 10),
+        "gpu_usage": Fraction(1),
+        "gpu_memory_used": Fraction(GIB, 10),
+        "gpu_memory_total": Fraction(GIB, 10),
+    },
+}
 PANES = {
     "macos": {
         "CPU": ("cpu_usage",),
@@ -76,6 +100,7 @@ class Reading:
 
 @dataclass
 class MetricResult:
+    display_step: Fraction = Fraction(0)
     counts: Counter = field(default_factory=Counter)
     max_error_percent: Fraction | None = None
     max_skew_ms: int | None = None
@@ -89,15 +114,15 @@ class MetricResult:
         self.max_skew_ms = max(self.max_skew_ms or 0, skew)
         if not aligned(agent, reference):
             return "unaligned"
-        if reference.value == 0:
+        # Exact even at the tolerance boundary and for very small readings.
+        expected = Fraction(reference.value)
+        error = abs(Fraction(agent.value) - expected)
+        passed = error <= expected * MAX_ERROR_PERCENT / 100 + self.display_step / 2
+        if expected == 0:
             self.zero_references += 1
-            self.zero_mismatches += int(agent.value != 0)
-            passed = agent.value == 0
+            self.zero_mismatches += int(not passed)
         else:
-            # Exact even at the tolerance boundary and for very small readings.
-            error = abs(Fraction(agent.value) / Fraction(reference.value) - 1) * 100
-            self.max_error_percent = max(self.max_error_percent or Fraction(0), error)
-            passed = error <= MAX_ERROR_PERCENT
+            self.max_error_percent = max(self.max_error_percent or Fraction(0), error / expected * 100)
         return "passed" if passed else "outside_tolerance"
 
     def summary(self):
@@ -309,7 +334,10 @@ def point_timing_issues(samples, platform):
 def compare(capture):
     platform = capture["platform"]
     metrics = METRICS[platform]
-    results = {scenario: {name: MetricResult() for name in metrics} for scenario in SCENARIOS}
+    results = {
+        scenario: {name: MetricResult(DISPLAY_STEPS[platform][name]) for name in metrics}
+        for scenario in SCENARIOS
+    }
     issues = []
     seen_reference_times = {name: set() for name in metrics}
     seen_agent_times = {name: set() for name in metrics}

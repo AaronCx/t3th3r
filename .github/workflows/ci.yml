@@ -2,10 +2,16 @@ name: CI
 
 on:
   push:
+    branches: [main]
   pull_request:
 
 permissions:
   contents: read
+
+# A new commit on a pull request replaces its older run. Runs on main all finish.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
 
 jobs:
   rust:
@@ -37,7 +43,14 @@ jobs:
           cmd.exe /d /c 'call "%T3TH3R_VCVARS64%" && cl.exe /nologo /std:c++17 /Zs scripts\check_windows_sdk.cpp'
       - name: Verify native WDDM enumeration
         if: runner.os == 'Windows'
-        run: cargo +stable test --locked -p t3th3r-collect-windows --lib -- --exact --ignored --nocapture kmt::tests::native_inventory
+        shell: pwsh
+        run: |
+          $test = 'kmt::tests::native_inventory'
+          $result = cargo +stable test --locked -p t3th3r-collect-windows --lib -- --exact --ignored --nocapture $test --color never
+          $code = $LASTEXITCODE
+          $result
+          # Cargo also succeeds when the name matches no test.
+          if ($code -ne 0 -or -not ($result -match '^test result: ok\. 1 passed;')) { throw 'Windows WDDM enumeration test did not run and pass' }
       - name: Verify Windows PDH collection times
         if: runner.os == 'Windows'
         shell: pwsh

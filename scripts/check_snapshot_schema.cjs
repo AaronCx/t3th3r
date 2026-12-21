@@ -38,6 +38,15 @@ const gateMetrics = {
     "gpu_usage", "gpu_memory_used", "gpu_memory_total"],
   linux: [],
 };
+// GitHub's runners can read these. A local sandbox can block swap, so they are required only there.
+const hostedStatuses = {
+  macos: {
+    cpu_usage: ["measured"],
+    memory_total: ["measured"],
+    memory_used: ["estimated", "measured"],
+    swap_used: ["measured"],
+  },
+};
 
 function readJson(args) {
   const result = spawnSync(executable, args, {
@@ -469,4 +478,10 @@ if (native.platform === "macos") {
 }
 if (supplementalCoverage.length > 0) {
   process.stdout.write(`Native ${native.platform} supplemental status: ${supplementalCoverage.join(" ")}\n`);
+}
+if (process.env.GITHUB_ACTIONS === "true") {
+  for (const [name, allowed] of Object.entries(hostedStatuses[native.platform] ?? {})) {
+    const { status } = native.metrics[name];
+    assert.ok(allowed.includes(status), `${name} is ${status} on a hosted runner, expected ${allowed.join(" or ")}`);
+  }
 }
