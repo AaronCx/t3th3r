@@ -23,7 +23,16 @@ For Windows GPU comparisons, use the **Dedicated GPU memory** row in each applic
 
 The agent queries dedicated capacity per physical GPU using WDDM 2.2 or later. A displayed zero dedicated capacity requires zero dedicated use. A missing row or unavailable counter cannot stand in for zero. The checker rejects used bytes above total bytes on either side. A single physical GPU is easiest to verify. If coverage is uncertain or you cannot see all relevant GPU panes at the same refresh, leave the GPU gate open.
 
-The macOS agent also reports awake uptime, thermal state and logical core count when available. This procedure has no confirmed equivalent numeric Activity Monitor reading for those three slots. Keep them outside the UI score and verify their units, source and status through the native snapshot checks. Unsupported slots have no value to compare.
+### Supplemental macOS checks
+
+Keep awake uptime, thermal state, logical core count, memory pressure and the GPU wired limit outside the Activity Monitor score. These slots lack an established equivalent numeric reading in that UI. The observer omits them from comparison files. Unsupported slots have no value to compare.
+
+Use `node scripts/check_snapshot_schema.cjs` after the build and dependency setup in the [README](../README.md). It checks the v1 contract and reports supplemental availability separately. For an optional local cross-check, compare the same revision's `agent --once --json` privately against read-only queries immediately before and after the run. If a signal changes during the window, leave the observation unconfirmed. Do not change settings or generate memory pressure for this check.
+
+- `/usr/sbin/sysctl -n kern.memorystatus_vm_pressure_level` returns a dispatch flag. Values 1, 2 and 4 map to `memory_pressure` levels 0, 1 and 2 respectively. Unknown or combined flags are unavailable. A thermal level of 3 is valid only for `thermal_state`.
+- On native Apple Silicon, `/usr/sbin/sysctl -n iogpu.wired_limit_mb` can expose an explicit override. Compare a positive 32-bit setting to `gpu_wired_limit` in bytes by multiplying by 1,048,576. Zero means system default and must produce no byte value, with status `unavailable` and reason `system_default`. An inaccessible or invalid setting has no reason or value. Other architectures report `unsupported`.
+
+Both signals use `macos_sysctl` and point timestamps. Agreement with the source checks the mapping only. It cannot establish effective GPU capacity, an equivalent pressure graph, or the 5% UI gate.
 
 ## Record both sides from one terminal
 

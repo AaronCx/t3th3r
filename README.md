@@ -4,7 +4,7 @@ T3TH3R is an [MIT-licensed](LICENSE), local-first fleet monitor for people runni
 
 | Platform | What the agent can report today |
 | --- | --- |
-| macOS | CPU busy percentage, logical core count, physical RAM, estimated RAM used, swap used, awake uptime and thermal state |
+| macOS | CPU busy percentage, logical core count, physical RAM, estimated RAM used, memory pressure, swap used, awake uptime, thermal state and the configured GPU wired limit on Apple Silicon |
 | Windows | CPU busy percentage, logical processor count, usable physical RAM, RAM used, uptime and, on supported WDDM hardware, GPU utilization, dedicated GPU memory used and dedicated capacity |
 | Linux | The CLI and v1 schema work. All metric slots report `unsupported`. |
 
@@ -23,7 +23,7 @@ cargo run --locked -- schema
 
 - `--once` writes one v1 snapshot to stdout and exits.
 - `--count N` takes 1 to 3600 samples in one process, sharing startup costs across the series. Use it in place of `--once`. The example emits 60 newline-delimited JSON objects and flushes each one as soon as it is ready.
-- `schema` exports the JSON Schema for an individual v1 snapshot, including valid statuses and sources for every metric on each platform.
+- `schema` exports the JSON Schema for an individual v1 snapshot, including valid statuses and sources for every metric on each platform. Use the schema from the same build. Older strict v1 validators can reject newly supported readings and the wired-limit default reason.
 
 Successive samples start roughly one second apart. The interval includes time spent collecting readings and writing output. A slow reader can extend the run. The agent collects one sample at a time, skips any extra wait after a slow sample and stops on an output error. The count limits the number of samples, without imposing a wall-clock deadline.
 
@@ -35,7 +35,7 @@ The agent stores no history. Snapshots contain a schema version, agent version, 
 | --- | --- |
 | `measured` | Value, unit, native source and observation time |
 | `estimated` | Value, unit, source of inputs and observation time |
-| `unavailable` | Unit, attempted source and attempt time. The collector could not obtain a valid reading. |
+| `unavailable` | Unit, attempted source and attempt time. No valid numeric reading is available. The macOS GPU wired limit can include a default-setting reason. |
 | `unsupported` | Unit and a null source. This platform has no collector for the metric. |
 
 Missing readings omit the value. A measured zero is a real reading. Times are Unix milliseconds. Measured `cpu_usage` and `gpu_usage` include `window_start_unix_ms` and `observed_at_unix_ms` for the start and end of the rate window. Point readings include only the observation time. An unsuccessful attempt uses `attempted_at_unix_ms`.
@@ -44,7 +44,9 @@ Missing readings omit the value. A measured zero is a real reading. Times are Un
 
 - CPU usage is the busy share of Mach CPU ticks across logical cores. RAM used estimates app memory from non-purgeable internal pages, then adds wired and physical compressor pages using the kernel page size. See [Activity Monitor memory definitions](https://support.apple.com/guide/activity-monitor/view-memory-usage-actmntr1004/mac) and [Apple’s vm_stat source](https://github.com/apple-oss-distributions/system_cmds/blob/main/vm_stat/vm_stat.c).
 - [Uptime](https://developer.apple.com/documentation/foundation/processinfo/systemuptime) counts time awake since the last restart. [Thermal state](https://developer.apple.com/documentation/foundation/processinfo/thermalstate-swift.enum) uses 0 for nominal, 1 for fair, 2 for serious and 3 for critical.
-- A sandbox can block the swap query. GPU metrics are unsupported on macOS.
+- `memory_pressure` reports the [XNU pressure signal](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/kern/kern_memorystatus_notify.c) as a level. The agent maps normal to 0, warning (including urgent) to 1 and critical to 2. Activity Monitor draws a graph. Its height and color have no numeric conversion in this agent.
+- On native Apple Silicon builds, `gpu_wired_limit` reads the [configured GPU wired memory override](https://github.com/ml-explore/mlx-lm#large-models) at `iogpu.wired_limit_mb`. Positive settings are [whole MiB](https://github.com/jundot/omlx/blob/main/omlx/process_memory_enforcer.py), reported in bytes. Zero selects the system default, so the slot is `unavailable` with `"reason": "system_default"` and no value. The effective limit may differ from a setting. The agent never substitutes [Metal’s recommended working set](https://developer.apple.com/documentation/metal/mtldevice/recommendedmaxworkingsetsize) or treats shared physical RAM as dedicated GPU capacity.
+- Both are `macos_sysctl` point readings with separate timestamps. Each adds one read per sample where supported, without another wait. These kernel and driver interfaces can change. Unknown flags, unexpected sizes and failed reads are unavailable without a reason. A sandbox can also block swap. GPU utilization and dedicated memory counters are unsupported on macOS.
 
 ### Windows
 
@@ -54,11 +56,11 @@ Missing readings omit the value. A measured zero is a real reading. Times are Un
 - PDH provides dedicated bytes in use and GPU utilization. The agent sums use across the same GPUs. For utilization it sums distinct process contributions per physical engine and reports the busiest engine. See [Microsoft’s Task Manager GPU design](https://devblogs.microsoft.com/directx/gpus-in-the-task-manager/).
 - The affected reading is unavailable if adapter coverage is incomplete, a row is invalid or duplicated, usage exceeds a known capacity, or an engine exceeds 100% beyond rounding noise of 0.000000001 percentage points. A missing capacity query alone leaves valid counters usable. PDH can omit individual processes. Confirm scope and driver support during physical validation. Windows swap is unsupported.
 
-GPU wired limit, memory pressure, power, temperature and fan speed are unsupported on all platforms in this build.
+Power, temperature in degrees and fan speed are unsupported on all platforms in this build.
 
 ## Verify the build
 
-The [CI workflow](.github/workflows/ci.yml) builds and tests on macOS, Windows and Linux. At the [initial M1 merge](https://github.com/AaronCx/t3th3r/pull/1), [all three native jobs and the blocked-source check passed](https://github.com/AaronCx/t3th3r/actions/runs/50682419380). The Windows runner exercised native CPU, memory and GPU readings. Counter availability varies by hardware, driver and permissions.
+The [CI workflow](.github/workflows/ci.yml) builds and tests on macOS, Windows and Linux. At the [initial M1 merge](https://github.com/AaronCx/t3th3r/pull/1), [all three native jobs and the blocked-source check passed](https://github.com/AaronCx/t3th3r/actions/runs/50682419380). With physical adapter checks enabled, the [Windows capacity build](https://github.com/AaronCx/t3th3r/actions/runs/50709293185) passed native tests and reported GPU utilization, dedicated use and capacity as unavailable on the hosted runner. Counter availability varies by hardware, driver and permissions.
 
 For local verification, use Python 3.12 or later and Node.js 22 or later with npm. The full sequence below uses a POSIX shell. Build once to populate the Rust dependency cache before using `--offline`. The npm command installs the locked schema validator dependencies with lifecycle scripts disabled.
 
