@@ -183,9 +183,9 @@ const invalidMacos = [
   ["unavailable uptime with reason", (s) => { s.metrics.uptime.reason = "system_default"; }],
   ["unsupported value", (s) => { s.metrics.gpu_usage.value = 0; }],
   ["source on unsupported slot", (s) => { s.metrics.gpu_usage.source = "mach_cpu"; }],
-  ["measured macOS GPU", (s) => { s.metrics.gpu_usage = { ...s.metrics.cpu_usage }; }],
+  ["measured macOS GPU with Mach CPU source", (s) => { s.metrics.gpu_usage = { ...s.metrics.cpu_usage }; }],
   ["Windows capacity on macOS", (s) => { s.metrics.gpu_memory_total = { ...windows.metrics.gpu_memory_total }; }],
-  ["unavailable macOS GPU", (s) => { s.metrics.gpu_usage = { ...s.metrics.uptime, unit: "percent" }; }],
+  ["unavailable macOS GPU with process info source", (s) => { s.metrics.gpu_usage = { ...s.metrics.uptime, unit: "percent" }; }],
 ];
 
 const invalidWindows = [
@@ -259,6 +259,71 @@ const supplementalSources = {
 
 function validateMetric(snapshot, name, metric) {
   return validate({ ...snapshot, metrics: { ...snapshot.metrics, [name]: metric } });
+}
+
+const macosGpuUsage = {
+  status: "measured", unit: "percent", source: "macos_ioreport", value: 0,
+  window_start_unix_ms: 1000, observed_at_unix_ms: 2000,
+};
+const unavailableMacosGpuUsage = {
+  status: "unavailable", unit: "percent", source: "macos_ioreport", attempted_at_unix_ms: 2000,
+};
+for (const value of [0, 42.5, 100]) {
+  assert.ok(validateMetric(defaults.macos, "gpu_usage", { ...macosGpuUsage, value }),
+    "schema rejected measured macOS GPU usage");
+}
+assert.ok(validateMetric(defaults.macos, "gpu_usage", unavailableMacosGpuUsage),
+  "schema rejected unavailable macOS GPU usage");
+const unavailableWindowsGpuUsage = { ...unavailableMacosGpuUsage, source: "windows_pdh" };
+assert.ok(validateMetric(defaults.windows, "gpu_usage", unavailableWindowsGpuUsage),
+  "schema rejected unavailable Windows GPU usage");
+
+function rejectMacosGpuUsage(metric, label) {
+  assert.ok(!validateMetric(defaults.macos, "gpu_usage", metric), `schema accepted macOS GPU usage ${label}`);
+  negativeCount += 1;
+}
+
+for (const [reading, invalidFields] of [
+  [macosGpuUsage, [
+    ["below zero", { value: -0.1 }],
+    ["above 100", { value: 100.1 }],
+    ["with a string value", { value: "0" }],
+    ["as estimated", { status: "estimated" }],
+    ["with an attempt timestamp", { attempted_at_unix_ms: 2000 }],
+  ]],
+  [unavailableMacosGpuUsage, [
+    ["with a value", { value: 0 }],
+    ["with a window start", { window_start_unix_ms: 1000 }],
+    ["with an observation time", { observed_at_unix_ms: 2000 }],
+    ["with a reason", { reason: "system_default" }],
+  ]],
+]) {
+  for (const field of Object.keys(reading)) {
+    const candidate = { ...reading };
+    delete candidate[field];
+    rejectMacosGpuUsage(candidate, `${reading.status} without ${field}`);
+  }
+  for (const [label, fields] of [
+    ["with the wrong unit", { unit: "bytes" }],
+    ["with the Windows source", { source: "windows_pdh" }],
+    ["with an unknown source", { source: "unknown" }],
+    ["with a null source", { source: null }],
+    ["with a device ID", { device_id: "synthetic" }],
+    ["with a channel ID", { channel_id: "synthetic" }],
+    ...invalidFields,
+  ]) {
+    rejectMacosGpuUsage({ ...reading, ...fields }, `${reading.status} ${label}`);
+  }
+  for (const field of Object.keys(reading).filter((name) => name.endsWith("_unix_ms"))) {
+    for (const value of [0, 1000.5, "1000"]) {
+      rejectMacosGpuUsage({ ...reading, [field]: value }, `${reading.status} with invalid ${field}`);
+    }
+  }
+  for (const platform of ["linux", "windows"]) {
+    assert.ok(!validateMetric(defaults[platform], "gpu_usage", reading),
+      `schema accepted ${reading.status} IOReport GPU usage on ${platform}`);
+    negativeCount += 1;
+  }
 }
 
 for (const [name, { platform, measuredValues, invalidValues, allowSystemDefault }] of Object.entries(supplementalMetrics)) {
@@ -342,6 +407,9 @@ process.stdout.write(`Native ${native.platform} gate status: ${coverage.join(" "
 const supplementalCoverage = Object.entries(supplementalMetrics)
   .filter(([, { platform }]) => platform === native.platform)
   .map(([name]) => `${name}=${native.metrics[name].status}`);
+if (native.platform === "macos") {
+  supplementalCoverage.push(`gpu_usage=${native.metrics.gpu_usage.status}`);
+}
 if (supplementalCoverage.length > 0) {
   process.stdout.write(`Native ${native.platform} supplemental status: ${supplementalCoverage.join(" ")}\n`);
 }

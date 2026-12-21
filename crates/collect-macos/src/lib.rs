@@ -1,6 +1,12 @@
 #[cfg(target_os = "macos")]
 mod native;
 
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+mod ioreport;
+
+#[cfg(any(all(target_os = "macos", target_arch = "aarch64"), test))]
+mod residency;
+
 #[cfg(target_os = "macos")]
 pub use native::MacosCollector;
 

@@ -25,7 +25,7 @@ The agent queries dedicated capacity per physical GPU using WDDM 2.2 or later. A
 
 ### Supplemental macOS checks
 
-Keep awake uptime, thermal state, logical core count, memory pressure and the GPU wired limit outside the Activity Monitor score. These slots lack an established equivalent numeric reading in that UI. The observer omits them from comparison files. Unsupported slots have no value to compare.
+Keep awake uptime, thermal state, logical core count, memory pressure, the GPU wired limit and GPU non-OFF residency outside the Activity Monitor score. These slots lack an established equivalent numeric reading in that UI. The observer omits them from comparison files. Unsupported slots have no value to compare.
 
 Use `node scripts/check_snapshot_schema.cjs` after the build and dependency setup in the [README](../README.md). It checks the v1 contract and reports supplemental availability separately. For an optional local cross-check, compare the same revision's `agent --once --json` privately against read-only queries immediately before and after the run. If a signal changes during the window, leave the observation unconfirmed. Do not change settings or generate memory pressure for this check.
 
@@ -33,6 +33,16 @@ Use `node scripts/check_snapshot_schema.cjs` after the build and dependency setu
 - On native Apple Silicon, `/usr/sbin/sysctl -n iogpu.wired_limit_mb` can expose an explicit override. Compare a positive 32-bit setting to `gpu_wired_limit` in bytes by multiplying by 1,048,576. Zero means system default and must produce no byte value, with status `unavailable` and reason `system_default`. An inaccessible or invalid setting has no reason or value. Other architectures report `unsupported`.
 
 Both signals use `macos_sysctl` and point timestamps. Agreement with the source checks the mapping only. It cannot establish effective GPU capacity, an equivalent pressure graph, or the 5% UI gate.
+
+#### GPU residency on native Apple Silicon
+
+The v1 `gpu_usage` field with source `macos_ioreport` measures non-OFF residency. Windows measures busiest GPU engine utilization. Treat the two percentages separately. [Activity Monitor GPU History](https://support.apple.com/guide/activity-monitor/view-gpu-activity-actm9329b315/mac) and process percentages have no verified numeric equivalence to this IOReport channel. Even 100% residency cannot establish compute saturation or justify workload placement.
+
+1. Run the schema check above to see the supplemental status. For a brief private timing check, run `cargo run --locked -- agent --count 2 --json` and inspect the two windows locally. Use the same build for the schema and agent. Keep output private.
+2. Require two measured readings with source `macos_ioreport`, unit `percent`, values from 0 through 100, increasing timestamps and nonoverlapping windows. The collector requires 750–1500 ms of monotonic elapsed time. An unavailable or partial pair leaves this check incomplete. A duration or status check cannot establish accuracy.
+3. For an independent source audit, match a single `GPU Stats` / `GPU Performance States` / `GPUPH` channel in the request, subscription and both samples. Require the same provider, channel, unit and all 16 states in order. Divide the sum of `P1` through `P15` tick differences by the total difference including `OFF`, then multiply by 100. Exclude resets and zero totals. Do not retain channel or provider identifiers.
+
+[Apple’s state reporter](https://github.com/apple-oss-distributions/xnu/blob/main/iokit/Kernel/IOStateReporter.cpp) can refresh one state while others keep older timestamps. The newest update must be within 20 ms of each read. A state gaining ticks must have an update after the start of the window. At each update, the cumulative duration of states updated by that time must fit the elapsed interval with a tolerance of 2% of the full read interval. The sum of state durations must agree with the read interval and the interval between newest updates to within 2% of the read interval. This internal consistency check is separate from the 5% UI criterion. Report missing, unsupported or invalid readings separately, without substituting zero.
 
 ### Supplemental Windows GPU temperature
 
