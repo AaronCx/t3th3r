@@ -176,19 +176,21 @@ pub(super) fn busiest_engine<'a>(
         if !contributions.insert((process_id, engine)) {
             return None;
         }
-        let usage = usage.filter(|usage| (0.0..=100.0).contains(usage))?;
+        let usage = usage.filter(|usage| usage.is_finite() && *usage >= 0.0)?;
         *engine_usage.entry(engine).or_insert(0.0) += usage;
     }
     if adapters.len() != inventory.devices.len() {
         return None;
     }
     // Processes share each engine. Different engines can run in parallel.
-    // Allow only floating-point summation noise above 100 percentage points.
-    const ROUNDING_EPSILON: f64 = 1e-9;
+    // Windows books work when it ends, so a busy engine can pass 100% for one
+    // window. By default it resets a GPU after two seconds without progress.
+    // Work of that length ending in a one-second window is the credible limit.
+    const LONGEST_CREDIBLE: f64 = 300.0;
     engine_usage
         .into_values()
         .reduce(f64::max)
-        .filter(|&usage| usage <= 100.0 + ROUNDING_EPSILON)
+        .filter(|&usage| usage <= LONGEST_CREDIBLE)
         .map(|usage| usage.min(100.0))
 }
 
@@ -554,7 +556,7 @@ mod tests {
             busiest_engine(&inventory(&[(1, 1)]), [(engine, Some(0.0))]),
             Some(0.0)
         );
-        for invalid in [None, Some(f64::NAN), Some(-2.0), Some(120.0)] {
+        for invalid in [None, Some(f64::NAN), Some(f64::INFINITY), Some(-2.0)] {
             assert_eq!(
                 busiest_engine(
                     &inventory(&[(1, 1)]),
@@ -577,19 +579,21 @@ mod tests {
     }
 
     #[test]
-    fn load_rejects_impossible_totals_beyond_rounding_noise() {
+    fn a_saturated_engine_reads_100_instead_of_disappearing() {
         let first = "pid_1_luid_0x0_0x1_phys_0_eng_0_engtype_3D";
         let second = "pid_2_luid_0x0_0x1_phys_0_eng_0_engtype_3D";
-        let sum = |other| {
-            busiest_engine(
-                &inventory(&[(1, 1)]),
-                [(first, Some(80.0)), (second, Some(other))],
-            )
-        };
-        assert_eq!(sum(20.0), Some(100.0));
-        assert_eq!(sum(20.0 + 1e-12), Some(100.0));
-        assert_eq!(sum(20.0 + 1e-6), None);
-        assert_eq!(sum(60.0), None);
+        let sum =
+            |a, b| busiest_engine(&inventory(&[(1, 1)]), [(first, Some(a)), (second, Some(b))]);
+        assert_eq!(sum(80.0, 19.5), Some(99.5));
+        assert_eq!(sum(80.0, 20.0), Some(100.0));
+        // Measured on a graphics card that ran a language model.
+        assert_eq!(sum(99.9, 0.142537), Some(100.0));
+        // One process alone can pass 100, when long work ends in this window.
+        assert_eq!(sum(120.0, 0.0), Some(100.0));
+        assert_eq!(sum(200.0, 100.0), Some(100.0));
+        // More than the longest work Windows allows is a broken counter.
+        assert_eq!(sum(200.0, 100.1), None);
+        assert_eq!(sum(1e12, 0.0), None);
     }
 
     #[test]
