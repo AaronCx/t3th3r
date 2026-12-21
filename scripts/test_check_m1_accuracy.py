@@ -1,3 +1,4 @@
+from decimal import Decimal, ROUND_HALF_UP
 import json
 from pathlib import Path
 import subprocess
@@ -15,8 +16,63 @@ NEW_METRICS = (
 )
 
 
+GIB = 1024**3
+# What each UI shows, stated here independently of the checker.
+SHOWN_PERCENT = {"macos": Decimal("0.01"), "windows": Decimal(1)}
+SHOWN_BYTES = {"macos": Decimal("0.01") * GIB, "windows": Decimal("0.1") * GIB}
+
+
 def fixture(platform="macos"):
     return (FIXTURES / f"{platform}-synthetic.json").read_bytes()
+
+
+def shown(value, step):
+    return (value / step).to_integral_value(rounding=ROUND_HALF_UP) * step
+
+
+def perfect_capture(platform, rows=60):
+    """An agent with no error at all, next to references rounded the way the UI shows them."""
+    def percent(value):
+        if platform == "macos":
+            # Activity Monitor shows Idle. The observer enters 100 minus that number.
+            return 100 - shown(100 - value, SHOWN_PERCENT[platform])
+        return shown(value, SHOWN_PERCENT[platform])
+
+    def amount(value):
+        return int(shown(Decimal(value), SHOWN_BYTES[platform]).to_integral_value(rounding=ROUND_HALF_UP))
+
+    template = json.loads(fixture(platform))["samples"][0]
+    samples = []
+    for index in range(rows):
+        sample = json.loads(json.dumps(template))
+        sample["scenario"] = "idle" if index < rows // 2 else "steady"
+        busy = Decimal(index) * Decimal("0.137")
+        total = 16 * GIB - 87_654_321
+        used = 3 * GIB + index * 45_678_901
+        truth = {"cpu_usage": busy, "memory_total": total, "memory_used": used}
+        reference = {"cpu_usage": percent(busy), "memory_total": amount(total), "memory_used": amount(used)}
+        if platform == "macos":
+            truth["swap_used"] = index * 1_234_567
+            reference["swap_used"] = amount(truth["swap_used"])
+        else:
+            # The observer enters usable capacity minus Available, both as displayed.
+            reference["memory_used"] = amount(total) - amount(total - used)
+            truth["gpu_usage"] = busy / 3
+            truth["gpu_memory_used"] = index * 12_345_678
+            truth["gpu_memory_total"] = 12 * GIB - 98_765_432
+            reference["gpu_usage"] = percent(truth["gpu_usage"])
+            for name in ("gpu_memory_used", "gpu_memory_total"):
+                reference[name] = amount(truth[name])
+        for side, values in (("agent", truth), ("reference", reference)):
+            for name, metric in sample[side].items():
+                if name in values:
+                    value = values[name]
+                    metric["value"] = float(value) if isinstance(value, Decimal) else value
+                for field in ("observed_at_unix_ms", "window_start_unix_ms"):
+                    if field in metric:
+                        metric[field] += index * 3000
+        samples.append(sample)
+    return {"version": CAPTURE_VERSION, "platform": platform, "evidence": "synthetic", "samples": samples}
 
 
 class AccuracyCheckTests(unittest.TestCase):
@@ -104,15 +160,45 @@ class AccuracyCheckTests(unittest.TestCase):
                 report = self.check_capture(capture, 2)
                 self.assertIn("unexpected agent metric status", report)
 
-    def test_exact_five_percent_limits_and_extra_pair(self):
-        capture = fixture().replace(b'"value": 5.25', b'"value": 4.75', 1)
+    def test_a_perfect_agent_whose_references_are_rounded_like_the_display_passes(self):
+        for platform in ("macos", "windows"):
+            with self.subTest(platform=platform):
+                report = self.check_capture(perfect_capture(platform), 0)
+                self.assertIn("PASS", report)
+                self.assertNotIn("issue=", report)
+
+    def test_display_rounding_does_not_excuse_a_real_error(self):
+        for platform, name, agent, reference in (
+            ("macos", "cpu_usage", 5.3, 5), ("macos", "cpu_usage", 0.006, 0),
+            ("macos", "memory_total", 17 * GIB, 16 * GIB), ("macos", "memory_used", 6 * GIB, 8 * GIB),
+            ("macos", "swap_used", 6 * 1024**2, 0),
+            ("windows", "cpu_usage", 5.8, 5), ("windows", "cpu_usage", 46.9, 50),
+            ("windows", "cpu_logical_cores", 9, 8), ("windows", "uptime", 107, 100),
+            ("windows", "memory_total", 17 * GIB, 16 * GIB), ("windows", "memory_used", 6 * GIB, 8 * GIB),
+            ("windows", "gpu_usage", 0.51, 0), ("windows", "gpu_usage", 1.6, 1), ("windows", "gpu_usage", 0, 1),
+            ("windows", "gpu_memory_used", 3 * GIB // 5, GIB // 2),
+            ("windows", "gpu_memory_total", 11 * GIB, 12 * GIB),
+        ):
+            with self.subTest(platform=platform, name=name, agent=agent, reference=reference):
+                capture = perfect_capture(platform)
+                sample = capture["samples"][0]
+                sample["agent"][name]["value"] = agent
+                sample["reference"][name]["value"] = reference
+                report = self.check_capture(capture, 1)
+                self.assertIn(f"sample=1 metric={name} issue=outside_tolerance", report)
+                self.assertIn("issues outside_tolerance=1\n", report)
+
+    def test_exact_percent_limits_and_extra_pair(self):
+        # 5% of 5 is 0.25. Half of a hundredth, the last digit shown, adds 0.005.
+        capture = fixture().replace(b'"value": 5.25', b'"value": 4.745', 1)
         self.check_capture(capture, 0)
-        for number in (b"4.7499999999999999999", b"5.2500000000000000001"):
+        self.check_capture(capture.replace(b'"value": 4.745', b'"value": 5.255', 1), 0)
+        for number in (b"4.7449999999999999999", b"5.2550000000000000001"):
             with self.subTest(number=number):
-                out_of_tolerance = capture.replace(b'"value": 4.75', b'"value": ' + number, 1)
+                out_of_tolerance = capture.replace(b'"value": 4.745', b'"value": ' + number, 1)
                 report = self.check_capture(out_of_tolerance, 1)
                 self.assertIn("idle cpu_usage passed=2 outside_tolerance=1", report)
-                self.assertIn("max_error_pct=5.00001 ", report)
+                self.assertIn("max_error_pct=5.10001 ", report)
                 self.assertIn("sample=1 metric=cpu_usage issue=outside_tolerance", report)
 
         capture = json.loads(fixture())
@@ -128,26 +214,29 @@ class AccuracyCheckTests(unittest.TestCase):
         self.assertIn("idle cpu_usage passed=3 outside_tolerance=1", report)
         self.assertIn("idle cpu_pairs=4 required=3", report)
 
-    def test_zero_reference_and_subnormal_percent(self):
-        capture = fixture("windows").replace(b'"value": 0, "unit": "percent", "source"',
-                                              b'"value": 5e-324, "unit": "percent", "source"', 1)
-        report = self.check_capture(capture, 1)
-        self.assertIn("idle gpu_usage passed=2 outside_tolerance=1", report)
-        self.assertIn("max_error_pct=n/a zero_references=3 zero_mismatches=1", report)
+    def test_zero_percent_reference_allows_half_a_displayed_percent(self):
+        for number, misses in ((b"5e-324", 0), (b"0.5", 0), (b"0.5000000000000000001", 1)):
+            with self.subTest(number=number):
+                capture = fixture("windows").replace(
+                    b'"value": 0, "unit": "percent", "source"',
+                    b'"value": ' + number + b', "unit": "percent", "source"', 1)
+                report = self.check_capture(capture, misses)
+                self.assertIn(f"idle gpu_usage passed={3 - misses} outside_tolerance={misses}", report)
+                self.assertIn(f"max_error_pct=n/a zero_references=3 zero_mismatches={misses}", report)
 
-    def test_gpu_capacity_zero_reference_requires_exact_zero(self):
+    def test_gpu_capacity_zero_reference_allows_half_a_displayed_tenth_of_a_gb(self):
         capture = json.loads(fixture("windows"))
         for sample in capture["samples"][:3]:
             for side in ("agent", "reference"):
                 sample[side]["gpu_memory_used"]["value"] = 0
                 sample[side]["gpu_memory_total"]["value"] = 0
-        for value, exit_code in ((0, 0), (1, 1)):
+        for value, misses in ((0, 0), (53_687_091, 0), (53_687_092, 1)):
             with self.subTest(value=value):
                 capture["samples"][0]["agent"]["gpu_memory_total"]["value"] = value
-                report = self.check_capture(capture, exit_code)
+                report = self.check_capture(capture, misses)
                 line = next(line for line in report.splitlines() if line.startswith("idle gpu_memory_total "))
-                self.assertIn(f"passed={3 - value} outside_tolerance={value}", line)
-                self.assertIn(f"max_error_pct=n/a zero_references=3 zero_mismatches={value}", line)
+                self.assertIn(f"passed={3 - misses} outside_tolerance={misses}", line)
+                self.assertIn(f"max_error_pct=n/a zero_references=3 zero_mismatches={misses}", line)
 
     def test_mixed_timing_and_accuracy_problems_are_diagnosed_separately(self):
         capture = json.loads(fixture())
@@ -275,14 +364,21 @@ class AccuracyCheckTests(unittest.TestCase):
                         report = self.check_capture(capture, 3)
                         self.assertIn(f"sample=1 metric={name} issue={status}", report)
 
-    def test_new_metrics_use_exact_relative_tolerance(self):
+    def test_new_metrics_use_the_exact_tolerance(self):
+        # Largest whole difference allowed: 5% of the reference plus half of the last digit shown.
+        # The processor count is shown exactly, so it gets no rounding allowance.
+        limits = {
+            "swap_used": (100 * GIB, 5_374_077_829), "gpu_memory_total": (100 * GIB, 5_422_396_211),
+            "uptime": (110, 6), "cpu_logical_cores": (110, 5),
+        }
         for platform, name in NEW_METRICS:
-            for value, exit_code in ((95, 0), (105, 0), (94, 1), (106, 1)):
-                with self.subTest(name=name, value=value):
+            reference, limit = limits[name]
+            for difference, exit_code in ((-limit, 0), (limit, 0), (-limit - 1, 1), (limit + 1, 1)):
+                with self.subTest(name=name, difference=difference):
                     capture = json.loads(fixture(platform))
                     sample = capture["samples"][0]
-                    sample["agent"][name]["value"] = value
-                    sample["reference"][name]["value"] = 100
+                    sample["agent"][name]["value"] = reference + difference
+                    sample["reference"][name]["value"] = reference
                     if name == "gpu_memory_total":
                         for side in ("agent", "reference"):
                             sample[side]["gpu_memory_used"]["value"] = 90

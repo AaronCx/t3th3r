@@ -102,7 +102,7 @@ py -3.12 -B scripts/capture_m1_accuracy.py --gpu-temperature
 
 1. In Task Manager → Performance, confirm you can observe the main GPU temperature in °C for **all** eligible physical render GPUs at the same refresh. Exclude software and display-only adapters. A memory temperature, hot spot, limit or the busiest GPU alone cannot establish the maximum main sensor reading. If the definitions or coverage are unclear, leave this comparison incomplete.
 2. Type `yes` only after confirming coverage. Mark two successive refreshes with Enter as in the core procedure. Enter the highest applicable temperature at the second refresh as a number with at most one decimal place. Use `?` for uncertainty. The agent accepts 0.1–200 °C and records a `windows_d3dkmt` point reading. Its timestamp is the end of the query pass. Driver caching and UI rounding can affect agreement.
-3. Complete three idle and three steady observations. Each refresh interval must be 750–1,500 ms, point skew at most 500 ms, with at least 750 ms between observations on each side even across scenarios. Every aligned pair must meet the inclusive 5% rule. Retain misses and timing problems privately.
+3. Complete three idle and three steady observations. Each refresh interval must be 750–1,500 ms, point skew at most 500 ms, with at least 750 ms between observations on each side even across scenarios. Every aligned pair must meet the inclusive 5% rule without a display allowance. Whole degrees round by less than 5% above 10 °C. Retain misses and timing problems privately.
 
 This Windows-only mode runs in memory and cannot be combined with `--save`. Terminal input may remain in scrollback. A late input or collection error returns `INVALID` (exit 2) and reports the counts already collected, including prior misses. Retain the separate summary, revision, UI definitions and cadence privately.
 
@@ -160,7 +160,20 @@ Mark two consecutive refreshes independently and record the values at the second
 
 The checker requires 750–1,500 ms rate windows on both sides and at most 250 ms skew at each endpoint. Point observations allow up to 500 ms skew. Consecutive observations of the same point metric must be at least 750 ms apart on each side, including across scenarios. Within a single pane, all point readings and any rate's end must fit in a 500 ms span. These checks apply independently to the agent and UI. Separate panes may use separate runs.
 
-Overlapping rate windows, reused observations, insufficient spacing or excessive pane skew make the capture incomplete. Every supplied comparable reading must be within 5% relative error of its reference, inclusive. A zero reference requires a zero reading. No fixed percentage-point or UI rounding allowance is applied. Record unavailability explicitly.
+Overlapping rate windows, reused observations, insufficient spacing or excessive pane skew make the capture incomplete. Record unavailability explicitly.
+
+Every supplied comparable reading must be within **5% of its reference plus half of the last digit the UI shows**, inclusive. The UI rounds its numbers, so without the second part an agent with no error would fail at idle: a true 1.4% is shown as 1%. A zero reference passes only within half a display step.
+
+| UI | Readings | Last digit shown | Allowance on top of 5% |
+| --- | --- | --- | --- |
+| Activity Monitor | `cpu_usage` | 0.01% | 0.005 percentage points |
+| Activity Monitor | `memory_total`, `memory_used`, `swap_used` | 0.01 GB | 0.005 GB |
+| Task Manager | `cpu_usage`, `gpu_usage` | 1% | 0.5 percentage points |
+| Task Manager | `memory_total`, `memory_used`, `gpu_memory_used`, `gpu_memory_total` | 0.1 GB | 0.05 GB |
+| Task Manager | `uptime` | 1 second | 0.5 seconds |
+| Task Manager | `cpu_logical_cores` | Exact count | None |
+
+GB here means 2^30 bytes. The checker holds these steps as fixed constants and applies the allowance once per pair. They stay the same when the UI shows a small amount in a smaller unit. A reference calculated from two displayed numbers, such as RAM used on Windows or memory across two GPUs, can miss through rounding alone when it is below 1 GB.
 
 ## Capture format and tool
 
@@ -181,14 +194,14 @@ Get-Content -Raw -Encoding utf8 tests/fixtures/m1-accuracy/windows-synthetic.jso
 
 For authorized local measurements use the private physical capture's path in place of the fixture. Exit codes are `0` for a complete pass, `1` for complete evidence outside tolerance, `2` for invalid input or a collection error, and `3` for incomplete evidence, including missing availability, counts or timing.
 
-The report shows counts for each metric and scenario. `max_error_pct` is the largest aligned relative error with a nonzero reference, rounded **up** to six significant digits for display. The decision uses exact ratios. `n/a` means no such comparison. Zero references and mismatches have separate counts. `max_skew_ms` is the largest absolute endpoint or point difference across available pairs, including mistimed pairs. The first 32 issues identify the one-based sample row, metric and reason. All issues count toward the result. When completeness and accuracy both fail, the result is incomplete and the aligned misses remain visible.
+The report shows counts for each metric and scenario. `max_error_pct` is the largest aligned relative error with a nonzero reference, rounded **up** to six significant digits for display. The decision uses exact fractions. On a small reading `max_error_pct` can exceed 5 in a passing report, because the display allowance covers the difference. `n/a` means no such comparison. Zero references and those missed by more than half a display step have separate counts. `max_skew_ms` is the largest absolute endpoint or point difference across available pairs, including mistimed pairs. The first 32 issues identify the one-based sample row, metric and reason. All issues count toward the result. When completeness and accuracy both fail, the result is incomplete and the aligned misses remain visible.
 
 | Bundled synthetic capture | Rows | Metric pairs | Worst aligned error | Maximum skew | Expected exit |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | macOS | 6 | 24 | 5% | 100 ms | 0 |
 | Windows | 6 | 48 | 5% | 100 ms | 0 |
 
-The Windows fixture includes three exact zero-reference GPU comparisons. Both fixtures exercise the inclusive upper limit for CPU. Neither establishes hardware accuracy.
+The Windows fixture includes three exact zero-reference GPU comparisons. Both fixtures include CPU readings that are exactly 5% off. Neither establishes hardware accuracy.
 
 ## Evidence to retain
 
