@@ -635,7 +635,7 @@ mod tests {
     }
 
     #[test]
-    fn uptime_includes_time_asleep() {
+    fn uptime_matches_the_continuous_clock() {
         unsafe extern "C" {
             fn mach_continuous_time() -> u64;
             fn mach_timebase_info(info: *mut [u32; 2]) -> libc::kern_return_t;
