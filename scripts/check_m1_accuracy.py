@@ -44,6 +44,7 @@ METRICS = {
 GIB = 1024**3
 # The last digit each UI shows, in the metric's unit. Its GB is 2**30 bytes.
 # References are read off that display, so half of this step is rounding, not agent error.
+# This assumes the UI rounds to the nearest digit. No real comparison has confirmed that yet.
 DISPLAY_STEPS = {
     # Activity Monitor: hundredths of a percent and of a GB.
     "macos": {

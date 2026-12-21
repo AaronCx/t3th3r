@@ -173,7 +173,11 @@ Every supplied comparable reading must be within **5% of its reference plus half
 | Task Manager | `uptime` | 1 second | 0.5 seconds |
 | Task Manager | `cpu_logical_cores` | Exact count | None |
 
-GB here means 2^30 bytes. The checker holds these steps as fixed constants and applies the allowance once per pair. They stay the same when the UI shows a small amount in a smaller unit. A reference calculated from two displayed numbers, such as RAM used on Windows or memory across two GPUs, can miss through rounding alone when it is below 1 GB.
+GB here means 2^30 bytes. The checker holds these steps as fixed constants and applies the allowance once per pair. They stay the same when the UI shows a small amount in a smaller unit.
+
+**Rounding to the nearest digit is an assumption until a real comparison confirms it.** It matters most in Task Manager, which shows whole percents. If it cuts digits off instead, a true 1.9% is shown as 1%, and an agent with no error can miss at low load. Check this in the first real Windows comparison. Agent percentages that sit up to one point above the reference and almost never below it point to cut-off digits. In that case, correct the rule before you judge the misses.
+
+A reference calculated from two displayed numbers, such as RAM used on Windows or memory across two GPUs, can miss through rounding alone when it is below 1 GB.
 
 ## Capture format and tool
 
