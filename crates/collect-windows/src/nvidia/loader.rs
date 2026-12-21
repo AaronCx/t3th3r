@@ -4,7 +4,7 @@
 use super::authenticode;
 use std::ffi::{CStr, c_char, c_void};
 use std::process::Command;
-use std::ptr::{null, null_mut, without_provenance_mut};
+use std::ptr::{null_mut, without_provenance_mut};
 use t3th3r_proto::nvidia::Reason;
 
 pub(super) type Handle = *mut c_void;
@@ -70,7 +70,17 @@ fn path_from(read: impl FnOnce(*mut u16, u32) -> u32) -> Option<String> {
 }
 
 fn module_path(module: Handle) -> Option<String> {
-    path_from(|buf, len| unsafe { GetModuleFileNameW(module, buf, len) })
+    path_from(|buf, len| {
+        let n = unsafe { GetModuleFileNameW(module, buf, len) };
+        #[cfg(test)]
+        if n == 0 {
+            let error = unsafe { GetLastError() };
+            eprintln!("Module name unavailable (Win32 {error})");
+        } else if n >= len {
+            eprintln!("Module name truncated");
+        }
+        n
+    })
 }
 
 fn fixed_local(path: &str) -> bool {
@@ -205,10 +215,26 @@ impl Module {
         let file = wide(path);
         let handle = unsafe { LoadLibraryExW(file.as_ptr(), null_mut(), SYSTEM32 | SIGNED_TARGET) };
         if handle.is_null() {
+            // Capture the OS error before any other Win32 call. Only the
+            // native test harness gets a code. Never print paths or messages.
+            #[cfg(test)]
+            {
+                let error = unsafe { GetLastError() };
+                eprintln!("Signed System32 load failed (Win32 {error})");
+            }
             return Err(Reason::TrustRejected);
         }
         let module = Self(handle);
-        if !module_path(handle).is_some_and(|s| s.eq_ignore_ascii_case(path)) {
+        let loaded = module_path(handle);
+        if !loaded
+            .as_ref()
+            .is_some_and(|s| s.eq_ignore_ascii_case(path))
+        {
+            #[cfg(test)]
+            match loaded {
+                Some(_) => eprintln!("Loaded module path mismatch"),
+                None => eprintln!("No valid loaded module path"),
+            }
             return Err(Reason::TrustRejected);
         }
         Ok(module)
