@@ -156,6 +156,56 @@ fn parse_engine(name: &str) -> Option<(u32, Engine)> {
     Some((process_id, Engine { adapter, index }))
 }
 
+/// How long one process has kept one GPU engine busy, and when that was read.
+/// Both are in units of 100 ns.
+#[derive(Clone, Copy)]
+pub(super) struct EngineTime {
+    pub running: i64,
+    pub at: i64,
+}
+
+pub(super) type EngineTimes = Vec<(String, Option<EngineTime>)>;
+
+/// The percentage of the time between two refreshes that each row was busy.
+pub(super) fn engine_shares<'a>(
+    before: &EngineTimes,
+    after: &'a EngineTimes,
+) -> Option<Vec<(&'a str, Option<f64>)>> {
+    let earlier: HashMap<&str, Option<EngineTime>> = before
+        .iter()
+        .map(|(name, time)| (name.as_str(), *time))
+        .collect();
+    let started = before
+        .iter()
+        .filter_map(|(_, time)| Some(time.as_ref()?.at));
+    let started = started.min()?;
+    let share = |name: &str, now: EngineTime| {
+        let then = match earlier.get(name) {
+            Some(time) => (*time)?,
+            // The process began to use the GPU after the first refresh.
+            None => EngineTime {
+                running: 0,
+                at: started,
+            },
+        };
+        // A smaller total belongs to a new process that got the same number.
+        let base = if now.running < then.running {
+            0
+        } else {
+            then.running
+        };
+        let busy = now.running.checked_sub(base)?;
+        let elapsed = now.at.checked_sub(then.at).filter(|&time| time > 0)?;
+        Some(busy as f64 / elapsed as f64 * 100.0)
+    };
+    Some(
+        after
+            .iter()
+            .map(|(name, now)| (name.as_str(), now.and_then(|now| share(name, now))))
+            .collect(),
+    )
+}
+
 pub(super) fn busiest_engine<'a>(
     inventory: &Inventory,
     readings: impl IntoIterator<Item = (&'a str, Option<f64>)>,
@@ -576,6 +626,66 @@ mod tests {
             ),
             None
         );
+    }
+
+    const SECOND: i64 = 10_000_000;
+
+    fn times(at: i64, rows: &[(&str, i64)]) -> EngineTimes {
+        rows.iter()
+            .map(|&(name, running)| (name.to_owned(), Some(EngineTime { running, at })))
+            .collect()
+    }
+
+    #[test]
+    fn a_share_is_busy_time_over_elapsed_time() {
+        let before = times(5 * SECOND, &[("a", 100), ("b", 7), ("ended", 3)]);
+        let after = times(7 * SECOND, &[("b", 7), ("a", SECOND + 100)]);
+        assert_eq!(
+            engine_shares(&before, &after),
+            Some(vec![("b", Some(0.0)), ("a", Some(50.0))])
+        );
+    }
+
+    #[test]
+    fn a_process_that_starts_in_the_window_counts_from_zero() {
+        let before = times(SECOND, &[("a", 40), ("reused", 9 * SECOND)]);
+        let after = times(
+            2 * SECOND,
+            &[("a", 40), ("new", SECOND / 4), ("reused", SECOND / 2)],
+        );
+        assert_eq!(
+            engine_shares(&before, &after),
+            Some(vec![
+                ("a", Some(0.0)),
+                ("new", Some(25.0)),
+                ("reused", Some(50.0))
+            ])
+        );
+    }
+
+    #[test]
+    fn a_row_that_failed_in_either_refresh_has_no_share() {
+        let good = |at| times(at, &[("a", 1), ("b", 1)]);
+        for broken in 0..2 {
+            let mut refreshes = [good(SECOND), good(2 * SECOND)];
+            refreshes[broken][1].1 = None;
+            assert_eq!(
+                engine_shares(&refreshes[0], &refreshes[1]),
+                Some(vec![("a", Some(0.0)), ("b", None)])
+            );
+        }
+    }
+
+    #[test]
+    fn shares_need_a_first_refresh_and_elapsed_time() {
+        let rows = |at| times(at, &[("a", 1)]);
+        assert_eq!(engine_shares(&times(0, &[]), &rows(SECOND)), None);
+        for (start, end) in [(SECOND, SECOND), (SECOND, 1), (i64::MIN, i64::MAX)] {
+            assert_eq!(
+                engine_shares(&rows(start), &rows(end)),
+                Some(vec![("a", None)])
+            );
+        }
     }
 
     #[test]
