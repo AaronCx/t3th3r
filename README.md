@@ -5,7 +5,7 @@ T3TH3R is an [MIT-licensed](LICENSE), local-first fleet monitor for people runni
 | Platform | What the agent can report today |
 | --- | --- |
 | macOS | CPU busy percentage, logical core count, physical RAM, estimated RAM used, memory pressure, swap used, awake uptime and thermal state. On native Apple Silicon, GPU non-OFF residency, estimated GPU watts, the configured GPU wired limit and system fan speed |
-| Windows | CPU busy percentage, logical processor count, usable physical RAM, RAM used, uptime and, on supported WDDM hardware, busiest GPU engine utilization, dedicated memory used and capacity, main GPU temperature and main GPU fan speed. Native x64 builds also offer a separate, opt-in NVIDIA device temperature and power report. |
+| Windows | CPU busy percentage, logical processor count, usable physical RAM, RAM used, uptime and, on supported WDDM hardware, busiest GPU engine utilization, dedicated memory used and capacity, main GPU temperature and main GPU fan speed. Native x64 builds also include an experimental NVIDIA report. Live NVML temperature and power readings remain unverified. |
 | Linux | The CLI and v1 schema work. All metric slots report `unsupported`. |
 
 Linux metrics, inference-server adapters, the fleet dashboard and optional local routing are planned. **M1 accuracy is still open.** It requires independent comparisons with Activity Monitor and Task Manager.
@@ -97,23 +97,47 @@ The WDDM power field is in tenths of a percent. The Windows v1 snapshot keeps `g
 
 #### Optional NVIDIA device report on Windows
 
-Use a trusted local build on **native x64 Windows** with an installed [NVIDIA DCH driver](https://docs.nvidia.com/deploy/nvml-api/latest/nvml-api-reference.html). The first command prints the separate schema on any platform. The second opts into one driver query pass. **Getting a device handle can wake a GPU or a linked peer.** Keep output private.
+**Experimental.** Tests cover the report format and cases where the agent withholds values. We have yet to verify live temperature or power readings through this path on any Windows system.
+
+The separate `schema --nvidia` command works on every platform. The one-shot report requires a trusted local build on **native x64 Windows** and targets the System32 layout of an installed [NVIDIA DCH driver](https://docs.nvidia.com/deploy/nvml-api/latest/nvml-api-reference.html). NVIDIA documents limited NVML support for some GPUs. **Getting a device handle can wake a GPU or a linked peer.** Keep output private.
 
 ```powershell
 .\target\debug\t3th3r.exe schema --nvidia
 .\target\debug\t3th3r.exe agent --nvidia --once --json
 ```
 
-The `nvidia_telemetry` v1 report targets a `single_nvml_device`. Both [NVML v2 counts](https://docs.nvidia.com/deploy/nvml-api/latest/api/group__nvmlDeviceQueries.html) must equal one, before and after the reads. The agent uses one handle for both sensors. A hybrid PC can have other GPUs outside this scope. There is no adapter identifier, DXGI index mapping, all-GPU maximum or system total. Never combine this value with WDDM readings to estimate host power.
+Exit code 0 means the agent wrote a report. **Check each status.** Even a verified publisher signature cannot guarantee a successful load. In this synthetic example, the signed load failed or the agent could not confirm the loaded path. The agent stopped before calling NVML. Both fields omit the value. The example uses an invented timestamp and extra line breaks for readability. The CLI writes one line.
+
+```json
+{
+  "kind": "nvidia_telemetry",
+  "version": 1,
+  "agent_version": "0.1.0",
+  "platform": "windows",
+  "scope": "single_nvml_device",
+  "metrics": {
+    "temperature": {
+      "status": "unavailable", "unit": "celsius", "source": "windows_nvml",
+      "attempted_at_unix_ms": 1000, "reason": "driver_load_rejected"
+    },
+    "power": {
+      "status": "unavailable", "unit": "watts", "source": "windows_nvml",
+      "attempted_at_unix_ms": 1000, "reason": "driver_load_rejected"
+    }
+  }
+}
+```
+
+The `nvidia_telemetry` v1 report targets a `single_nvml_device`. The scope names the intended target even when enumeration never ran. For a measurement, both [NVML v2 counts](https://docs.nvidia.com/deploy/nvml-api/latest/api/group__nvmlDeviceQueries.html) must equal one, before and after the reads. The agent uses one handle for both sensors. A hybrid PC can have other GPUs outside this scope. There is no adapter identifier, DXGI index mapping, all-GPU maximum or system total. Never combine this value with WDDM readings to estimate host power.
 
 | `windows_nvml` metric | Meaning |
 | --- | --- |
 | `temperature` | GPU die temperature in whole °C. The agent uses `nvmlDeviceGetTemperatureV` or the older `nvmlDeviceGetTemperature` only when the newer export is absent. |
 | `power` | GPU and associated circuitry including memory, in watts from `nvmlDeviceGetPowerUsage` milliwatts. NVML reports a one-second average on Ampere except GA100 and on newer GPUs, and instantaneous power on GA100 and older GPUs. |
 
-Check each status even on exit code 0. A `measured` timestamp marks retrieval. Sensor age and the precise averaging window are unknown. A missing sensor can leave the other available. A failed trust check, ambiguous device count, driver failure or timeout leaves both `unavailable` with a reason and no value. Fan percentage cannot supply RPM. This command has no fan field, `--count` or observer mode. Ordinary snapshots and comparisons never load NVML.
+A `measured` timestamp marks retrieval. Sensor age and the precise averaging window are unknown. A missing sensor can leave the other available. A failed trust check, ambiguous device count, driver failure or timeout leaves both `unavailable` with a reason and no value. Fan percentage cannot supply RPM. This command has no fan field, `--count` or observer mode. Ordinary snapshots and comparisons never load NVML.
 
-Windows and its protected System32 copies of WinTrust and Crypt32 supply the trust APIs. Only the installed System32 `nvml.dll` is eligible for the driver call. The worker requires [cache-only Windows trust verification](https://learn.microsoft.com/en-us/windows/win32/api/wintrust/ns-wintrust-wintrust_data) of its embedded NVIDIA signature and separately requires Windows to enforce the signature at load time. Either check can prevent a reading. There is no alternate path, download, elevation, driver configuration or control operation. The one-shot command incurs a second process and driver startup. See [verification, limits and failure reasons](docs/m1-accuracy.md#optional-nvidia-device-report).
+Windows and its protected System32 copies of WinTrust and Crypt32 supply the trust APIs. Only the installed System32 `nvml.dll` is eligible for the driver call. The worker requires [cache-only Windows trust verification](https://learn.microsoft.com/en-us/windows/win32/api/wintrust/ns-wintrust-wintrust_data) of its embedded NVIDIA signature and separately requires Windows to enforce the signature at load time. Either check can prevent a reading. There is no alternate path, download, elevation, driver configuration or control operation. The one-shot command starts a second process and can incur driver startup costs. See [verification, limits and failure reasons](docs/m1-accuracy.md#optional-nvidia-device-report).
 
 ## Verify the build
 

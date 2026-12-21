@@ -1,7 +1,9 @@
 // Check the exported schemas with synthetic data only.
 const assert = require("node:assert/strict");
 const { spawnSync } = require("node:child_process");
+const { readFileSync } = require("node:fs");
 const { join } = require("node:path");
+const { isDeepStrictEqual } = require("node:util");
 const Ajv2020 = require("ajv/dist/2020");
 
 const executable = join(
@@ -70,6 +72,23 @@ function reject(candidate, label, validator = validate) {
   negativeCount += 1;
 }
 
+function readExample() {
+  const readme = readFileSync(join(__dirname, "..", "README.md"), "utf8");
+  const sections = readme.split(/^#### Optional NVIDIA device report on Windows\r?$/m);
+  assert.ok(sections.length === 2, "expected one README section for the NVIDIA report");
+  const section = sections[1].split(/^#{1,4} /m, 1)[0];
+  const examples = [...section.matchAll(/^```json\r?\n([\s\S]*?)^```\r?$/gm)];
+  assert.ok(examples.length === 1, "expected one NVIDIA JSON example");
+  try {
+    return JSON.parse(examples[0][1]);
+  } catch {
+    throw new Error("invalid NVIDIA example JSON");
+  }
+}
+
+const example = readExample();
+assert.ok(validate(example), "schema rejected the README example");
+reject(example, "the NVIDIA README example in the legacy schema", validateLegacy);
 assert.ok(validate(fixture), "schema rejected a measured report");
 for (const reason of shared) {
   const failure = { ...fixture, metrics: {
@@ -77,6 +96,9 @@ for (const reason of shared) {
     power: unavailable("watts", reason),
   } };
   assert.ok(validate(failure), "schema rejected a request-wide failure");
+  if (reason === "driver_load_rejected") {
+    assert.ok(isDeepStrictEqual(example, failure), "expected the fixed synthetic load rejection in the README");
+  }
   for (const other of [...shared, "sensor_unavailable"]) {
     if (other === reason) continue;
     reject({ ...fixture, metrics: { ...failure.metrics, power: unavailable("watts", other) } },
