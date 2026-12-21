@@ -156,12 +156,10 @@ class GuardTests(unittest.TestCase):
             with self.subTest(source=source):
                 self.assertEqual(scan({"crates/hub/src/fixture.rs": source}), [])
 
-    def test_skips_only_the_listed_documents_and_the_check_itself(self):
-        skipped = (
-            "README.md", "CLAUDE.md", "LICENSE", "docs/usage.md", "docs/guides/usage.md",
-            "scripts/check_blocked_sources.py", "scripts/test_check_blocked_sources.py",
-        )
+    def test_skips_only_the_check_and_its_test(self):
+        skipped = ("scripts/check_blocked_sources.py", "scripts/test_check_blocked_sources.py")
         checked = (
+            "README.md", "CLAUDE.md", "LICENSE", "docs/usage.md", "docs/guides/usage.md",
             "crates/README.md", "crates/usage/docs/usage.md", "docs/example.sh", "web/LICENSE",
             "crates/check_blocked_sources.py", "Cargo.lock", "scripts/package-lock.json",
         )

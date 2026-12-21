@@ -53,12 +53,9 @@ RULES = {
         r"|/(?:usage|status)['\"]?[ \t]*\|[ \t]*(?:claude|codex)\b", re.I
     ),
 }
-# The only files left out, along with Markdown under docs/. They name the
-# blocked sources in order to forbid them. Never skip by folder name or file type.
-NOT_CHECKED = {
-    "CLAUDE.md", "LICENSE", "README.md",
-    "scripts/check_blocked_sources.py", "scripts/test_check_blocked_sources.py",
-}
+# The only files left out. They name the blocked sources in order to forbid them.
+# Never skip by folder name or file type.
+NOT_CHECKED = {"scripts/check_blocked_sources.py", "scripts/test_check_blocked_sources.py"}
 MAX_FILE_BYTES = 2 * 1024 * 1024
 MAX_REPORTS = 50
 
@@ -76,15 +73,10 @@ def project_files(root):
     return os.fsdecode(result.stdout).rstrip("\0").split("\0")
 
 
-def is_checked(relative):
-    is_document = relative.parts[0] == "docs" and relative.suffix == ".md"
-    return not is_document and relative.as_posix() not in NOT_CHECKED
-
-
 def check(root, files=None):
     violations = []
     for relative in sorted(map(Path, project_files(root) if files is None else files)):
-        if not is_checked(relative):
+        if relative.as_posix() in NOT_CHECKED:
             continue
         path = root / relative
         if any(is_linked(root / parent) for parent in relative.parents):
