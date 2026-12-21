@@ -36,6 +36,7 @@ pub enum Source {
     MachVm,
     MacosSysctl,
     MacosProcessInfo,
+    MacosIoreport,
     WindowsPdh,
     WindowsD3dkmt,
     WindowsMemory,
@@ -186,7 +187,7 @@ metric_slots! {
     memory_pressure: u64 => Level, Macos(MacosSysctl, Pressure);
     swap_used: u64 => Bytes, Macos(MacosSysctl, Measured);
     uptime: u64 => Seconds, Macos(MacosProcessInfo, Measured), Windows(WindowsTickCount, Measured);
-    gpu_usage: f64 => Percent, Windows(WindowsPdh, Rate);
+    gpu_usage: f64 => Percent, Macos(MacosIoreport, Rate), Windows(WindowsPdh, Rate);
     gpu_memory_used: u64 => Bytes, Windows(WindowsPdh, Measured);
     gpu_memory_total: u64 => Bytes, Windows(WindowsD3dkmt, Measured);
     gpu_wired_limit: u64 => Bytes, Macos(MacosSysctl, ConfiguredWiredLimit);
@@ -310,11 +311,28 @@ fn metric_schema(
 }
 
 fn platform_schema(platform: Platform) -> Value {
+    let mut metrics = metrics_schema(platform);
+    let gpu = &mut metrics["properties"]["gpu_usage"];
+    match platform {
+        Platform::Macos => {
+            gpu["title"] = json!("GPU non-OFF residency");
+            gpu["description"] = json!(
+                "Percentage of the measured window spent in non-OFF Apple GPU performance states. This does not measure engine utilization or compute saturation. It cannot establish spare capacity or justify workload placement."
+            );
+        }
+        Platform::Windows => {
+            gpu["title"] = json!("Busiest GPU engine utilization");
+            gpu["description"] = json!(
+                "Highest utilization percentage of any physical GPU engine over the measured window. The busiest engine may serve graphics, video or other work. Do not compare with macOS non-OFF residency. This cannot establish compute saturation or justify workload placement."
+            );
+        }
+        Platform::Linux => {}
+    }
     json!({
         "type": "object",
         "properties": {
             "platform": {"const": platform},
-            "metrics": metrics_schema(platform)
+            "metrics": metrics
         }
     })
 }
@@ -340,6 +358,29 @@ pub fn schema() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exported_schema_distinguishes_gpu_measurements_and_placement_limits() {
+        let exported = schema();
+        let gpu = |platform: &str| {
+            let branch = exported["oneOf"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|b| b["properties"]["platform"]["const"] == platform)
+                .unwrap();
+            &branch["properties"]["metrics"]["properties"]["gpu_usage"]
+        };
+        let mac = gpu("macos");
+        let windows = gpu("windows");
+        assert_eq!(mac["title"], "GPU non-OFF residency");
+        assert_eq!(windows["title"], "Busiest GPU engine utilization");
+        for description in [mac, windows].map(|g| g["description"].as_str().unwrap()) {
+            assert!(description.contains("non-OFF"));
+            assert!(description.contains("compute saturation"));
+            assert!(description.contains("workload placement"));
+        }
+    }
 
     #[test]
     fn schema_and_default_slots_match() {

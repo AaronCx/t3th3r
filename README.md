@@ -4,8 +4,8 @@ T3TH3R is an [MIT-licensed](LICENSE), local-first fleet monitor for people runni
 
 | Platform | What the agent can report today |
 | --- | --- |
-| macOS | CPU busy percentage, logical core count, physical RAM, estimated RAM used, memory pressure, swap used, awake uptime, thermal state and the configured GPU wired limit on Apple Silicon |
-| Windows | CPU busy percentage, logical processor count, usable physical RAM, RAM used, uptime and, on supported WDDM hardware, GPU utilization, dedicated memory used and capacity, main GPU temperature and fan speed |
+| macOS | CPU busy percentage, logical core count, physical RAM, estimated RAM used, memory pressure, swap used, awake uptime and thermal state. On native Apple Silicon, GPU non-OFF residency and the configured GPU wired limit |
+| Windows | CPU busy percentage, logical processor count, usable physical RAM, RAM used, uptime and, on supported WDDM hardware, busiest GPU engine utilization, dedicated memory used and capacity, main GPU temperature and fan speed |
 | Linux | The CLI and v1 schema work. All metric slots report `unsupported`. |
 
 Linux metrics, inference-server adapters, the fleet dashboard and optional local routing are planned. **M1 accuracy is still open.** It requires independent comparisons with Activity Monitor and Task Manager.
@@ -40,13 +40,23 @@ The agent stores no history. Snapshots contain a schema version, agent version, 
 
 Missing readings omit the value. A measured zero is a real reading. Times are Unix milliseconds. Measured `cpu_usage` and `gpu_usage` include `window_start_unix_ms` and `observed_at_unix_ms` for the start and end of the rate window. Point readings include only the observation time. An unsuccessful attempt uses `attempted_at_unix_ms`.
 
+**Check the platform and source before using `gpu_usage`.** On macOS, 100% non-OFF residency means the GPU spent the full window in a performance state. Even light work can keep it there. On Windows, 100% means the busiest engine was fully utilized, which could be a video or graphics engine. Neither establishes compute saturation, spare capacity or a basis for workload placement. Do not rank machines by comparing these percentages. The exported schema describes both meanings.
+
 ### macOS
 
 - CPU usage is the busy share of Mach CPU ticks across logical cores. RAM used estimates app memory from non-purgeable internal pages, then adds wired and physical compressor pages using the kernel page size. See [Activity Monitor memory definitions](https://support.apple.com/guide/activity-monitor/view-memory-usage-actmntr1004/mac) and [Apple’s vm_stat source](https://github.com/apple-oss-distributions/system_cmds/blob/main/vm_stat/vm_stat.c).
 - [Uptime](https://developer.apple.com/documentation/foundation/processinfo/systemuptime) counts time awake since the last restart. [Thermal state](https://developer.apple.com/documentation/foundation/processinfo/thermalstate-swift.enum) uses 0 for nominal, 1 for fair, 2 for serious and 3 for critical.
 - `memory_pressure` reports the [XNU pressure signal](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/kern/kern_memorystatus_notify.c) as a level. The agent maps normal to 0, warning (including urgent) to 1 and critical to 2. Activity Monitor draws a graph. Its height and color have no numeric conversion in this agent.
 - On native Apple Silicon builds, `gpu_wired_limit` reads the [configured GPU wired memory override](https://github.com/ml-explore/mlx-lm#large-models) at `iogpu.wired_limit_mb`. Positive settings are [whole MiB](https://github.com/jundot/omlx/blob/main/omlx/process_memory_enforcer.py), reported in bytes. Zero selects the system default, so the slot is `unavailable` with `"reason": "system_default"` and no value. The effective limit may differ from a setting. The agent never substitutes [Metal’s recommended working set](https://developer.apple.com/documentation/metal/mtldevice/recommendedmaxworkingsetsize) or treats shared physical RAM as dedicated GPU capacity.
-- Both are `macos_sysctl` point readings with separate timestamps. Each adds one read per sample where supported, without another wait. These kernel and driver interfaces can change. Unknown flags, unexpected sizes and failed reads are unavailable without a reason. A sandbox can also block swap. GPU utilization and dedicated memory counters are unsupported on macOS.
+- Memory pressure and the wired limit are `macos_sysctl` point readings with separate timestamps. Each adds one read per sample where supported, without another wait. These kernel and driver interfaces can change. Unknown flags, unexpected sizes and failed reads are unavailable without a reason. A sandbox can also block swap. Dedicated GPU memory counters are unsupported on macOS.
+
+#### Apple Silicon GPU residency
+
+Native Apple Silicon builds use the private system IOReport interface (`macos_ioreport`). The agent measures the percentage of [GPU state time](https://github.com/apple-oss-distributions/xnu/blob/main/iokit/IOKit/IOReportTypes.h) outside `OFF`, without weighting by clock frequency. It requests one GPU performance channel per command. Two reads per sample share the CPU wait and have their own timestamps. The agent starts no extra process and requests no elevated access.
+
+For recurring samples, use one `--count` command. From launch through the first output, the agent can exceed its 1% CPU budget on one core. This interval includes startup and subscription setup. The `cpu_usage` metric reports system activity over a separate window. Repeating `--once` pays this startup cost every time. Check sustained CPU usage and peak memory over a full series, including startup.
+
+The collector requires one `GPUPH` channel with `OFF` followed by `P1` through `P15`. A missing interface, denied access, partial subscription, unknown layout, stale or inconsistent counters, or a clock discontinuity leaves the reading `unavailable`. Zero requires a valid interval entirely in `OFF`. Other Mac architectures report `unsupported`. The [validation procedure](docs/m1-accuracy.md) explains why this field is outside the Activity Monitor comparison.
 
 ### Windows
 

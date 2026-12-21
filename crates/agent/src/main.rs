@@ -85,12 +85,11 @@ fn main() -> ExitCode {
             };
             #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
             {
-                write_samples(
-                    io::stdout().lock(),
-                    count,
-                    &NativeCollector,
-                    wait_for_next_sample,
-                )
+                #[cfg(target_os = "macos")]
+                let collector = NativeCollector::default();
+                #[cfg(not(target_os = "macos"))]
+                let collector = NativeCollector;
+                write_samples(io::stdout().lock(), count, &collector, wait_for_next_sample)
             }
             #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
             {

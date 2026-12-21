@@ -3,10 +3,18 @@ use std::mem::{MaybeUninit, size_of};
 use std::ptr;
 use std::time::{Duration, Instant};
 use t3th3r_proto::v1::{
-    Collector, Metric, Platform, SAMPLE_INTERVAL, SampleWindow, Snapshot, Source, Unit, unix_ms,
+    Collector, Metric, Metrics, Platform, SAMPLE_INTERVAL, SampleWindow, Snapshot, Source, Unit,
+    unix_ms,
 };
 
-pub struct MacosCollector;
+#[cfg(target_arch = "aarch64")]
+use crate::ioreport::{IoReport, ReportSource};
+
+#[derive(Default)]
+pub struct MacosCollector {
+    #[cfg(target_arch = "aarch64")]
+    report: std::cell::OnceCell<Option<IoReport>>,
+}
 
 unsafe extern "C" {
     fn host_page_size(host: libc::mach_port_t, size: *mut libc::vm_size_t) -> libc::kern_return_t;
@@ -72,22 +80,51 @@ impl HostPort {
         let result = unsafe { host_page_size(self.0, &mut size) };
         (result == libc::KERN_SUCCESS && size > 0).then_some(size as u64)
     }
+}
 
-    fn cpu_usage(&self) -> Option<Metric<f64>> {
-        let start_ticks = self.cpu_ticks()?;
-        let start_ms = unix_ms();
-        let timer = Instant::now();
-        std::thread::sleep(SAMPLE_INTERVAL);
-        let end_ticks = self.cpu_ticks()?;
-        let end_ms = unix_ms();
-        let window = SampleWindow::new(start_ms, end_ms, timer.elapsed())?;
-        let usage = super::cpu_percent(start_ticks, end_ticks)?;
-        Some(Metric::measured_over(
-            usage,
-            Unit::Percent,
-            Source::MachCpu,
-            window,
-        ))
+// The rate sources bracket one wait, with separate observation times and
+// failure paths. No counter data survives the end of this sample.
+fn rates(
+    metrics: &mut Metrics,
+    host: Option<&HostPort>,
+    #[cfg(target_arch = "aarch64")] report: Option<&dyn ReportSource>,
+    wait: impl FnOnce(Duration),
+) {
+    #[cfg(target_arch = "aarch64")]
+    let gpu = report.and_then(|source| Some((source, source.residency()?, unix_ms())));
+    let cpu = host.and_then(|host| Some((host, host.cpu_ticks()?, unix_ms(), Instant::now())));
+    wait(SAMPLE_INTERVAL);
+    metrics.cpu_usage = cpu
+        .and_then(|(host, first, start, timer)| {
+            let last = host.cpu_ticks()?;
+            let window = SampleWindow::new(start, unix_ms(), timer.elapsed())?;
+            let value = super::cpu_percent(first, last)?;
+            Some(Metric::measured_over(
+                value,
+                Unit::Percent,
+                Source::MachCpu,
+                window,
+            ))
+        })
+        .unwrap_or_else(|| Metric::unavailable(Unit::Percent, Source::MachCpu, unix_ms()));
+    #[cfg(target_arch = "aarch64")]
+    {
+        metrics.gpu_usage = gpu
+            .and_then(|(source, first, start)| {
+                let last = source.residency()?;
+                let end = unix_ms();
+                let (value, elapsed) = first.percent(&last)?;
+                let window = SampleWindow::new(start, end, elapsed)?;
+                Some(Metric::measured_over(
+                    value,
+                    Unit::Percent,
+                    Source::MacosIoreport,
+                    window,
+                ))
+            })
+            .unwrap_or_else(|| {
+                Metric::unavailable(Unit::Percent, Source::MacosIoreport, unix_ms())
+            });
     }
 }
 
@@ -210,10 +247,15 @@ impl Collector for MacosCollector {
         let mut snapshot = Snapshot::new(Platform::Macos);
         let metrics = &mut snapshot.metrics;
         let host = HostPort::open();
-        metrics.cpu_usage = host
-            .as_ref()
-            .and_then(HostPort::cpu_usage)
-            .unwrap_or_else(|| Metric::unavailable(Unit::Percent, Source::MachCpu, unix_ms()));
+        #[cfg(target_arch = "aarch64")]
+        let report = self.report.get_or_init(IoReport::open);
+        rates(
+            metrics,
+            host.as_ref(),
+            #[cfg(target_arch = "aarch64")]
+            report.as_ref().map(|r| r as &dyn ReportSource),
+            std::thread::sleep,
+        );
         // SAFETY: These fixed sysctls return the corresponding SDK scalar/structure types.
         let total = || unsafe { sysctl::<u64>(c"hw.memsize") }.filter(|&value| value > 0);
         metrics.memory_total = measured(total, Unit::Bytes, Source::MacosSysctl);
@@ -278,6 +320,36 @@ impl Collector for MacosCollector {
 mod tests {
     use super::*;
     use t3th3r_proto::v1::UnavailableReason;
+
+    #[test]
+    fn blocked_sources_share_one_wait_and_never_invent_a_zero() {
+        struct Missing;
+        impl ReportSource for Missing {
+            fn residency(&self) -> Option<crate::residency::Frame> {
+                None
+            }
+        }
+        for source in [None, Some(&Missing as &dyn ReportSource)] {
+            let mut metrics = Metrics::default();
+            let mut waited = None;
+            rates(&mut metrics, None, source, |d| waited = Some(d));
+            assert_eq!(waited, Some(SAMPLE_INTERVAL));
+            assert!(matches!(
+                metrics.cpu_usage,
+                Metric::Unavailable {
+                    source: Source::MachCpu,
+                    ..
+                }
+            ));
+            assert!(matches!(
+                metrics.gpu_usage,
+                Metric::Unavailable {
+                    source: Source::MacosIoreport,
+                    ..
+                }
+            ));
+        }
+    }
 
     #[test]
     fn only_the_default_setting_gets_a_default_reason() {

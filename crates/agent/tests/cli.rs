@@ -135,6 +135,17 @@ fn assert_snapshot(snapshot: &Value, schema: &Value) {
     assert!(metrics["memory_pressure"]["status"] == "unsupported");
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     {
+        let gpu = &metrics["gpu_usage"];
+        assert!(gpu["source"] == "macos_ioreport" && gpu["unit"] == "percent");
+        if gpu["status"] == "measured" {
+            assert!(
+                gpu["value"]
+                    .as_f64()
+                    .is_some_and(|x| (0.0..=100.0).contains(&x))
+            );
+        } else {
+            assert!(gpu["status"] == "unavailable");
+        }
         let wired = &metrics["gpu_wired_limit"];
         assert!(wired["source"] == "macos_sysctl" && wired["unit"] == "bytes");
         if wired["status"] == "measured" {
@@ -146,6 +157,11 @@ fn assert_snapshot(snapshot: &Value, schema: &Value) {
     }
     #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
     assert!(metrics["gpu_wired_limit"]["status"] == "unsupported");
+    #[cfg(not(any(
+        target_os = "windows",
+        all(target_os = "macos", target_arch = "aarch64")
+    )))]
+    assert!(metrics["gpu_usage"]["status"] == "unsupported");
     #[cfg(target_os = "windows")]
     for (name, source) in [
         ("cpu_usage", "windows_pdh"),
