@@ -1,5 +1,5 @@
 {
-  "version": 2,
+  "version": 3,
   "platform": "windows",
   "evidence": "synthetic",
   "samples": [
@@ -12,7 +12,8 @@
         "memory_total": {"status": "measured", "value": 17179869184, "unit": "bytes", "source": "windows_memory", "observed_at_unix_ms": 1700000001000},
         "memory_used": {"status": "measured", "value": 8062115020, "unit": "bytes", "source": "windows_memory", "observed_at_unix_ms": 1700000001000},
         "gpu_usage": {"status": "measured", "value": 0, "unit": "percent", "source": "windows_pdh", "observed_at_unix_ms": 1700000002500, "window_start_unix_ms": 1700000001500},
-        "gpu_memory_used": {"status": "measured", "value": 508000000, "unit": "bytes", "source": "windows_pdh", "observed_at_unix_ms": 1700000002500}
+        "gpu_memory_used": {"status": "measured", "value": 508000000, "unit": "bytes", "source": "windows_pdh", "observed_at_unix_ms": 1700000002500},
+        "gpu_memory_total": {"status": "measured", "value": 4294967296, "unit": "bytes", "source": "windows_d3dkmt", "observed_at_unix_ms": 1700000002500}
       },
       "reference": {
         "cpu_usage": {"value": 5, "unit": "percent", "observed_at_unix_ms": 1700000001100, "window_start_unix_ms": 1700000000100},
@@ -21,7 +22,8 @@
         "memory_total": {"value": 17179869184, "unit": "bytes", "observed_at_unix_ms": 1700000001100},
         "memory_used": {"value": 8100000000, "unit": "bytes", "observed_at_unix_ms": 1700000001100},
         "gpu_usage": {"value": 0, "unit": "percent", "observed_at_unix_ms": 1700000002600, "window_start_unix_ms": 1700000001600},
-        "gpu_memory_used": {"value": 500000000, "unit": "bytes", "observed_at_unix_ms": 1700000002600}
+        "gpu_memory_used": {"value": 500000000, "unit": "bytes", "observed_at_unix_ms": 1700000002600},
+        "gpu_memory_total": {"value": 4294967296, "unit": "bytes", "observed_at_unix_ms": 1700000002600}
       }
     },
     {
@@ -33,7 +35,8 @@
         "memory_total": {"status": "measured", "value": 17179869184, "unit": "bytes", "source": "windows_memory", "observed_at_unix_ms": 1700000004000},
         "memory_used": {"status": "measured", "value": 8062115020, "unit": "bytes", "source": "windows_memory", "observed_at_unix_ms": 1700000004000},
         "gpu_usage": {"status": "measured", "value": 0, "unit": "percent", "source": "windows_pdh", "observed_at_unix_ms": 1700000005500, "window_start_unix_ms": 1700000004500},
-        "gpu_memory_used": {"status": "measured", "value": 508000000, "unit": "bytes", "source": "windows_pdh", "observed_at_unix_ms": 1700000005500}
+        "gpu_memory_used": {"status": "measured", "value": 508000000, "unit": "bytes", "source": "windows_pdh", "observed_at_unix_ms": 1700000005500},
+        "gpu_memory_total": {"status": "measured", "value": 4294967296, "unit": "bytes", "source": "windows_d3dkmt", "observed_at_unix_ms": 1700000005500}
       },
       "reference": {
         "cpu_usage": {"value": 5, "unit": "percent", "observed_at_unix_ms": 1700000004100, "window_start_unix_ms": 1700000003100},
@@ -42,7 +45,8 @@
         "memory_total": {"value": 17179869184, "unit": "bytes", "observed_at_unix_ms": 1700000004100},
         "memory_used": {"value": 8100000000, "unit": "bytes", "observed_at_unix_ms": 1700000004100},
         "gpu_usage": {"value": 0, "unit": "percent", "observed_at_unix_ms": 1700000005600, "window_start_unix_ms": 1700000004600},
-        "gpu_memory_used": {"value": 500000000, "unit": "bytes", "observed_at_unix_ms": 1700000005600}
+        "gpu_memory_used": {"value": 500000000, "unit": "bytes", "observed_at_unix_ms": 1700000005600},
+        "gpu_memory_total": {"value": 4294967296, "unit": "bytes", "observed_at_unix_ms": 1700000005600}
       }
     },
     {
@@ -54,7 +58,8 @@
         "memory_total": {"status": "measured", "value": 17179869184, "unit": "bytes", "source": "windows_memory", "observed_at_unix_ms": 1700000007000},
         "memory_used": {"status": "measured", "value": 8062115020, "unit": "bytes", "source": "windows_memory", "observed_at_unix_ms": 1700000007000},
         "gpu_usage": {"status": "measured", "value": 0, "unit": "percent", "source": "windows_pdh", "observed_at_unix_ms": 1700000008500, "window_start_unix_ms": 1700000007500},
-        "gpu_memory_used": {"status": "measured", "value": 508000000, "unit": "bytes", "source": "windows_pdh", "observed_at_unix_ms": 1700000008500}
+        "gpu_memory_used": {"status": "measured", "value": 508000000, "unit": "bytes", "source": "windows_pdh", "observed_at_unix_ms": 1700000008500},
+        "gpu_memory_total": {"status": "measured", "value": 4294967296, "unit": "bytes", "source": "windows_d3dkmt", "observed_at_unix_ms": 1700000008500}
       },
       "reference": {
         "cpu_usage": {"value": 5, "unit": "percent", "observed_at_unix_ms": 1700000007100, "window_start_unix_ms": 1700000006100},
@@ -63,7 +68,8 @@
         "memory_total": {"value": 17179869184, "unit": "bytes", "observed_at_unix_ms": 1700000007100},
         "memory_used": {"value": 8100000000, "unit": "bytes", "observed_at_unix_ms": 1700000007100},
         "gpu_usage": {"value": 0, "unit": "percent", "observed_at_unix_ms": 1700000008600, "window_start_unix_ms": 1700000007600},
-        "gpu_memory_used": {"value": 500000000, "unit": "bytes", "observed_at_unix_ms": 1700000008600}
+        "gpu_memory_used": {"value": 500000000, "unit": "bytes", "observed_at_unix_ms": 1700000008600},
+        "gpu_memory_total": {"value": 4294967296, "unit": "bytes", "observed_at_unix_ms": 1700000008600}
       }
     },
     {
@@ -75,7 +81,8 @@
         "memory_total": {"status": "measured", "value": 17179869184, "unit": "bytes", "source": "windows_memory", "observed_at_unix_ms": 1700000010000},
         "memory_used": {"status": "measured", "value": 8062115020, "unit": "bytes", "source": "windows_memory", "observed_at_unix_ms": 1700000010000},
         "gpu_usage": {"status": "measured", "value": 70, "unit": "percent", "source": "windows_pdh", "observed_at_unix_ms": 1700000011500, "window_start_unix_ms": 1700000010500},
-        "gpu_memory_used": {"status": "measured", "value": 508000000, "unit": "bytes", "source": "windows_pdh", "observed_at_unix_ms": 1700000011500}
+        "gpu_memory_used": {"status": "measured", "value": 508000000, "unit": "bytes", "source": "windows_pdh", "observed_at_unix_ms": 1700000011500},
+        "gpu_memory_total": {"status": "measured", "value": 4294967296, "unit": "bytes", "source": "windows_d3dkmt", "observed_at_unix_ms": 1700000011500}
       },
       "reference": {
         "cpu_usage": {"value": 54, "unit": "percent", "observed_at_unix_ms": 1700000010100, "window_start_unix_ms": 1700000009100},
@@ -84,7 +91,8 @@
         "memory_total": {"value": 17179869184, "unit": "bytes", "observed_at_unix_ms": 1700000010100},
         "memory_used": {"value": 8100000000, "unit": "bytes", "observed_at_unix_ms": 1700000010100},
         "gpu_usage": {"value": 72, "unit": "percent", "observed_at_unix_ms": 1700000011600, "window_start_unix_ms": 1700000010600},
-        "gpu_memory_used": {"value": 500000000, "unit": "bytes", "observed_at_unix_ms": 1700000011600}
+        "gpu_memory_used": {"value": 500000000, "unit": "bytes", "observed_at_unix_ms": 1700000011600},
+        "gpu_memory_total": {"value": 4294967296, "unit": "bytes", "observed_at_unix_ms": 1700000011600}
       }
     },
     {
@@ -96,7 +104,8 @@
         "memory_total": {"status": "measured", "value": 17179869184, "unit": "bytes", "source": "windows_memory", "observed_at_unix_ms": 1700000013000},
         "memory_used": {"status": "measured", "value": 8062115020, "unit": "bytes", "source": "windows_memory", "observed_at_unix_ms": 1700000013000},
         "gpu_usage": {"status": "measured", "value": 70, "unit": "percent", "source": "windows_pdh", "observed_at_unix_ms": 1700000014500, "window_start_unix_ms": 1700000013500},
-        "gpu_memory_used": {"status": "measured", "value": 508000000, "unit": "bytes", "source": "windows_pdh", "observed_at_unix_ms": 1700000014500}
+        "gpu_memory_used": {"status": "measured", "value": 508000000, "unit": "bytes", "source": "windows_pdh", "observed_at_unix_ms": 1700000014500},
+        "gpu_memory_total": {"status": "measured", "value": 4294967296, "unit": "bytes", "source": "windows_d3dkmt", "observed_at_unix_ms": 1700000014500}
       },
       "reference": {
         "cpu_usage": {"value": 54, "unit": "percent", "observed_at_unix_ms": 1700000013100, "window_start_unix_ms": 1700000012100},
@@ -105,7 +114,8 @@
         "memory_total": {"value": 17179869184, "unit": "bytes", "observed_at_unix_ms": 1700000013100},
         "memory_used": {"value": 8100000000, "unit": "bytes", "observed_at_unix_ms": 1700000013100},
         "gpu_usage": {"value": 72, "unit": "percent", "observed_at_unix_ms": 1700000014600, "window_start_unix_ms": 1700000013600},
-        "gpu_memory_used": {"value": 500000000, "unit": "bytes", "observed_at_unix_ms": 1700000014600}
+        "gpu_memory_used": {"value": 500000000, "unit": "bytes", "observed_at_unix_ms": 1700000014600},
+        "gpu_memory_total": {"value": 4294967296, "unit": "bytes", "observed_at_unix_ms": 1700000014600}
       }
     },
     {
@@ -117,7 +127,8 @@
         "memory_total": {"status": "measured", "value": 17179869184, "unit": "bytes", "source": "windows_memory", "observed_at_unix_ms": 1700000016000},
         "memory_used": {"status": "measured", "value": 8062115020, "unit": "bytes", "source": "windows_memory", "observed_at_unix_ms": 1700000016000},
         "gpu_usage": {"status": "measured", "value": 70, "unit": "percent", "source": "windows_pdh", "observed_at_unix_ms": 1700000017500, "window_start_unix_ms": 1700000016500},
-        "gpu_memory_used": {"status": "measured", "value": 508000000, "unit": "bytes", "source": "windows_pdh", "observed_at_unix_ms": 1700000017500}
+        "gpu_memory_used": {"status": "measured", "value": 508000000, "unit": "bytes", "source": "windows_pdh", "observed_at_unix_ms": 1700000017500},
+        "gpu_memory_total": {"status": "measured", "value": 4294967296, "unit": "bytes", "source": "windows_d3dkmt", "observed_at_unix_ms": 1700000017500}
       },
       "reference": {
         "cpu_usage": {"value": 54, "unit": "percent", "observed_at_unix_ms": 1700000016100, "window_start_unix_ms": 1700000015100},
@@ -126,7 +137,8 @@
         "memory_total": {"value": 17179869184, "unit": "bytes", "observed_at_unix_ms": 1700000016100},
         "memory_used": {"value": 8100000000, "unit": "bytes", "observed_at_unix_ms": 1700000016100},
         "gpu_usage": {"value": 72, "unit": "percent", "observed_at_unix_ms": 1700000017600, "window_start_unix_ms": 1700000016600},
-        "gpu_memory_used": {"value": 500000000, "unit": "bytes", "observed_at_unix_ms": 1700000017600}
+        "gpu_memory_used": {"value": 500000000, "unit": "bytes", "observed_at_unix_ms": 1700000017600},
+        "gpu_memory_total": {"value": 4294967296, "unit": "bytes", "observed_at_unix_ms": 1700000017600}
       }
     }
   ]

@@ -5,6 +5,8 @@ use t3th3r_proto::v1::{Metric, Source, Unit};
 #[cfg(any(windows, test))]
 mod gpu;
 #[cfg(windows)]
+mod kmt;
+#[cfg(windows)]
 mod native;
 #[cfg(any(windows, test))]
 mod pdh;

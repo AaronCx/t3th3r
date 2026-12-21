@@ -26,7 +26,8 @@ OBSERVATIONS = {
     "windows": {
         "CPU": "Usage, Up time and Logical processors",
         "Memory": "Available memory and usable physical capacity",
-        "GPU": "busiest adapter percentage and combined dedicated memory in use",
+        "GPU": ("the busiest physical GPU percentage and the sums of dedicated memory in use and capacity "
+                "across the same physical GPUs. Exclude software adapters"),
     },
 }
 BYTE_UNITS = {
@@ -113,6 +114,7 @@ def transcribe(platform, pane):
     return {
         "gpu_usage": percent("Busiest adapter percentage?"),
         "gpu_memory_used": byte_count("Combined dedicated GPU memory in use?"),
+        "gpu_memory_total": byte_count("Combined dedicated GPU memory capacity?"),
     }
 
 
@@ -148,6 +150,8 @@ def selected_metrics(data, platform, pane):
             metric["value"] = float(metric["value"])
     if pane == "Memory":
         gate.check_memory_bounds(selected)
+    elif pane == "GPU":
+        gate.check_gpu_memory_bounds(selected)
     return selected
 
 
@@ -191,6 +195,8 @@ def observe(platform, pane):
         if unit == "percent":
             reading["window_start_unix_ms"] = start
         reference[name] = reading
+    if pane == "GPU":
+        gate.check_gpu_memory_bounds(reference)
     return selected, reference
 
 
