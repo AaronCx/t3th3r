@@ -1,26 +1,55 @@
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use t3th3r_proto::v1::{Metric, Metrics, SAMPLE_INTERVAL, SampleWindow, Source, Unit, unix_ms};
 
-use crate::{filetime_to_unix_ms, metric};
+use crate::metric;
+
+// Keep the uncertainty of each midpoint within 50 ms before rounding.
+const MAX_REFRESH: Duration = Duration::from_millis(100);
 
 pub(super) struct Sample {
-    at_ms: Option<u64>,
+    at_ms: u64,
     monotonic: Instant,
 }
 
 impl Sample {
-    pub(super) fn from_collection(status: u32, filetime: i64, monotonic: Instant) -> Option<Self> {
-        (status == 0).then(|| Self {
-            at_ms: filetime_to_unix_ms(filetime).filter(|&time| time > 0),
-            monotonic,
+    pub(super) fn capture(
+        refresh: impl FnOnce() -> u32,
+        mut utc: impl FnMut() -> SystemTime,
+        mut monotonic: impl FnMut() -> Instant,
+    ) -> Option<Self> {
+        let started = monotonic();
+        let before = utc();
+        let status = refresh();
+        let after = utc();
+        let finished = monotonic();
+        if status != 0 {
+            return None;
+        }
+
+        // The counter is fetched during this call, before any formatting
+        // or adapter enumeration. Timestamp that interval on both clocks.
+        let wall_span = after.duration_since(before).ok()?;
+        let elapsed = finished.checked_duration_since(started)?;
+        if wall_span > MAX_REFRESH || elapsed > MAX_REFRESH {
+            return None;
+        }
+        let since_epoch = before.duration_since(UNIX_EPOCH).ok()?;
+        let midpoint = since_epoch.checked_add(wall_span / 2)?;
+        let at_ms = u64::try_from(midpoint.as_millis()).ok()?;
+        if at_ms == 0 {
+            return None;
+        }
+        Some(Self {
+            at_ms,
+            monotonic: started.checked_add(elapsed / 2)?,
         })
     }
 
     fn window_since(&self, start: &Self) -> Option<SampleWindow> {
         SampleWindow::new(
-            start.at_ms?,
-            self.at_ms?,
+            start.at_ms,
+            self.at_ms,
             self.monotonic.checked_duration_since(start.monotonic)?,
         )
     }
@@ -69,10 +98,7 @@ pub(super) fn collect(
     let gpu_end = gpu_start
         .as_ref()
         .and_then(|(counter, _)| counter.collect());
-    let dedicated_reading = dedicated.and_then(|counter| {
-        let at_ms = counter.collect()?.at_ms?;
-        Some((counter, at_ms))
-    });
+    let dedicated_reading = dedicated.and_then(|counter| Some((counter, counter.collect()?.at_ms)));
     metrics.cpu_usage = rate(cpu_start, cpu_end);
     metrics.gpu_usage = rate(gpu_start, gpu_end);
     metrics.gpu_memory_used = match dedicated_reading {
@@ -87,8 +113,6 @@ mod tests {
     use std::collections::VecDeque;
 
     use super::*;
-
-    const UNIX_EPOCH_FILETIME: i64 = 116_444_736_000_000_000;
 
     struct SyntheticCounter<T> {
         samples: RefCell<VecDeque<Option<Sample>>>,
@@ -118,12 +142,26 @@ mod tests {
         }
     }
 
-    fn sample(unix_ms: i64, monotonic: Instant) -> Option<Sample> {
-        Sample::from_collection(0, filetime(unix_ms), monotonic)
+    fn sample(unix_ms: u64, monotonic: Instant) -> Option<Sample> {
+        let wall = UNIX_EPOCH + Duration::from_millis(unix_ms);
+        Sample::capture(|| 0, || wall, || monotonic)
     }
 
-    fn filetime(unix_ms: i64) -> i64 {
-        UNIX_EPOCH_FILETIME + unix_ms * 10_000
+    fn bracket(
+        before: SystemTime,
+        after: SystemTime,
+        start: Instant,
+        end: Instant,
+    ) -> Option<Sample> {
+        let called = Cell::new(false);
+        Sample::capture(
+            || {
+                assert!(!called.replace(true));
+                0
+            },
+            || if called.get() { after } else { before },
+            || if called.get() { end } else { start },
+        )
     }
 
     fn assert_rate(reading: &Metric<f64>, expected_value: f64, start_ms: u64, end_ms: u64) {
@@ -153,6 +191,94 @@ mod tests {
             ),
             "{reading:?}"
         );
+    }
+
+    #[test]
+    fn utc_times_survive_local_clock_changes() {
+        // UTC brackets straddling the skipped and repeated local hours
+        // in US Eastern time in 2024. No local clock enters the sampler.
+        let now = Instant::now();
+        for base in [1_700_000_000_000, 1_710_053_999_500, 1_730_613_599_500] {
+            let refresh = |ms, half_span| {
+                let utc = UNIX_EPOCH + Duration::from_millis(base + ms);
+                let mono = now + Duration::from_millis(ms);
+                let half = Duration::from_millis(half_span);
+                bracket(utc - half, utc + half, mono - half, mono + half)
+            };
+            let cpu = SyntheticCounter::new([refresh(0, 1), refresh(1_000, 2)], 47.0);
+            let gpu = SyntheticCounter::new([refresh(8, 2), refresh(1_008, 3)], 83.0);
+            let dedicated = SyntheticCounter::new([refresh(1_020, 4)], 8192);
+            let mut metrics = Metrics::default();
+            collect(
+                &mut metrics,
+                Some(&cpu),
+                Some(&gpu),
+                Some(&dedicated),
+                |_| {},
+            );
+
+            assert_rate(&metrics.cpu_usage, 47.0, base, base + 1_000);
+            assert_rate(&metrics.gpu_usage, 83.0, base + 8, base + 1_008);
+            assert!(matches!(
+                metrics.gpu_memory_used,
+                Metric::Measured {
+                    observed_at_unix_ms,
+                    window_start_unix_ms: None,
+                    ..
+                } if observed_at_unix_ms == base + 1_020
+            ));
+        }
+    }
+
+    #[test]
+    fn each_refresh_uses_its_own_midpoint() {
+        let start = Instant::now();
+        let wall = UNIX_EPOCH + Duration::from_micros(1_000_900);
+        let span = Duration::from_micros(1_200);
+        let reading = bracket(wall, wall + span, start, start + span).unwrap();
+        assert_eq!(reading.at_ms, 1_001);
+        assert_eq!(reading.monotonic, start + span / 2);
+        let slowest = bracket(wall, wall + MAX_REFRESH, start, start + MAX_REFRESH).unwrap();
+        assert_eq!(slowest.at_ms, 1_050);
+        assert_eq!(slowest.monotonic, start + MAX_REFRESH / 2);
+        assert_eq!(bracket(wall, wall, start, start).unwrap().at_ms, 1_000);
+    }
+
+    #[test]
+    fn reject_invalid_or_uncertain_refreshes() {
+        let start = Instant::now();
+        let wall = UNIX_EPOCH + Duration::from_secs(1);
+        let tick = Duration::from_micros(1);
+        let slow = MAX_REFRESH + tick;
+        assert!(bracket(wall + tick, wall, start, start).is_none());
+        assert!(bracket(wall, wall, start + tick, start).is_none());
+        assert!(bracket(wall, wall + slow, start, start).is_none());
+        assert!(bracket(wall, wall, start, start + slow).is_none());
+        assert!(bracket(UNIX_EPOCH - tick, UNIX_EPOCH, start, start).is_none());
+        assert!(bracket(UNIX_EPOCH, UNIX_EPOCH + tick, start, start).is_none());
+    }
+
+    #[test]
+    fn actual_clock_steps_invalidate_rates() {
+        let now = Instant::now();
+        let later = now + SAMPLE_INTERVAL;
+        let base = 10_000_000;
+        let first = sample(base, now).unwrap();
+        // An actual UTC jump differs from a change in local display time.
+        for wall in [
+            base - 3_599_000,
+            base,
+            base + 899,
+            base + 1_101,
+            base + 3_601_000,
+        ] {
+            assert!(sample(wall, later).unwrap().window_since(&first).is_none());
+        }
+        for wall in [base + 900, base + 1_100] {
+            assert!(sample(wall, later).unwrap().window_since(&first).is_some());
+        }
+        let reversed = sample(base + 1_000, now - Duration::from_millis(1)).unwrap();
+        assert!(reversed.window_since(&first).is_none());
     }
 
     #[test]
@@ -198,7 +324,8 @@ mod tests {
     fn invalid_or_skewed_timestamps_suppress_formatted_reads() {
         let now = Instant::now();
         let at = |ms| now + Duration::from_millis(ms);
-        let cpu = SyntheticCounter::new([sample(-1, at(0)), sample(2_000, at(1_000))], 47.0);
+        let invalid = UNIX_EPOCH - Duration::from_millis(1);
+        let cpu = SyntheticCounter::new([bracket(invalid, invalid, now, now)], 47.0);
         // The GPU refresh finished 300 ms later than its wall timestamp indicates.
         let gpu = SyntheticCounter::new([sample(1_000, at(0)), sample(2_000, at(1_300))], 83.0);
         let dedicated = SyntheticCounter::new([sample(0, at(1_300))], 8192);
@@ -225,11 +352,10 @@ mod tests {
     fn failed_refreshes_skip_stale_values_and_leave_other_counters_measured() {
         let now = Instant::now();
         let end = now + Duration::from_secs(1);
-        let failed = Sample::from_collection(1, filetime(2_000), end);
+        let failed = || Sample::capture(|| 1, || UNIX_EPOCH + Duration::from_secs(2), || end);
         let cpu = SyntheticCounter::new([sample(1_000, now), sample(2_000, end)], 47.0);
-        let gpu = SyntheticCounter::new([sample(1_000, now), failed], 83.0);
-        let dedicated =
-            SyntheticCounter::new([Sample::from_collection(1, filetime(2_010), end)], 8192);
+        let gpu = SyntheticCounter::new([sample(1_000, now), failed()], 83.0);
+        let dedicated = SyntheticCounter::new([failed()], 8192);
         let mut metrics = Metrics::default();
 
         collect(

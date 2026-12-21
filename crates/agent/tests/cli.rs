@@ -5,7 +5,7 @@ fn run(args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_t3th3r"))
         .args(args)
         .output()
-        .unwrap()
+        .unwrap_or_else(|_| panic!("could not run agent"))
 }
 
 fn json_output(args: &[&str]) -> Value {
@@ -241,6 +241,110 @@ fn once_outputs_one_snapshot_in_either_order() {
     let schema = json_output(&["schema"]);
     for args in [["agent", "--once", "--json"], ["agent", "--json", "--once"]] {
         assert_snapshot(&json_output(&args), &schema);
+    }
+}
+
+fn pdh_time_in_bounds(name: &str, metric: &Value, before: u64, after: u64) -> bool {
+    let Some(end) = metric["observed_at_unix_ms"].as_u64() else {
+        return false;
+    };
+    if !(before..=after).contains(&end) {
+        return false;
+    }
+    if name == "gpu_memory_used" {
+        return metric.get("window_start_unix_ms").is_none();
+    }
+    // Match the rate window accepted by the M1 accuracy checker.
+    metric["window_start_unix_ms"]
+        .as_u64()
+        .is_some_and(|start| {
+            before <= start && start < end && (750..=1_500).contains(&(end - start))
+        })
+}
+
+#[test]
+fn pdh_bounds_reject_shifted_times() {
+    // Exercise the live test's check even on a UTC host. A plausible
+    // duration alone cannot detect a constant shift of both endpoints.
+    let before = 1_700_000_000_000_u64;
+    let after = before + 1_200;
+    let start = before + 40;
+    let end = start + 1_000;
+    let shifted = |ms: u64, minutes: i64| ms.checked_add_signed(minutes * 60_000).unwrap();
+    for (from, to) in [(0, 0), (-300, -300), (345, 345), (-300, -240), (-240, -300)] {
+        let rate = serde_json::json!({
+            "window_start_unix_ms": shifted(start, from),
+            "observed_at_unix_ms": shifted(end, to),
+        });
+        let point = serde_json::json!({"observed_at_unix_ms": shifted(end + 20, to)});
+        for name in ["cpu_usage", "gpu_usage"] {
+            assert_eq!(
+                pdh_time_in_bounds(name, &rate, before, after),
+                from == 0 && to == 0
+            );
+        }
+        assert_eq!(
+            pdh_time_in_bounds("gpu_memory_used", &point, before, after),
+            to == 0
+        );
+    }
+    // Each endpoint must be inside the process, even for a valid duration.
+    for (first, last) in [(before - 1, end), (start, after + 1)] {
+        let outside = serde_json::json!({
+            "window_start_unix_ms": first,
+            "observed_at_unix_ms": last,
+        });
+        assert!(!pdh_time_in_bounds("cpu_usage", &outside, before, after));
+    }
+}
+
+#[cfg(target_os = "windows")]
+#[test]
+#[ignore = "requires a Windows runner with a working CPU PDH counter"]
+fn windows_pdh_timestamps_match_process_bounds() {
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let unix_ms = || {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .ok()
+            .and_then(|elapsed| u64::try_from(elapsed.as_millis()).ok())
+            .expect("system clock must return Unix milliseconds")
+    };
+    let before = unix_ms();
+    let output = run(&["agent", "--once", "--json"]);
+    let after = unix_ms();
+    assert!(before > 0 && before <= after, "invalid process time bounds");
+    assert!(output.status.success(), "agent failed");
+    assert!(output.stderr.is_empty(), "agent emitted standard error");
+    let snapshot: Value = serde_json::from_slice(&output.stdout)
+        .unwrap_or_else(|_| panic!("agent must emit one JSON snapshot"));
+    let metrics = &snapshot["metrics"];
+    assert!(
+        metrics["cpu_usage"]["status"] == "measured",
+        "cpu_usage must be measured"
+    );
+
+    for name in ["cpu_usage", "gpu_usage", "gpu_memory_used"] {
+        let metric = &metrics[name];
+        assert!(
+            metric["source"] == "windows_pdh",
+            "unexpected {name} source"
+        );
+        if metric["status"] == "unavailable" {
+            assert!(
+                metric["attempted_at_unix_ms"]
+                    .as_u64()
+                    .is_some_and(|at| (before..=after).contains(&at)),
+                "invalid {name} attempt time"
+            );
+            continue;
+        }
+        assert!(metric["status"] == "measured", "unexpected {name} status");
+        assert!(
+            pdh_time_in_bounds(name, metric, before, after),
+            "invalid {name} collection time or duration"
+        );
     }
 }
 

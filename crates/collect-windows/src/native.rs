@@ -3,7 +3,7 @@ use std::ffi::c_void;
 use std::mem::{align_of, size_of};
 use std::ptr::{NonNull, null, null_mut};
 use std::thread;
-use std::time::Instant;
+use std::time::{Instant, SystemTime};
 
 use t3th3r_proto::v1::{Metric, Snapshot, Source, Unit, unix_ms};
 
@@ -82,7 +82,7 @@ unsafe extern "system" {
         user_data: usize,
         counter: *mut *mut c_void,
     ) -> u32;
-    fn PdhCollectQueryDataWithTime(query: *mut c_void, timestamp: *mut i64) -> u32;
+    fn PdhCollectQueryData(query: *mut c_void) -> u32;
     fn PdhGetFormattedCounterValue(
         counter: *mut c_void,
         format: u32,
@@ -139,8 +139,7 @@ struct Counter<F> {
 
 impl<F> Counter<F> {
     fn open(path: &str, read: F) -> Option<Self> {
-        // Each query owns one counter. PDH returns the time of its first
-        // counter, so a shared query could timestamp later counters too early.
+        // Each query owns one counter and has its own collection bounds.
         let query = Query::open()?;
         let handle = query.add(path)?;
         Some(Self {
@@ -153,10 +152,14 @@ impl<F> Counter<F> {
 
 impl<T, F: Fn(NonNull<c_void>) -> Option<T>> pdh::Counter<T> for Counter<F> {
     fn collect(&self) -> Option<pdh::Sample> {
-        let mut filetime = 0;
-        // SAFETY: The query remains open, and the timestamp out pointer is valid.
-        let status = unsafe { PdhCollectQueryDataWithTime(self.query.0.as_ptr(), &mut filetime) };
-        pdh::Sample::from_collection(status, filetime, Instant::now())
+        // The FILETIME from PdhCollectQueryDataWithTime can encode local
+        // wall time. Bracket this synchronous real-time refresh in UTC.
+        pdh::Sample::capture(
+            // SAFETY: This counter owns its live, local query through the call.
+            || unsafe { PdhCollectQueryData(self.query.0.as_ptr()) },
+            SystemTime::now,
+            Instant::now,
+        )
     }
 
     fn read(&self) -> Option<T> {

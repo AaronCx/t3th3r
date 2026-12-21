@@ -23,6 +23,22 @@ For Windows GPU comparisons, use the **Dedicated GPU memory** row in each applic
 
 The agent queries dedicated capacity per physical GPU using WDDM 2.2 or later. A displayed zero dedicated capacity requires zero dedicated use. A missing row or unavailable counter cannot stand in for zero. The checker rejects used bytes above total bytes on either side. A single physical GPU is easiest to verify. If coverage is uncertain or you cannot see all relevant GPU panes at the same refresh, leave the GPU gate open.
 
+### Windows PDH timestamps
+
+Use the corrected build for fresh observations. Earlier builds treated the first counter's [PDH FILETIME](https://learn.microsoft.com/en-us/windows/win32/api/pdh/nf-pdh-pdhcollectquerydatawithtime) as UTC. On a non-UTC system this could shift both rate endpoints and the dedicated memory usage point by the local offset. A one-second window can still be hours out of alignment. Do not adjust a saved capture by hand or change the system clock or time zone.
+
+The agent opens separate [real-time queries](https://learn.microsoft.com/en-us/windows/win32/api/pdh/nf-pdh-pdhopenqueryw). It brackets each [synchronous collection](https://learn.microsoft.com/en-us/windows/win32/api/pdh/nf-pdh-pdhcollectquerydata) with [UTC wall time](https://doc.rust-lang.org/std/time/struct.SystemTime.html) and a [monotonic clock](https://doc.rust-lang.org/std/time/struct.Instant.html). It uses the midpoint of each bracket, converting UTC to whole Unix milliseconds after computing the midpoint. Both spans must be at most 100 ms, so each midpoint is within 50 ms of either edge before rounding. A failed refresh or reversed clock makes that reading unavailable. The agent rejects a rate if the wall interval is nonpositive or differs from monotonic elapsed time by more than 100 ms. No local timestamp needs to be resolved during a skipped or repeated hour.
+
+On Windows with working processor counters, run the same additional test as Windows CI from the checkout root.
+
+```powershell
+cargo test --offline --locked -p t3th3r --test cli -j 1 -- --ignored --exact windows_pdh_timestamps_match_process_bounds
+```
+
+Require one passing test. It brackets a real `--once` process with independent Unix timestamps, requires measured `cpu_usage`, and checks measured `gpu_usage` and `gpu_memory_used` when available. The rate windows must each span 750–1,500 ms and fall inside the process lifetime. Dedicated usage is a point. Unavailable GPU counters leave GPU timing unverified. These bounds check the collection call, which can differ from a driver's own refresh time. Process launch and shutdown can add latency. Check each endpoint against the independently marked UI refreshes below, even when the process test passes.
+
+A UTC runner alone cannot reproduce the local offset. The portable tests also feed the same bounds check shifted windows and points, including a fractional-hour offset and a skipped or repeated hour. Verify the native result on a non-UTC system in its existing configuration.
+
 ### Supplemental macOS checks
 
 Keep awake uptime, thermal state, logical core count, memory pressure, the GPU wired limit, GPU non-OFF residency, estimated GPU power and system fan speed outside the Activity Monitor score. These slots lack an established equivalent numeric reading in that UI. The observer omits them from comparison files. Unsupported slots have no value to compare.
