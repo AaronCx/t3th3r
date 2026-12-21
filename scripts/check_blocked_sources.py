@@ -36,9 +36,12 @@ RULES = {
         r"|\r?\n(?=[ \t]{0,160}+(?:['\"`]?/|[.-]|\r?\n))|[^\r\n]){0,160}?"
         # Require a standalone command token, including when it is quoted.
         r"(?<![^\s'\"`(\[,])/(?:usage|status)(?=$|[\s'\"`)\]},;]|\\[nr])"
-        # A program launch that names Claude or Codex, then the slash command.
+        # A program launch that names Claude or Codex, then the slash command in the same
+        # call, or in a list, argument or launch call soon after. A web route is neither.
         r"|(?:command|spawn|popen|exec|run|program|cmd|bin)[^\n]{0,80}?"
-        r"\b(?:claude|codex)(?:\.exe|\.cmd)?['\"`][\s\S]{0,160}?"
+        r"\b(?:claude|codex)(?:\.exe|\.cmd)?['\"`]"
+        r"(?:\s*\]|[\s\S]{0,160}?(?:\b(?:args?|command|spawn|popen|exec|run)\s*\(|\[))?"
+        r"(?:[^()\];]|(?:from|format!)\(|\([^()]{0,80}\)){0,160}?"
         r"(?<![^\s'\"`(\[,])/(?:usage|status)(?=['\"`]|\\[nr])"
         # The slash command typed into a terminal, with or without its Enter key.
         r"|(?<![^\s'\"`(\[,])/(?:usage|status)\\[nr]"
