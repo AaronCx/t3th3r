@@ -1,0 +1,85 @@
+{
+  "sent_at_unix_ms": 1700050270020,
+  "sent_boot_ms": 5663020,
+  "live": {
+    "version": 2,
+    "agent_version": "0.1.0",
+    "platform": "macos",
+    "run_id": "00000000000000000000000000000001",
+    "seq": 34,
+    "taken_at_unix_ms": 1700050270000,
+    "boot_ms": 5663000,
+    "awake_ms": 3063000,
+    "device": {"os_version": null, "model": null, "cpu_name": null, "form_factor": null},
+    "metrics": {},
+    "gpus": []
+  },
+  "buckets": [
+    {
+      "first_seq": 1, "last_seq": 3, "n": 3,
+      "first_boot_ms": 5000000, "last_boot_ms": 5002000,
+      "first_awake_ms": 3000000, "last_awake_ms": 3002000,
+      "max_step_ms": 1000, "max_wake_step_ms": 0, "paused_ms": 0,
+      "series": [
+        {"metric": "cpu_usage", "source": "mach_cpu", "unit": "percent", "status": "measured", "n": 3, "sum": 37.5, "min": 10.0, "max": 14.0},
+        {"metric": "memory_used", "source": "mach_vm", "unit": "bytes", "status": "estimated", "n": 3, "sum": 12288000000.0, "min": 4000000000.0, "max": 4200000000.0},
+        {"metric": "core_power", "gpu": "apple", "source": "macos_ioreport", "unit": "watts", "status": "estimated", "n": 3, "sum": 4.5, "min": 0.0, "max": 2.5}
+      ]
+    },
+    {
+      "first_seq": 4, "last_seq": 13, "n": 10,
+      "first_boot_ms": 5003000, "last_boot_ms": 5012000,
+      "first_awake_ms": 3003000, "last_awake_ms": 3012000,
+      "max_step_ms": 1000, "max_wake_step_ms": 0, "paused_ms": 0,
+      "series": [
+        {"metric": "cpu_usage", "source": "mach_cpu", "unit": "percent", "status": "measured", "n": 10, "sum": 202.5, "min": 3.5, "max": 91.0},
+        {"metric": "memory_used", "source": "mach_vm", "unit": "bytes", "status": "estimated", "n": 10, "sum": 40960000000.0, "min": 4000000000.0, "max": 4200000000.0},
+        {"metric": "core_power", "gpu": "apple", "source": "macos_ioreport", "unit": "watts", "status": "estimated", "n": 10, "sum": 15.0, "min": 0.0, "max": 2.5}
+      ]
+    },
+    {
+      "first_seq": 14, "last_seq": 15, "n": 2,
+      "first_boot_ms": 5013000, "last_boot_ms": 5014000,
+      "first_awake_ms": 3013000, "last_awake_ms": 3014000,
+      "max_step_ms": 1000, "max_wake_step_ms": 0, "paused_ms": 0,
+      "series": [
+        {"metric": "cpu_usage", "source": "mach_cpu", "unit": "percent", "status": "measured", "n": 2, "sum": 16.0, "min": 7.5, "max": 8.5},
+        {"metric": "memory_used", "source": "mach_vm", "unit": "bytes", "status": "estimated", "n": 2, "sum": 8192000000.0, "min": 4000000000.0, "max": 4200000000.0},
+        {"metric": "core_power", "gpu": "apple", "source": "macos_ioreport", "unit": "watts", "status": "estimated", "n": 2, "sum": 3.0, "min": 0.0, "max": 2.5}
+      ]
+    },
+    {
+      "first_seq": 16, "last_seq": 23, "n": 8,
+      "first_boot_ms": 5045000, "last_boot_ms": 5052000,
+      "first_awake_ms": 3045000, "last_awake_ms": 3052000,
+      "max_step_ms": 1000, "max_wake_step_ms": 0, "paused_ms": 30000,
+      "series": [
+        {"metric": "cpu_usage", "source": "mach_cpu", "unit": "percent", "status": "measured", "n": 7, "sum": 350.0, "min": 31.0, "max": 62.5},
+        {"metric": "memory_used", "source": "mach_vm", "unit": "bytes", "status": "estimated", "n": 8, "sum": 32768000000.0, "min": 4000000000.0, "max": 4200000000.0},
+        {"metric": "core_power", "gpu": "apple", "source": "macos_ioreport", "unit": "watts", "status": "estimated", "n": 7, "sum": 10.5, "min": 0.0, "max": 2.5}
+      ]
+    },
+    {
+      "first_seq": 24, "last_seq": 26, "n": 3,
+      "first_boot_ms": 5053000, "last_boot_ms": 5055000,
+      "first_awake_ms": 3053000, "last_awake_ms": 3055000,
+      "max_step_ms": 1000, "max_wake_step_ms": 0, "paused_ms": 0,
+      "series": [
+        {"metric": "cpu_usage", "source": "mach_cpu", "unit": "percent", "status": "measured", "n": 3, "sum": 121.5, "min": 40.0, "max": 41.0},
+        {"metric": "memory_used", "source": "mach_vm", "unit": "bytes", "status": "estimated", "n": 3, "sum": 12288000000.0, "min": 4000000000.0, "max": 4200000000.0},
+        {"metric": "core_power", "gpu": "apple", "source": "macos_ioreport", "unit": "watts", "status": "estimated", "n": 3, "sum": 4.5, "min": 0.0, "max": 2.5}
+      ]
+    },
+    {
+      "first_seq": 27, "last_seq": 33, "n": 7,
+      "first_boot_ms": 5656000, "last_boot_ms": 5662000,
+      "first_awake_ms": 3056000, "last_awake_ms": 3062000,
+      "max_step_ms": 1000, "max_wake_step_ms": 1000, "paused_ms": 0,
+      "series": [
+        {"metric": "cpu_usage", "source": "mach_cpu", "unit": "percent", "status": "measured", "n": 6, "sum": 34.5, "min": 5.0, "max": 9.25},
+        {"metric": "memory_used", "source": "mach_vm", "unit": "bytes", "status": "estimated", "n": 7, "sum": 28672000000.0, "min": 4000000000.0, "max": 4200000000.0},
+        {"metric": "core_power", "gpu": "apple", "source": "macos_ioreport", "unit": "watts", "status": "estimated", "n": 6, "sum": 9.0, "min": 0.0, "max": 2.5}
+      ]
+    }
+  ]
+}
