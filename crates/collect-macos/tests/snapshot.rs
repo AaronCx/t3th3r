@@ -76,7 +76,8 @@ fn gpu_cores_are_those_of_the_registry() {
     let listed = String::from_utf8_lossy(&listed.stdout);
     let cores: Option<u64> = listed
         .split_once("\"gpu-core-count\" = ")
-        .map(|(_, rest)| rest.lines().next().unwrap().trim().parse().unwrap());
+        .map(|(_, rest)| rest.lines().next().unwrap().trim().parse().unwrap())
+        .filter(|&cores| cores > 0);
     let gpu = MacosCollector::default().collect().gpus.remove(0);
     let read = match gpu.metrics.cores {
         Some(Metric::Measured { value, .. }) => Some(value),

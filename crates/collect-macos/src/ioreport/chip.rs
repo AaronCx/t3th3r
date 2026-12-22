@@ -61,10 +61,8 @@ fn running_driver() -> Option<Driver> {
     // SAFETY: The service is live and the output is writable.
     let result = unsafe { IORegistryEntryGetRegistryEntryID(service.0, &mut id) };
     let name = service.property(c"CFBundleIdentifier");
-    Some(
-        name.filter(|_| result == 0 && id != 0)
-            .map(|name| (id, name)),
-    )
+    let name = name.filter(|name| result == 0 && id != 0 && name.text().is_some());
+    Some(name.map(|name| (id, name)))
 }
 
 pub(super) struct LookupFailed;

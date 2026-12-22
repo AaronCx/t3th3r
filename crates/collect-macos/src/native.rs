@@ -369,18 +369,20 @@ pub(super) fn cpu_name() -> Option<String> {
     sysctl_text(c"machdep.cpu.brand_string")
 }
 
-// A Mac that lists no battery, or one whose state is unknown, counts as a desktop.
-fn form_factor(battery_installed: Option<bool>) -> FormFactor {
+// The outer None means that this Mac has no battery driver, the inner one that
+// the driver does not say whether there is a battery.
+fn form_factor(battery_installed: Option<Option<bool>>) -> Option<FormFactor> {
     match battery_installed {
-        Some(true) => FormFactor::LAPTOP,
-        _ => FormFactor::DESKTOP,
+        Some(Some(true)) => Some(FormFactor::LAPTOP),
+        Some(Some(false)) | None => Some(FormFactor::DESKTOP),
+        Some(None) => None,
     }
 }
 
 fn device_facts() -> DeviceFacts {
     // A desktop Mac can list the battery driver too, without a battery.
     let battery = Service::find(c"AppleSmartBattery")
-        .and_then(|battery| battery.property(c"BatteryInstalled")?.flag());
+        .map(|battery| battery.property(c"BatteryInstalled")?.flag());
     let fact = |value: Option<String>| {
         value.map(|value| Fact {
             value,
@@ -391,8 +393,8 @@ fn device_facts() -> DeviceFacts {
         os_version: fact(sysctl_text(c"kern.osproductversion")),
         model: fact(sysctl_text(c"hw.model")),
         cpu_name: fact(cpu_name()),
-        form_factor: Some(Fact {
-            value: form_factor(battery),
+        form_factor: form_factor(battery).map(|value| Fact {
+            value,
             source: Source::MACOS_IOREGISTRY,
         }),
     }
@@ -851,10 +853,13 @@ mod tests {
 
     #[test]
     fn only_an_installed_battery_makes_a_laptop() {
-        assert!(form_factor(Some(true)) == FormFactor::LAPTOP);
-        for battery in [Some(false), None] {
-            assert!(form_factor(battery) == FormFactor::DESKTOP);
+        assert!(form_factor(Some(Some(true))) == Some(FormFactor::LAPTOP));
+        // Some desktops list the battery driver too, others do not.
+        for battery in [Some(Some(false)), None] {
+            assert!(form_factor(battery) == Some(FormFactor::DESKTOP));
         }
+        // A driver that does not say is not a desktop, but unknown.
+        assert!(form_factor(Some(None)).is_none());
     }
 
     #[test]
