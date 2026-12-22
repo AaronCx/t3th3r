@@ -5,7 +5,7 @@ T3TH3R is an [MIT-licensed](LICENSE), local-first fleet monitor for people runni
 | Platform | What the agent can report today |
 | --- | --- |
 | macOS | CPU busy percentage, logical core count, physical RAM, estimated RAM used, memory pressure, swap used, uptime and thermal state. On native Apple Silicon, GPU non-OFF residency, estimated GPU watts, the configured GPU wired limit and system fan speed |
-| Windows | CPU busy percentage, logical processor count, usable physical RAM, RAM used, uptime and, on supported WDDM hardware, busiest GPU engine utilization, dedicated memory used and capacity, main GPU temperature and main GPU fan speed. With a current NVIDIA driver, the power of all NVIDIA GPUs in watts |
+| Windows | CPU busy percentage, logical processor count, usable physical RAM, RAM used, uptime and, on supported WDDM hardware, busiest GPU engine utilization, dedicated memory used and capacity, main GPU temperature and main GPU fan speed. Page file use. With a current NVIDIA driver, the power of all NVIDIA GPUs in watts. Where Windows offers the counters, estimated watts of the processor package and of its cores |
 | Linux | The CLI and v1 schema work. All metric slots report `unsupported`. |
 
 Linux metrics, inference-server adapters, the fleet dashboard and optional local routing are planned. **M1 accuracy is still open.** It requires independent comparisons with Activity Monitor and Task Manager.
@@ -57,7 +57,7 @@ The agent stores no history. Snapshots contain a schema version, agent version, 
 | `unavailable` | Unit, attempted source and attempt time. No valid numeric reading is available. The macOS GPU wired limit can include a default-setting reason. |
 | `unsupported` | Unit and a null source. This platform has no collector for the metric. |
 
-Missing readings omit the value. A measured zero is a real reading. Times are Unix milliseconds. Measured `cpu_usage` and `gpu_usage` and estimated `gpu_power` include `window_start_unix_ms` and `observed_at_unix_ms` for the start and end of the rate window. Point readings include only the observation time. An unsuccessful attempt uses `attempted_at_unix_ms`.
+Missing readings omit the value. A measured zero is a real reading. Times are Unix milliseconds. Measured `cpu_usage` and `gpu_usage` and estimated `gpu_power`, `cpu_power` and `package_power` include `window_start_unix_ms` and `observed_at_unix_ms` for the start and end of the rate window. Point readings include only the observation time. An unsuccessful attempt uses `attempted_at_unix_ms`.
 
 **Check the platform and source before using `gpu_usage`.** On macOS, 100% non-OFF residency means the GPU spent the full window in a performance state. Even light work can keep it there. On Windows, 100% means the busiest engine was fully utilized, which could be a video or graphics engine. Neither establishes compute saturation, spare capacity or a basis for workload placement. Do not rank machines by comparing these percentages. The exported schema describes both meanings.
 
@@ -98,11 +98,11 @@ A fan at full speed can run slightly above its rated maximum, so the agent accep
 ### Windows
 
 - CPU usage measures processor busy time. Windows builds and Task Manager views can differ in how they calculate utilization. RAM used is OS-usable physical memory minus available memory. [Uptime](https://learn.microsoft.com/en-us/windows/win32/api/sysinfoapi/nf-sysinfoapi-gettickcount64) includes time asleep.
-- The agent reads UTC immediately before and after each live [PDH refresh](https://learn.microsoft.com/en-us/windows/win32/api/pdh/nf-pdh-pdhcollectquerydata). It uses the midpoint for each CPU and GPU rate endpoint and for the dedicated memory usage point. This bounds the collection time independently of local time zones and daylight saving changes. The provider's internal update time can differ. Failed calls, reversed clocks or refreshes over 100 ms on either the UTC or monotonic clock leave that reading unavailable.
+- The agent reads UTC immediately before and after each live [PDH refresh](https://learn.microsoft.com/en-us/windows/win32/api/pdh/nf-pdh-pdhcollectquerydata). It uses the midpoint for each endpoint of the CPU, GPU and processor power rates and for the dedicated memory usage point. This bounds the collection time independently of local time zones and daylight saving changes. The provider's internal update time can differ. Failed calls, reversed clocks or refreshes over 100 ms on either the UTC or monotonic clock leave that reading unavailable.
 - The agent [enumerates adapters](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmthk/nf-d3dkmthk-d3dkmtenumadapters2) once per sample through Windows GDI32. It counts each physical GPU in a linked group separately and skips software and display-only adapters. The inventory is bounded to 256 adapters and 256 physical GPUs. Handles close within the sample. There is no extra sampling interval.
 - `gpu_memory_total` is a `windows_d3dkmt` point reading in bytes. On Windows 10 version 1703 or later with [WDDM 2.2 segment queries](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmthk/ns-d3dkmthk-_d3dkmt_segmentgroupsizeinfo), the agent adds [dedicated video and dedicated system memory](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmthk/ns-d3dkmthk-_d3dkmt_segmentsizeinfo) across those GPUs. It excludes shared memory, overlapping local memory and budgets. An integrated GPU can have zero dedicated capacity. A missing size makes the total unavailable.
 - PDH provides dedicated bytes in use and GPU utilization. The agent sums use across the same GPUs. For utilization it sums distinct process contributions per physical engine and reports the busiest engine. It works these out from the raw busy times of both refreshes, so a program that starts to use a GPU in between counts from zero. See [Microsoft’s Task Manager GPU design](https://devblogs.microsoft.com/directx/gpus-in-the-task-manager/).
-- The agent skips compute-only devices: neural processors, and graphics cards in a mode without graphics. It ignores counter rows of adapters outside its GPU inventory. The affected reading is unavailable if a GPU in the inventory has no rows, a row is invalid or duplicated, usage exceeds a known capacity, or an engine exceeds 300%. Windows books GPU work when it ends, so a fully loaded engine can pass 100% for one window. The agent reports 100% then. A neighbouring window can read low for the same reason, and work of a process that ends inside the window is missing. Averages over several windows are more reliable than one. A missing capacity query alone leaves valid counters usable. PDH can omit individual processes. Confirm scope and driver support during physical validation. Windows swap is unsupported.
+- The agent skips compute-only devices: neural processors, and graphics cards in a mode without graphics. It ignores counter rows of adapters outside its GPU inventory. The affected reading is unavailable if a GPU in the inventory has no rows, a row is invalid or duplicated, usage exceeds a known capacity, or an engine exceeds 300%. Windows books GPU work when it ends, so a fully loaded engine can pass 100% for one window. The agent reports 100% then. A neighbouring window can read low for the same reason, and work of a process that ends inside the window is missing. Averages over several windows are more reliable than one. A missing capacity query alone leaves valid counters usable. PDH can omit individual processes. Confirm scope and driver support during physical validation.
 
 #### Windows GPU sensors
 
@@ -122,7 +122,20 @@ On Windows 10 version 1803 and later, the agent requests [WDDM 2.4 sensor capabi
 - A driver query can wake a sleeping laptop GPU.
 - Do not compare it with the macOS estimate, which covers a different scope.
 
-The WDDM power field is in tenths of a percent, so the agent does not use it. CPU and package power are unsupported on Windows.
+The WDDM power field is in tenths of a percent, so the agent does not use it. There is no reading for AMD and Intel graphics cards yet.
+
+#### Processor power on Windows
+
+`package_power` is the average power of the whole processor chip in watts, and `cpu_power` is the part that its cores use. **Do not add the two.** The status is `estimated` with source `windows_pdh`, because [many processors calculate these values](https://arxiv.org/html/2108.00808v2) instead of measuring them.
+
+- The agent reads the `Energy Meter` performance counters that Windows itself provides. They need no extra driver and no administrator rights. Microsoft does not document this counter set, so it can change. In a check on a PC with an AMD processor, the agent and the Windows counter gave the same watts.
+- Several processors are added up. A sum is unavailable if a processor has some counters but not the needed one, if its counters stand still, or if a row is invalid or present in only one of the two reads. The agent cannot notice a processor or core for which Windows lists no counters at all.
+- The package usually contains integrated graphics. It does not contain graphics cards, and separate memory counters are left out. This is not the power at the wall socket.
+- The names for Intel processors come from [the Chromium source](https://chromium.googlesource.com/chromium/src/+/refs/heads/main/components/power_metrics/energy_metrics_provider_win.cc) and are not yet tested on such a PC. Some PCs use other names or have no counters, for example most virtual machines. Both readings are unavailable there.
+
+#### Page file use on Windows
+
+`swap_used` is the space in use in [all page files](https://learn.microsoft.com/en-us/windows/win32/api/psapi/nf-psapi-enumpagefilesw), with source `windows_page_file`. Task Manager does not show this number. Its **Committed** value also counts memory that Windows has promised to programs, so it is much higher.
 
 ## Verify the build
 

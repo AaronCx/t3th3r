@@ -3,6 +3,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use t3th3r_proto::v1::{Metric, Metrics, SAMPLE_INTERVAL, SampleWindow, Source, Unit, unix_ms};
 
 use crate::metric;
+use crate::power::ProcessorWatts;
 
 // Keep the uncertainty of each midpoint within 50 ms before rounding.
 const MAX_REFRESH: Duration = Duration::from_millis(100);
@@ -60,36 +61,55 @@ pub(super) trait Counter<T> {
     fn read(&self) -> Option<T>;
 }
 
-fn start<C: Counter<f64>>(counter: Option<&C>) -> Option<(&C, Sample)> {
+fn start<T, C: Counter<T>>(counter: Option<&C>) -> Option<(&C, Sample)> {
     let counter = counter?;
     Some((counter, counter.collect()?))
 }
 
+fn over<T>(
+    start: Option<(&impl Counter<T>, Sample)>,
+    end: Option<Sample>,
+) -> Option<(T, SampleWindow)> {
+    let (counter, start) = start?;
+    let window = end?.window_since(&start)?;
+    Some((counter.read()?, window))
+}
+
 fn rate(start: Option<(&impl Counter<f64>, Sample)>, end: Option<Sample>) -> Metric<f64> {
-    let reading = (|| {
-        let (counter, start) = start?;
-        let window = end?.window_since(&start)?;
-        let value = counter.read()?;
-        Some(Metric::measured_over(
-            value,
-            Unit::Percent,
-            Source::WindowsPdh,
-            window,
-        ))
-    })();
-    reading.unwrap_or_else(|| Metric::unavailable(Unit::Percent, Source::WindowsPdh, unix_ms()))
+    match over(start, end) {
+        Some((value, window)) => {
+            Metric::measured_over(value, Unit::Percent, Source::WindowsPdh, window)
+        }
+        None => Metric::unavailable(Unit::Percent, Source::WindowsPdh, unix_ms()),
+    }
+}
+
+fn watts(value: Option<f64>, window: Option<SampleWindow>) -> Metric<f64> {
+    match value.zip(window) {
+        Some((value, window)) => {
+            Metric::estimated_over(value, Unit::Watts, Source::WindowsPdh, window)
+        }
+        None => Metric::unavailable(Unit::Watts, Source::WindowsPdh, unix_ms()),
+    }
 }
 
 pub(super) fn collect(
     metrics: &mut Metrics,
     cpu: Option<&impl Counter<f64>>,
     gpu: Option<&impl Counter<f64>>,
+    processor: Option<&impl Counter<ProcessorWatts>>,
     dedicated: Option<&impl Counter<u64>>,
     wait: impl FnOnce(Duration),
 ) {
     let cpu_start = start(cpu);
     let gpu_start = start(gpu);
+    // The time of this refresh is part of the CPU and GPU windows.
+    let begun = Instant::now();
+    let processor_start = start(processor);
+    let spent = processor.map_or(Duration::ZERO, |_| begun.elapsed());
     if cpu_start.is_some() || gpu_start.is_some() {
+        wait(SAMPLE_INTERVAL.saturating_sub(spent));
+    } else if processor_start.is_some() {
         wait(SAMPLE_INTERVAL);
     }
     let cpu_end = cpu_start
@@ -99,8 +119,15 @@ pub(super) fn collect(
         .as_ref()
         .and_then(|(counter, _)| counter.collect());
     let dedicated_reading = dedicated.and_then(|counter| Some((counter, counter.collect()?.at_ms)));
+    // Last, so that a slow energy meter delays no other counter.
+    let processor_end = processor_start
+        .as_ref()
+        .and_then(|(counter, _)| counter.collect());
     metrics.cpu_usage = rate(cpu_start, cpu_end);
     metrics.gpu_usage = rate(gpu_start, gpu_end);
+    let (power, window) = over(processor_start, processor_end).unzip();
+    metrics.package_power = watts(power.and_then(|power| power.package), window);
+    metrics.cpu_power = watts(power.and_then(|power| power.cores), window);
     metrics.gpu_memory_used = match dedicated_reading {
         Some((counter, at_ms)) => metric(counter.read(), Unit::Bytes, Source::WindowsPdh, at_ms),
         None => Metric::unavailable(Unit::Bytes, Source::WindowsPdh, unix_ms()),
@@ -113,6 +140,8 @@ mod tests {
     use std::collections::VecDeque;
 
     use super::*;
+
+    const NO_METER: Option<&SyntheticCounter<ProcessorWatts>> = None;
 
     struct SyntheticCounter<T> {
         samples: RefCell<VecDeque<Option<Sample>>>,
@@ -213,6 +242,7 @@ mod tests {
                 &mut metrics,
                 Some(&cpu),
                 Some(&gpu),
+                NO_METER,
                 Some(&dedicated),
                 |_| {},
             );
@@ -295,6 +325,7 @@ mod tests {
             &mut metrics,
             Some(&cpu),
             Some(&gpu),
+            NO_METER,
             Some(&dedicated),
             |duration| {
                 waits += 1;
@@ -335,6 +366,7 @@ mod tests {
             &mut metrics,
             Some(&cpu),
             Some(&gpu),
+            NO_METER,
             Some(&dedicated),
             |_| {},
         );
@@ -362,6 +394,7 @@ mod tests {
             &mut metrics,
             Some(&cpu),
             Some(&gpu),
+            NO_METER,
             Some(&dedicated),
             |_| {},
         );
@@ -372,6 +405,130 @@ mod tests {
         assert_eq!(
             [cpu.reads.get(), gpu.reads.get(), dedicated.reads.get()],
             [1, 0, 0]
+        );
+    }
+
+    #[test]
+    fn processor_power_is_an_estimate_over_its_own_window() {
+        let now = Instant::now();
+        let at = |ms| now + Duration::from_millis(ms);
+        let meter = |end| {
+            let power = ProcessorWatts {
+                package: Some(38.25),
+                cores: None,
+            };
+            SyntheticCounter::new([sample(1_010, at(10)), end], power)
+        };
+        let cpu = || SyntheticCounter::new([sample(1_000, at(0)), sample(2_000, at(1_000))], 47.0);
+        let none: Option<&SyntheticCounter<f64>> = None;
+        let bytes: Option<&SyntheticCounter<u64>> = None;
+        let mut metrics = Metrics::default();
+
+        let good = meter(sample(2_020, at(1_020)));
+        collect(&mut metrics, Some(&cpu()), none, Some(&good), bytes, |_| {});
+        assert!(matches!(
+            metrics.package_power,
+            Metric::Estimated {
+                value: 38.25,
+                unit: Unit::Watts,
+                source: Source::WindowsPdh,
+                observed_at_unix_ms: 2_020,
+                window_start_unix_ms: Some(1_010),
+            }
+        ));
+        assert_unavailable(&metrics.cpu_power);
+
+        // A failed second refresh hides both values but not the CPU usage.
+        let failed = meter(None);
+        collect(
+            &mut metrics,
+            Some(&cpu()),
+            none,
+            Some(&failed),
+            bytes,
+            |_| {},
+        );
+        assert_unavailable(&metrics.package_power);
+        assert_unavailable(&metrics.cpu_power);
+        assert_eq!(failed.reads.get(), 0);
+        assert_rate(&metrics.cpu_usage, 47.0, 1_000, 2_000);
+
+        // The meter alone still gets its full window.
+        let alone = meter(sample(2_020, at(1_020)));
+        let mut waited = Duration::ZERO;
+        collect(&mut metrics, none, none, Some(&alone), bytes, |time| {
+            waited = time
+        });
+        assert_eq!(waited, SAMPLE_INTERVAL);
+        assert!(matches!(metrics.package_power, Metric::Estimated { .. }));
+    }
+
+    #[test]
+    fn a_slow_processor_refresh_does_not_stretch_the_other_windows() {
+        struct SlowMeter;
+        impl Counter<ProcessorWatts> for SlowMeter {
+            fn collect(&self) -> Option<Sample> {
+                std::thread::sleep(Duration::from_millis(40));
+                None
+            }
+            fn read(&self) -> Option<ProcessorWatts> {
+                None
+            }
+        }
+        let now = Instant::now();
+        let later = now + Duration::from_secs(1);
+        let cpu = SyntheticCounter::new([sample(1_000, now), sample(2_000, later)], 47.0);
+        let none: Option<&SyntheticCounter<f64>> = None;
+        let bytes: Option<&SyntheticCounter<u64>> = None;
+        let mut waited = Duration::MAX;
+        collect(
+            &mut Metrics::default(),
+            Some(&cpu),
+            none,
+            Some(&SlowMeter),
+            bytes,
+            |time| waited = time,
+        );
+        assert!(waited <= Duration::from_millis(960), "{waited:?}");
+    }
+
+    #[test]
+    fn processor_power_is_refreshed_last() {
+        let order = RefCell::new(Vec::new());
+        struct Logged<'a, T>(&'a RefCell<Vec<&'static str>>, &'static str, T);
+        impl<T: Copy> Counter<T> for Logged<'_, T> {
+            fn collect(&self) -> Option<Sample> {
+                self.0.borrow_mut().push(self.1);
+                sample(1_000, Instant::now())
+            }
+            fn read(&self) -> Option<T> {
+                Some(self.2)
+            }
+        }
+        let power = ProcessorWatts {
+            package: None,
+            cores: None,
+        };
+        collect(
+            &mut Metrics::default(),
+            Some(&Logged(&order, "cpu", 1.0)),
+            Some(&Logged(&order, "gpu", 1.0)),
+            Some(&Logged(&order, "processor", power)),
+            Some(&Logged(&order, "dedicated", 1)),
+            |_| order.borrow_mut().push("wait"),
+        );
+        assert_eq!(
+            *order.borrow(),
+            [
+                "cpu",
+                "gpu",
+                "processor",
+                "wait",
+                "cpu",
+                "gpu",
+                "dedicated",
+                "processor"
+            ]
         );
     }
 }

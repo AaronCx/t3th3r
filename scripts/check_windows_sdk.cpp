@@ -3,6 +3,7 @@
 #include <winternl.h>
 #include <d3dkmthk.h>
 #include <pdh.h>
+#include <psapi.h>
 
 #include <cstddef>
 #include <type_traits>
@@ -93,3 +94,12 @@ static_assert(offsetof(PDH_RAW_COUNTER_ITEM_W, szName) == 0);
 static_assert(offsetof(PDH_RAW_COUNTER_ITEM_W, RawValue) == 8);
 static_assert(std::is_same_v<decltype(&PdhGetRawCounterArrayW),
     PDH_STATUS (APIENTRY*)(PDH_HCOUNTER, LPDWORD, LPDWORD, PPDH_RAW_COUNTER_ITEM_W)>);
+
+static_assert(sizeof(ENUM_PAGE_FILE_INFORMATION) == 32);
+static_assert(offsetof(ENUM_PAGE_FILE_INFORMATION, TotalSize) == 8);
+static_assert(offsetof(ENUM_PAGE_FILE_INFORMATION, TotalInUse) == 16);
+static_assert(std::is_same_v<PENUM_PAGE_FILE_CALLBACKW,
+    BOOL (*)(LPVOID, PENUM_PAGE_FILE_INFORMATION, LPCWSTR)>);
+static_assert(std::is_same_v<decltype(&K32EnumPageFilesW), BOOL (WINAPI*)(PENUM_PAGE_FILE_CALLBACKW, LPVOID)>);
+static_assert(sizeof(SYSTEM_INFO) == 48);
+static_assert(offsetof(SYSTEM_INFO, dwPageSize) == 4);

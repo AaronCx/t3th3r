@@ -15,6 +15,8 @@ mod pdh;
 #[cfg(any(windows, test))]
 mod pdh_array;
 #[cfg(any(windows, test))]
+mod power;
+#[cfg(any(windows, test))]
 mod thermals;
 
 #[cfg(any(windows, test))]
@@ -23,6 +25,20 @@ fn physical_memory(read_ok: bool, total: u64, available: u64) -> (Option<u64>, O
         return (None, None);
     }
     (Some(total), total.checked_sub(available))
+}
+
+/// The bytes in use in all page files together, from pairs of size and use in
+/// memory pages. A PC without a page file uses none.
+#[cfg(any(windows, test))]
+fn page_file_bytes(files: &[(usize, usize)], page: u64) -> Option<u64> {
+    let mut used = 0_u64;
+    for &(size, in_use) in files {
+        if in_use > size {
+            return None;
+        }
+        used = used.checked_add(in_use as u64)?;
+    }
+    used.checked_mul(page).filter(|_| page > 0)
 }
 
 #[cfg(any(windows, test))]
@@ -61,7 +77,23 @@ impl Collector for WindowsCollector {
 
 #[cfg(test)]
 mod tests {
-    use super::physical_memory;
+    use super::{page_file_bytes, physical_memory};
+
+    #[test]
+    fn page_file_use_is_the_sum_over_all_files_in_bytes() {
+        assert_eq!(
+            page_file_bytes(&[(100, 25), (50, 50)], 4096),
+            Some(75 * 4096)
+        );
+        assert_eq!(page_file_bytes(&[], 4096), Some(0));
+        assert_eq!(page_file_bytes(&[(100, 25), (50, 51)], 4096), None);
+        assert_eq!(page_file_bytes(&[(100, 25)], 0), None);
+        assert_eq!(page_file_bytes(&[(usize::MAX, usize::MAX)], 4096), None);
+        assert_eq!(
+            page_file_bytes(&[(usize::MAX, usize::MAX), (1, 1)], 1),
+            None
+        );
+    }
 
     #[test]
     fn physical_memory_validates_total_and_available_independently() {

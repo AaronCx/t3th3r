@@ -1,17 +1,16 @@
 use std::cell::{OnceCell, RefCell};
 use std::ffi::c_void;
-use std::mem::{align_of, offset_of, size_of};
+use std::mem::{MaybeUninit, align_of, offset_of, size_of};
 use std::ptr::{NonNull, null, null_mut};
 use std::thread;
 use std::time::{Instant, SystemTime};
 
 use t3th3r_proto::v1::{Metric, Snapshot, Source, Unit, unix_ms};
 
-use crate::gpu::{
-    EngineTime, EngineTimes, Inventory, busiest_engine, dedicated_memory, engine_shares,
-};
+use crate::gpu::{EngineTime, Inventory, busiest_engine, dedicated_memory, engine_shares};
 use crate::nvml::Nvml;
-use crate::{kmt, metric, pdh, pdh_array, physical_memory};
+use crate::power::{Energy, processor_watts};
+use crate::{kmt, metric, page_file_bytes, pdh, pdh_array, physical_memory};
 
 const ALL_PROCESSOR_GROUPS: u16 = 0xffff;
 const PDH_VALID_DATA: u32 = 0;
@@ -22,6 +21,7 @@ const PDH_FMT_NOCAP100: u32 = 0x0000_8000;
 const MAX_ARRAY_BYTES: usize = 8 * 1024 * 1024;
 const CPU_TIME: &str = r"\Processor Information(_Total)\% Processor Time";
 const GPU_ENGINE_TIME: &str = r"\GPU Engine(*)\Utilization Percentage";
+const ENERGY_METER_POWER: &str = r"\Energy Meter(*)\Power";
 const GPU_DEDICATED_USAGE: &str = r"\GPU Adapter Memory(*)\Dedicated Usage";
 
 #[repr(C)]
@@ -36,6 +36,19 @@ struct MemoryStatus {
     total_virtual: u64,
     available_virtual: u64,
     available_extended_virtual: u64,
+}
+
+#[repr(C)]
+struct SystemInfo {
+    architecture: u32,
+    page_size: u32,
+    minimum_address: *mut c_void,
+    maximum_address: *mut c_void,
+    active_processors: usize,
+    processors: u32,
+    processor_type: u32,
+    allocation_granularity: u32,
+    level_and_revision: u32,
 }
 
 #[repr(C)]
@@ -75,10 +88,15 @@ const _: () = {
     assert!(size_of::<RawCounter>() == 40);
     assert!(offset_of!(RawCounter, first) == 16);
     assert!(offset_of!(RawCounter, second) == 24);
+    assert!(offset_of!(SystemInfo, page_size) == 4);
     #[cfg(target_pointer_width = "64")]
     {
         assert!(size_of::<RawItem>() == 48);
         assert!(offset_of!(RawItem, counter) == 8);
+        assert!(size_of::<SystemInfo>() == 48);
+        assert!(size_of::<PageFile>() == 32);
+        assert!(offset_of!(PageFile, total) == 8);
+        assert!(offset_of!(PageFile, in_use) == 16);
     }
     // The wildcard output buffer uses u64 storage for both C records and UTF-16 names.
     assert!(align_of::<u64>() >= align_of::<RawItem>());
@@ -89,6 +107,11 @@ unsafe extern "system" {
     fn GetActiveProcessorCount(group_number: u16) -> u32;
     fn GetTickCount64() -> u64;
     fn GlobalMemoryStatusEx(status: *mut MemoryStatus) -> i32;
+    fn GetSystemInfo(info: *mut SystemInfo);
+    fn K32EnumPageFilesW(
+        callback: unsafe extern "system" fn(*mut c_void, *const PageFile, *const u16) -> i32,
+        context: *mut c_void,
+    ) -> i32;
 }
 
 #[link(name = "pdh")]
@@ -264,49 +287,58 @@ fn read_array<T>(
     None
 }
 
-/// The GPU engine counter with the raw rows of its last two refreshes.
+type Rows<R> = Vec<(String, Option<R>)>;
+
+/// A counter with one row per instance, and the raw rows of its last two
+/// refreshes.
 ///
 /// PDH formats a rate only for a row that both refreshes contain. A program
 /// that starts to use a GPU in between would hide the load of all others.
-struct EngineCounter<F> {
+struct RateRows<R, D, F> {
     query: Query,
     handle: NonNull<c_void>,
-    refreshes: RefCell<[Option<EngineTimes>; 2]>,
-    percent: F,
+    refreshes: RefCell<[Option<Rows<R>>; 2]>,
+    decode: D,
+    rate: F,
 }
 
-impl<F: Fn(&EngineTimes, &EngineTimes) -> Option<f64>> EngineCounter<F> {
-    fn open(percent: F) -> Option<Self> {
+impl<R, D, F> RateRows<R, D, F> {
+    fn open<T>(path: &str, decode: D, rate: F) -> Option<Self>
+    where
+        D: Fn(&RawCounter) -> R,
+        F: Fn(&Rows<R>, &Rows<R>) -> Option<T>,
+    {
         let query = Query::open()?;
-        let handle = query.add(GPU_ENGINE_TIME)?;
+        let handle = query.add(path)?;
         Some(Self {
             query,
             handle,
-            refreshes: RefCell::default(),
-            percent,
+            refreshes: RefCell::new([None, None]),
+            decode,
+            rate,
         })
     }
 }
 
-impl<F: Fn(&EngineTimes, &EngineTimes) -> Option<f64>> pdh::Counter<f64> for EngineCounter<F> {
+impl<R, T, D, F> pdh::Counter<T> for RateRows<R, D, F>
+where
+    D: Fn(&RawCounter) -> R,
+    F: Fn(&Rows<R>, &Rows<R>) -> Option<T>,
+{
     fn collect(&self) -> Option<pdh::Sample> {
         let sample = refresh(&self.query);
-        // This counter is a PERF_100NSEC_TIMER: busy time, then the clock.
-        let rows = sample.as_ref().and_then(|_| {
-            read_array(self.handle, |raw| EngineTime {
-                running: raw.first,
-                at: raw.second,
-            })
-        });
+        let rows = sample
+            .as_ref()
+            .and_then(|_| read_array(self.handle, &self.decode));
         let mut refreshes = self.refreshes.borrow_mut();
         refreshes.swap(0, 1);
         refreshes[1] = rows;
         sample
     }
 
-    fn read(&self) -> Option<f64> {
+    fn read(&self) -> Option<T> {
         let [before, after] = &*self.refreshes.borrow();
-        (self.percent)(before.as_ref()?, after.as_ref()?)
+        (self.rate)(before.as_ref()?, after.as_ref()?)
     }
 }
 
@@ -317,6 +349,41 @@ fn gpu_dedicated_bytes(counter: NonNull<c_void>, inventory: &Inventory) -> Optio
         inventory,
         rows.iter().map(|(name, bytes)| (name.as_str(), *bytes)),
     )
+}
+
+#[repr(C)]
+struct PageFile {
+    size: u32,
+    reserved: u32,
+    total: usize,
+    in_use: usize,
+    peak: usize,
+}
+
+fn page_file_use() -> Option<u64> {
+    unsafe extern "system" fn add(
+        files: *mut c_void,
+        file: *const PageFile,
+        _name: *const u16,
+    ) -> i32 {
+        // SAFETY: Windows passes the vector given below and a valid record.
+        let (files, file) = unsafe { (&mut *files.cast::<Vec<(usize, usize)>>(), &*file) };
+        files.push((file.total, file.in_use));
+        1
+    }
+    let mut files: Vec<(usize, usize)> = Vec::new();
+    // SAFETY: The callback matches the documented prototype and runs only
+    // during this call, while the vector is not used otherwise.
+    if unsafe { K32EnumPageFilesW(add, (&raw mut files).cast()) } == 0 {
+        return None;
+    }
+    let mut system = MaybeUninit::<SystemInfo>::uninit();
+    // SAFETY: The call fills the whole structure and cannot fail.
+    let page = unsafe {
+        GetSystemInfo(system.as_mut_ptr());
+        system.assume_init().page_size
+    };
+    page_file_bytes(&files, page.into())
 }
 
 pub(super) fn collect<E>(
@@ -330,9 +397,24 @@ pub(super) fn collect<E>(
     let devices = OnceCell::new();
     let sample = || devices.get_or_init(|| (kmt::inventory(), unix_ms()));
     // Keep each wildcard as one array counter to avoid individual process handles.
-    let gpu = EngineCounter::open(|before, after| {
-        busiest_engine(sample().0.as_ref()?, engine_shares(before, after)?)
-    });
+    let gpu = RateRows::open(
+        GPU_ENGINE_TIME,
+        // A PERF_100NSEC_TIMER: busy time, then the clock.
+        |raw| EngineTime {
+            running: raw.first,
+            at: raw.second,
+        },
+        |before, after| busiest_engine(sample().0.as_ref()?, engine_shares(before, after)?),
+    );
+    let processor = RateRows::open(
+        ENERGY_METER_POWER,
+        // A PERF_AVERAGE_BULK: energy used, then the clock.
+        |raw| Energy {
+            used: raw.first,
+            clock: raw.second,
+        },
+        |before, after| Some(processor_watts(before, after)),
+    );
     let dedicated = Counter::open(GPU_DEDICATED_USAGE, |handle| {
         gpu_dedicated_bytes(handle, sample().0.as_ref()?)
     });
@@ -343,6 +425,7 @@ pub(super) fn collect<E>(
         &mut snapshot.metrics,
         cpu.as_ref(),
         gpu.as_ref(),
+        processor.as_ref(),
         dedicated.as_ref(),
         thread::sleep,
     );
@@ -378,6 +461,13 @@ pub(super) fn collect<E>(
         physical_memory(has_memory, memory.total_physical, memory.available_physical);
     snapshot.metrics.memory_total = metric(memory_total, Unit::Bytes, Source::WindowsMemory, now);
     snapshot.metrics.memory_used = metric(memory_used, Unit::Bytes, Source::WindowsMemory, now);
+
+    snapshot.metrics.swap_used = metric(
+        page_file_use(),
+        Unit::Bytes,
+        Source::WindowsPageFile,
+        unix_ms(),
+    );
 
     // SAFETY: This uses the documented system-wide group selector and takes no pointers.
     let cores = unsafe { GetActiveProcessorCount(ALL_PROCESSOR_GROUPS) };
