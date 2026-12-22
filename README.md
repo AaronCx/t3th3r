@@ -87,7 +87,7 @@ On native Apple Silicon, the status is `estimated` with source `macos_ioreport` 
 
 Use this estimate for local GPU trends. It cannot establish package power, wall power, energy cost or efficiency across machines.
 
-CPU, Neural Engine and package watts are `unsupported` on Macs. On macOS 27 the CPU and Neural Engine counters [stand still for many minutes and then jump](https://github.com/vladkens/macmon/issues/76), so they cannot give a live value. Other tools read hidden counters through a table of numbers per chip and macOS version. macOS gives those counters no name or unit, so the agent could not notice a wrong one. Summing the components that work would give an incomplete package figure. The controller key `PHPC` is only [an estimate of the heat of the chip](https://github.com/torvalds/linux/blob/master/drivers/hwmon/macsmc-hwmon.c), so the agent does not show it as package power.
+CPU, Neural Engine and package watts are `unsupported` on Macs. On macOS 27 the CPU and Neural Engine counters [stand still for many minutes and then jump](https://github.com/vladkens/macmon/issues/76), so they cannot give a live value. Some tools read [counters that macOS does not list](https://github.com/vladkens/macmon/blob/main/docs/clpc-discovery.md). Their numbers and meaning come from an analysis of Apple's kernel, not from Apple, and the agent does not use them. Summing the components that work would give an incomplete package figure. The controller key `PHPC` is only [an estimate of the heat of the chip](https://github.com/torvalds/linux/blob/master/drivers/hwmon/macsmc-hwmon.c), so the agent does not show it as package power.
 
 #### Apple Silicon whole-Mac power
 
