@@ -178,7 +178,10 @@ fn assert_snapshot(snapshot: &Value, schema: &Value) {
     }
     #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
     assert!(metrics["gpu_wired_limit"]["status"] == "unsupported");
-    #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+    #[cfg(not(any(
+        target_os = "windows",
+        all(target_os = "macos", target_arch = "aarch64")
+    )))]
     assert!(metrics["gpu_power"]["status"] == "unsupported");
     #[cfg(not(any(
         target_os = "windows",
@@ -193,6 +196,7 @@ fn assert_snapshot(snapshot: &Value, schema: &Value) {
         ("gpu_memory_total", "windows_d3dkmt"),
         ("temperature", "windows_d3dkmt"),
         ("fan_speed", "windows_d3dkmt"),
+        ("gpu_power", "windows_nvml"),
         ("memory_used", "windows_memory"),
     ] {
         assert!(metrics[name]["source"] == source, "{name}");
@@ -207,6 +211,9 @@ fn assert_snapshot(snapshot: &Value, schema: &Value) {
             let degrees = value.as_f64().unwrap();
             assert!((0.1..=200.0).contains(&degrees));
             assert!((degrees * 10.0).fract() == 0.0);
+        }
+        if let Some(value) = metrics["gpu_power"].get("value") {
+            assert!(value.as_f64().is_some_and(|x| x.is_finite() && x >= 0.0));
         }
         if let Some(value) = metrics["fan_speed"].get("value") {
             assert!(value.as_u64().unwrap() <= u64::from(u16::MAX));

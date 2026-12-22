@@ -5,7 +5,7 @@ T3TH3R is an [MIT-licensed](LICENSE), local-first fleet monitor for people runni
 | Platform | What the agent can report today |
 | --- | --- |
 | macOS | CPU busy percentage, logical core count, physical RAM, estimated RAM used, memory pressure, swap used, uptime and thermal state. On native Apple Silicon, GPU non-OFF residency, estimated GPU watts, the configured GPU wired limit and system fan speed |
-| Windows | CPU busy percentage, logical processor count, usable physical RAM, RAM used, uptime and, on supported WDDM hardware, busiest GPU engine utilization, dedicated memory used and capacity, main GPU temperature and main GPU fan speed |
+| Windows | CPU busy percentage, logical processor count, usable physical RAM, RAM used, uptime and, on supported WDDM hardware, busiest GPU engine utilization, dedicated memory used and capacity, main GPU temperature and main GPU fan speed. With a current NVIDIA driver, the power of all NVIDIA GPUs in watts |
 | Linux | The CLI and v1 schema work. All metric slots report `unsupported`. |
 
 Linux metrics, inference-server adapters, the fleet dashboard and optional local routing are planned. **M1 accuracy is still open.** It requires independent comparisons with Activity Monitor and Task Manager.
@@ -99,7 +99,7 @@ A fan at full speed can run slightly above its rated maximum, so the agent accep
 
 - CPU usage measures processor busy time. Windows builds and Task Manager views can differ in how they calculate utilization. RAM used is OS-usable physical memory minus available memory. [Uptime](https://learn.microsoft.com/en-us/windows/win32/api/sysinfoapi/nf-sysinfoapi-gettickcount64) includes time asleep.
 - The agent reads UTC immediately before and after each live [PDH refresh](https://learn.microsoft.com/en-us/windows/win32/api/pdh/nf-pdh-pdhcollectquerydata). It uses the midpoint for each CPU and GPU rate endpoint and for the dedicated memory usage point. This bounds the collection time independently of local time zones and daylight saving changes. The provider's internal update time can differ. Failed calls, reversed clocks or refreshes over 100 ms on either the UTC or monotonic clock leave that reading unavailable.
-- The agent [enumerates adapters](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmthk/nf-d3dkmthk-d3dkmtenumadapters2) once per sample through Windows GDI32. It counts each physical GPU in a linked group separately and skips software and display-only adapters. The inventory is bounded to 256 adapters and 256 physical GPUs. Handles close within the sample. There is no extra sampling interval or vendor library.
+- The agent [enumerates adapters](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmthk/nf-d3dkmthk-d3dkmtenumadapters2) once per sample through Windows GDI32. It counts each physical GPU in a linked group separately and skips software and display-only adapters. The inventory is bounded to 256 adapters and 256 physical GPUs. Handles close within the sample. There is no extra sampling interval.
 - `gpu_memory_total` is a `windows_d3dkmt` point reading in bytes. On Windows 10 version 1703 or later with [WDDM 2.2 segment queries](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmthk/ns-d3dkmthk-_d3dkmt_segmentgroupsizeinfo), the agent adds [dedicated video and dedicated system memory](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmthk/ns-d3dkmthk-_d3dkmt_segmentsizeinfo) across those GPUs. It excludes shared memory, overlapping local memory and budgets. An integrated GPU can have zero dedicated capacity. A missing size makes the total unavailable.
 - PDH provides dedicated bytes in use and GPU utilization. The agent sums use across the same GPUs. For utilization it sums distinct process contributions per physical engine and reports the busiest engine. It works these out from the raw busy times of both refreshes, so a program that starts to use a GPU in between counts from zero. See [Microsoft’s Task Manager GPU design](https://devblogs.microsoft.com/directx/gpus-in-the-task-manager/).
 - The agent skips compute-only devices: neural processors, and graphics cards in a mode without graphics. It ignores counter rows of adapters outside its GPU inventory. The affected reading is unavailable if a GPU in the inventory has no rows, a row is invalid or duplicated, usage exceeds a known capacity, or an engine exceeds 300%. Windows books GPU work when it ends, so a fully loaded engine can pass 100% for one window. The agent reports 100% then. A neighbouring window can read low for the same reason, and work of a process that ends inside the window is missing. Averages over several windows are more reliable than one. A missing capacity query alone leaves valid counters usable. PDH can omit individual processes. Confirm scope and driver support during physical validation. Windows swap is unsupported.
@@ -112,7 +112,17 @@ On Windows 10 version 1803 and later, the agent requests [WDDM 2.4 sensor capabi
 - `fan_speed` is the highest main GPU fan speed in RPM. Zero means that no main fan reports any speed, which is normal for a cool graphics card. The measured speed can pass the rated maximum, up to twice its value.
 - A GPU whose driver offers no such sensor is left out of that maximum, for example an integrated GPU without a fan. A card with an old driver can be missing for the same reason. The agent accepts this only if the reading and its limit are both zero, or if the driver answers that it does not support these queries. A failed query or an impossible value from **any** eligible GPU makes that maximum unavailable, because it could hide the highest one. The two maxima can come from different GPUs and do not depend on utilization or memory. The power-state flag in the same data is ignored: a graphics card can report it as off under full load. These readings describe GPU hardware only.
 
-The WDDM power field is in tenths of a percent. Windows power in watts is unsupported.
+#### NVIDIA GPU power on Windows
+
+`gpu_power` is the power draw in watts that the NVIDIA driver reports, added over **every NVIDIA GPU** that the driver reports. The status is `measured` with source `windows_nvml`. The agent reads it through [NVML](https://docs.nvidia.com/deploy/nvml-api/latest/api/group__nvmlDeviceQueries.html), the library that comes with the driver and that `nvidia-smi` uses too. It loads `nvml.dll` once per command, only from the Windows system folder, and changes no settings.
+
+- On recent cards the driver reports an average of about one second. That average does not line up exactly with the window of `gpu_usage`.
+- If one NVIDIA GPU gives no reading, the sum is unavailable, because it would be too low. A PC without an NVIDIA driver also reports it as unavailable, and so does an older driver that keeps `nvml.dll` under Program Files.
+- GPUs of other vendors are not included. NVIDIA cards in a mode without graphics are, although `gpu_usage` skips them.
+- A driver query can wake a sleeping laptop GPU.
+- Do not compare it with the macOS estimate, which covers a different scope.
+
+The WDDM power field is in tenths of a percent, so the agent does not use it. CPU and package power are unsupported on Windows.
 
 ## Verify the build
 

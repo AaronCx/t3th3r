@@ -40,6 +40,7 @@ pub enum Source {
     MacosSmc,
     WindowsPdh,
     WindowsD3dkmt,
+    WindowsNvml,
     WindowsMemory,
     WindowsSystemInfo,
     WindowsTickCount,
@@ -207,7 +208,7 @@ metric_slots! {
     gpu_memory_total: u64 => Bytes, Windows(WindowsD3dkmt, Measured);
     gpu_wired_limit: u64 => Bytes, Macos(MacosSysctl, ConfiguredWiredLimit);
     cpu_power: f64 => Watts;
-    gpu_power: f64 => Watts, Macos(MacosIoreport, EstimatedRate);
+    gpu_power: f64 => Watts, Macos(MacosIoreport, EstimatedRate), Windows(WindowsNvml, Measured);
     ane_power: f64 => Watts;
     package_power: f64 => Watts;
     temperature: f64 => Celsius, Windows(WindowsD3dkmt, Measured);
@@ -350,6 +351,11 @@ fn platform_schema(platform: Platform) -> Value {
             gpu["description"] = json!(
                 "Highest utilization percentage of any physical GPU engine over the measured window. The busiest engine may serve graphics, video or other work. A single window can read low, because Windows books work when it ends. Do not compare with macOS non-OFF residency. This cannot establish compute saturation or justify workload placement."
             );
+            let power = &mut metrics["properties"]["gpu_power"];
+            power["title"] = json!("NVIDIA GPU power");
+            power["description"] = json!(
+                "Watts reported by the NVIDIA driver, added over every NVIDIA GPU that the driver reports. On recent cards the driver reports an average of about one second. GPUs of other vendors are not included. Do not compare with the macOS estimate."
+            );
             let fan = &mut metrics["properties"]["fan_speed"];
             fan["title"] = json!("Highest main GPU fan speed");
             fan["description"] = json!(
@@ -428,6 +434,30 @@ mod tests {
             let value = &slot["oneOf"][1]["properties"]["value"];
             assert_eq!(value["minimum"], 0);
             assert_eq!(value["maximum"], 65_535);
+        }
+    }
+
+    #[test]
+    fn gpu_power_schema_names_its_scope_on_each_platform() {
+        for (platform, title, scope, status) in [
+            (
+                Platform::Macos,
+                "Estimated average GPU power",
+                "Apple Energy Model",
+                "estimated",
+            ),
+            (
+                Platform::Windows,
+                "NVIDIA GPU power",
+                "every NVIDIA GPU",
+                "measured",
+            ),
+        ] {
+            let schema = platform_schema(platform);
+            let power = &schema["properties"]["metrics"]["properties"]["gpu_power"];
+            assert_eq!(power["title"], title);
+            assert!(power["description"].as_str().unwrap().contains(scope));
+            assert_eq!(power["oneOf"][1]["properties"]["status"]["const"], status);
         }
     }
 
