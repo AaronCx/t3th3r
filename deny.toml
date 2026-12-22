@@ -1,0 +1,12 @@
+# The licenses and sources that a Rust dependency may have. CI checks them with cargo-deny.
+
+[licenses]
+# Also check what only the tests use.
+include-dev = true
+# Ask the owner before you add another one.
+allow = ["MIT", "Apache-2.0", "BSD-3-Clause", "Unicode-3.0"]
+
+[sources]
+# Only crates.io.
+unknown-registry = "deny"
+unknown-git = "deny"

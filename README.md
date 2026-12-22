@@ -318,7 +318,7 @@ The WDDM power field is in tenths of a percent, so the agent does not use it. AM
 
 The [CI workflow](.github/workflows/ci.yml) builds and tests on macOS, Windows and Linux. At the [initial M1 merge](https://github.com/AaronCx/t3th3r/pull/1), [all three native jobs and the blocked-source check passed](https://github.com/AaronCx/t3th3r/actions/runs/50682419380). With physical adapter checks enabled, the [Windows capacity build](https://github.com/AaronCx/t3th3r/actions/runs/50709293185) passed native tests and reported GPU utilization, dedicated use and capacity as unavailable on the hosted runner. The [GPU residency build](https://github.com/AaronCx/t3th3r/actions/runs/50716916987) passed its native checks with residency unavailable on the hosted Mac. The [GPU power build](https://github.com/AaronCx/t3th3r/actions/runs/50719443235) also passed, with GPU power unavailable on the hosted Mac. Counter availability varies by hardware, driver and permissions.
 
-For local verification, use Python 3.12 or later and Node.js 22 or later with npm. The full sequence below uses a POSIX shell. Build once to populate the Rust dependency cache before using `--offline`. The npm command installs the locked schema validator dependencies with lifecycle scripts disabled.
+For local verification, use a C compiler, Python 3.12 or later and Node.js 22 or later with npm. The C compiler builds SQLite, which only the hub uses. The full sequence below uses a POSIX shell. Build once to populate the Rust dependency cache before using `--offline`. The npm command installs the locked schema validator dependencies with lifecycle scripts disabled.
 
 ```sh
 npm ci --prefix scripts --ignore-scripts --no-audit --no-fund
@@ -334,6 +334,8 @@ node scripts/check_snapshot_schema.cjs
 The Python tests cover the observer and offline comparison tools using synthetic captures, and the check of the background agent using invented logs. The blocked-source check reads every file Git tracks, and every new file it does not ignore, and looks for known private-backend, stored-credential, browser-session and terminal-scraping references. It leaves out only itself and its own test. The schema check validates a native snapshot, two example snapshots and the synthetic captures, and it makes sure that the schema refuses broken ones. It runs the debug binary, so build first. On the hosted Mac it also requires measured CPU usage, physical RAM and swap, and a reading for RAM used. Windows CI also checks GDI32 declarations against the installed x64 Windows SDK, runs WDDM enumeration, checks the reason on a PC without energy meters and [checks live PDH timestamps](docs/m1-accuracy.md#windows-pdh-timestamps) against the CLI process lifetime. That timing test requires measured CPU usage and checks GPU readings when available. Enumeration can succeed without exposing an eligible GPU.
 
 On macOS and Windows, CI also installs the real background agent, replaces it, kills it, waits for its return and removes it. This test is ignored by default. On Windows, CI checks that the program asks for no console window and that `agent install` refuses an administrator.
+
+CI also checks the license and the source of every Rust dependency against [deny.toml](deny.toml).
 
 ## M1 accuracy
 
@@ -365,7 +367,7 @@ On Windows, run `py -3.12 -B scripts/capture_m1_accuracy.py --gpu-temperature` s
 
 ## What’s next
 
-M1, the agent for one machine, is finished, and work on M2, a hub with one dashboard for several machines, has started. The agent can already run in the background. It prints snapshot format 2, which the hub will use. The types of that format are in `crates/proto`.
+M1, the agent for one machine, is finished, and work on M2, a hub with one dashboard for several machines, has started. The agent can already run in the background. It prints snapshot format 2, which the hub will use. The types of that format are in `crates/proto`. The database of the hub is in `crates/hub`, but no command uses it yet.
 
 Linux collectors and adapters for oMLX, LM Studio, llama.cpp, Ollama and vLLM follow. Other planned work includes optional local inference routing, vendor API spending and electricity cost estimates where measured power and throughput are available. The standalone agent has no provider or account integration. Planned subscription readings would use documented Claude Code and Codex interfaces. A versioned API for optional consumers is planned for M5.
 

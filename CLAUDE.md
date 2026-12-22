@@ -4,7 +4,7 @@ A local-first fleet monitor in Rust. The [README](README.md) covers what the age
 
 ## Checks
 
-Run these from the repository root before you commit. They need stable Rust, Python 3.12 or later and Node.js 22 or later. Build once without `--offline` on a new machine.
+Run these from the repository root before you commit. They need stable Rust, a C compiler for SQLite, Python 3.12 or later and Node.js 22 or later. Build once without `--offline` on a new machine.
 
 ```sh
 npm ci --prefix scripts --ignore-scripts --no-audit --no-fund
@@ -17,11 +17,11 @@ python3 -B scripts/check_blocked_sources.py
 node scripts/check_snapshot_schema.cjs
 ```
 
-The schema check runs the debug binary, so build first. The [CI workflow](.github/workflows/ci.yml) runs the same checks, most of them on macOS, Windows and Linux. It adds a few that need Windows, and a real install of the background agent on macOS and Windows.
+The schema check runs the debug binary, so build first. The [CI workflow](.github/workflows/ci.yml) runs the same checks, most of them on macOS, Windows and Linux. It adds a few that need Windows, a real install of the background agent on macOS and Windows, and a check of the licenses of all Rust dependencies.
 
 ## Fixed rules
 
 - **Documented sources only.** Never read stored Claude or Codex credentials, browser cookies or sessions. Never call private web endpoints or scrape terminal output. `scripts/check_blocked_sources.py` enforces this. If it flags your code, change the code, not the check.
 - **No elevated access.** Collectors run without root or administrator rights. Do not add a driver or a privileged helper.
 - **No real data in Git.** Keep real readings, captures, host names and other machine details out of code, tests, docs and commit messages. Tests use synthetic data.
-- **Ask first about licenses.** Get the owner's approval before you add a dependency with a non-permissive license.
+- **Ask first about licenses.** Get the owner's approval before you add a dependency with a non-permissive license. `deny.toml` lists the licenses that are allowed.

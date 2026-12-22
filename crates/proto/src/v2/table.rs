@@ -1,12 +1,35 @@
 //! The metrics of format 2, and the check of a snapshot against them.
 
-use super::{MAX_GPUS, Metric, Platform, Reason, Snapshot, Source, Unit, VERSION};
+use super::{MAX_GPUS, Metric, Number, Platform, Reason, Snapshot, Source, Status, Unit, VERSION};
 use serde::{Deserialize, Serialize};
 use std::ops::RangeBounds;
 use utoipa::ToSchema;
 
 /// The largest whole number that a browser can hold.
-const MAX_WHOLE: u64 = (1 << 53) - 1;
+pub const MAX_WHOLE: u64 = (1 << 53) - 1;
+
+/// The hub keeps no history of these, because they hardly ever change or only count the time. The
+/// newest snapshot is enough.
+pub const WITHOUT_HISTORY: [&str; 8] = [
+    "cpu_logical_cores",
+    "cpu_physical_cores",
+    "memory_total",
+    "uptime",
+    "gpu_count",
+    "gpu_wired_limit",
+    "cores",
+    "vram_total",
+];
+
+/// The value of one metric, without its time.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Reading<'a> {
+    pub metric: &'static str,
+    pub source: &'a Source,
+    pub unit: Unit,
+    pub status: Status,
+    pub value: f64,
+}
 
 fn is_time(unix_ms: &u64) -> bool {
     (1..=MAX_WHOLE).contains(unix_ms)
@@ -101,6 +124,33 @@ impl<T: PartialOrd> Metric<T> {
     }
 }
 
+impl<T: Number> Metric<T> {
+    fn reading(&self, metric: &'static str) -> Option<Reading<'_>> {
+        let (status, value, unit, source) = match self {
+            Self::Measured {
+                value,
+                unit,
+                source,
+                ..
+            } => (Status::Measured, value, unit, source),
+            Self::Estimated {
+                value,
+                unit,
+                source,
+                ..
+            } => (Status::Estimated, value, unit, source),
+            Self::Unavailable { .. } => return None,
+        };
+        Some(Reading {
+            metric,
+            source,
+            unit: *unit,
+            status,
+            value: value.as_f64(),
+        })
+    }
+}
+
 macro_rules! metrics {
     ($(#[$doc:meta])* $name:ident {
         $($(#[$text:meta])* $field:ident: $ty:ident => $unit:ident, $limits:expr,
@@ -118,6 +168,18 @@ macro_rules! metrics {
         }
 
         impl $name {
+            pub const NAMES: &'static [&'static str] = &[$(stringify!($field)),+];
+
+            /// The readings that have a value, without the metrics in [`WITHOUT_HISTORY`].
+            pub fn readings(&self) -> Vec<Reading<'_>> {
+                let mut readings = Vec::new();
+                $(if let Some(metric) = &self.$field {
+                    readings.extend(metric.reading(stringify!($field)));
+                })+
+                readings.retain(|reading| !WITHOUT_HISTORY.contains(&reading.metric));
+                readings
+            }
+
             fn problems(&self, platform: Platform) -> Vec<String> {
                 let mut problems = Vec::new();
                 $(if let Some(metric) = &self.$field {

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/agent", "crates/proto", "crates/collect-macos", "crates/collect-windows", "crates/collect-linux"]
+members = ["crates/agent", "crates/hub", "crates/proto", "crates/collect-macos", "crates/collect-windows", "crates/collect-linux"]
 default-members = ["crates/agent"]
 
 [workspace.package]

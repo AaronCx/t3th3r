@@ -1,0 +1,119 @@
+//! The file with the history of all machines. The functions block, and none of them reads a clock.
+
+use rusqlite::{Connection, OpenFlags, TransactionBehavior};
+use std::path::Path;
+use std::time::Duration;
+
+/// Step 1 makes version 1 out of an empty file, step 2 makes version 2, and so on. Never change a
+/// step that was in use.
+const STEPS: [&str; 1] = [include_str!("schema-1.sql")];
+
+#[derive(Debug)]
+pub enum OpenError {
+    /// The file belongs to another version of the hub.
+    OtherVersion,
+    /// The place of the file does not allow the log that lets others read while the hub writes.
+    NoWal,
+    Sqlite(rusqlite::Error),
+}
+
+impl From<rusqlite::Error> for OpenError {
+    fn from(error: rusqlite::Error) -> Self {
+        Self::Sqlite(error)
+    }
+}
+
+/// Opens the database for the hub itself, and brings it to the current version. The caller holds
+/// the lock of the hub. The caller also creates the empty file, with the rights that it wants.
+/// SQLite gives its extra files the same rights.
+pub fn open_and_migrate(file: &Path) -> Result<Connection, OpenError> {
+    let mut db = connect(file)?;
+    let text = |row: &rusqlite::Row| row.get(0);
+    let mode: String = db.pragma_update_and_check(None, "journal_mode", "WAL", text)?;
+    if mode != "wal" {
+        return Err(OpenError::NoWal);
+    }
+    migrate(&mut db, &STEPS)?;
+    Ok(db)
+}
+
+/// Opens the database for a command beside the hub. The hub can run at the same time.
+pub fn open(file: &Path) -> Result<Connection, OpenError> {
+    let db = connect(file)?;
+    if version(&db)? as usize != STEPS.len() {
+        return Err(OpenError::OtherVersion);
+    }
+    Ok(db)
+}
+
+fn connect(file: &Path) -> rusqlite::Result<Connection> {
+    // Without the flag that creates a file, no command can leave an empty database behind.
+    let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let db = Connection::open_with_flags(file, flags)?;
+    db.busy_timeout(Duration::from_secs(5))?;
+    // An agent forgets a bucket after the answer of the hub, so it must be on the disk by then.
+    db.pragma_update(None, "synchronous", "FULL")?;
+    // On a Mac only this reaches the disk itself. The other systems ignore it.
+    db.pragma_update(None, "fullfsync", true)?;
+    Ok(db)
+}
+
+fn version(db: &Connection) -> rusqlite::Result<u32> {
+    db.pragma_query_value(None, "user_version", |row| row.get(0))
+}
+
+/// Runs the missing steps, all or none.
+fn migrate(db: &mut Connection, steps: &[&str]) -> Result<(), OpenError> {
+    let change = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let missing = steps.get(version(&change)? as usize..);
+    for step in missing.ok_or(OpenError::OtherVersion)? {
+        change.execute_batch(step)?;
+    }
+    change.pragma_update(None, "user_version", steps.len() as u32)?;
+    Ok(change.commit()?)
+}
+
+/// Deletes what is too old. The hub does this at its start and every hour. One pass takes at most
+/// the two oldest hours of each table. That is enough to catch up after a break, and a wrong clock
+/// cannot delete the whole history at once.
+pub fn delete_old(db: &Connection, now_unix_ms: u64) -> rusqlite::Result<()> {
+    let now = (now_unix_ms / 1_000) as i64;
+    // A bucket can arrive when it is 7 days old. Its key stays longer, so that a repeat of it is
+    // still known and does not count twice.
+    for (table, days) in [("p10", 7), ("p300", 400), ("buckets", 8)] {
+        let delete =
+            format!("DELETE FROM {table} WHERE t < ?1 AND t < (SELECT min(t) FROM {table}) + 7200");
+        db.execute(&delete, [now - days * 86_400])?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tables(db: &Connection) -> i64 {
+        let query = "SELECT count(*) FROM sqlite_schema WHERE type = 'table'";
+        db.query_row(query, [], |row| row.get(0)).unwrap()
+    }
+
+    #[test]
+    fn a_failed_step_leaves_nothing_behind() {
+        let mut db = Connection::open_in_memory().unwrap();
+        let first = "CREATE TABLE one(n INTEGER) STRICT;";
+        migrate(&mut db, &[first]).unwrap();
+        let second = "CREATE TABLE two(n INTEGER) STRICT; INSERT INTO one VALUES (1);";
+        // The third step works at first and then fails.
+        let third = "CREATE TABLE three(n INTEGER) STRICT; INSERT INTO one VALUES ('text');";
+        let failed = migrate(&mut db, &[first, second, third]);
+        assert!(matches!(failed, Err(OpenError::Sqlite(_))));
+        assert_eq!((version(&db).unwrap(), tables(&db)), (1, 1));
+
+        // Later the first step does not run again.
+        migrate(&mut db, &[first, second]).unwrap();
+        assert_eq!((version(&db).unwrap(), tables(&db)), (2, 2));
+        let older = migrate(&mut db, &[first]);
+        assert!(matches!(older, Err(OpenError::OtherVersion)));
+        assert_eq!((version(&db).unwrap(), tables(&db)), (2, 2));
+    }
+}

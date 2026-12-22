@@ -14,11 +14,13 @@ use std::fmt;
 use std::time::{SystemTime, UNIX_EPOCH};
 use utoipa::{PartialSchema, ToSchema};
 
+mod ingest;
 mod sampling;
 mod table;
 
+pub use ingest::{Agg, Bucket, Ingest, PairRequest, Paired, Problem, Status, Stored};
 pub use sampling::{Clocks, Collected, Collector, Held, Moment, Previous, SampleWindow};
-pub use table::{GpuMetrics, Metrics, violations};
+pub use table::{GpuMetrics, MAX_WHOLE, Metrics, Reading, WITHOUT_HISTORY, violations};
 
 pub const VERSION: u32 = 2;
 
@@ -122,6 +124,13 @@ pub enum Unit {
     Level,
 }
 
+/// The same text as in JSON.
+impl fmt::Display for Unit {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        self.serialize(f)
+    }
+}
+
 // Open text: a reader keeps a value that it does not know. The field is private,
 // so that a collector can only use the constants.
 macro_rules! open_text {
@@ -133,6 +142,12 @@ macro_rules! open_text {
 
         impl $name {
             $(pub const $constant: Self = Self(Cow::Borrowed($text));)+
+        }
+
+        impl fmt::Display for $name {
+            fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                f.write_str(&self.0)
+            }
         }
     };
 }
@@ -219,17 +234,27 @@ pub enum Metric<T> {
 /// The two number types of a reading.
 pub trait Number {
     fn is_finite(&self) -> bool;
+    fn as_f64(&self) -> f64;
 }
 
 impl Number for u64 {
     fn is_finite(&self) -> bool {
         true
     }
+
+    /// Exact up to 2^53, and no whole number of this format is larger.
+    fn as_f64(&self) -> f64 {
+        *self as f64
+    }
 }
 
 impl Number for f64 {
     fn is_finite(&self) -> bool {
         f64::is_finite(*self)
+    }
+
+    fn as_f64(&self) -> f64 {
+        *self
     }
 }
 
