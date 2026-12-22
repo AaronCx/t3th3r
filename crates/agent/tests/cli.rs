@@ -1,5 +1,6 @@
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::process::{Command, Output};
+use t3th3r_proto::v2::{Snapshot, schema, unix_ms, violations};
 
 fn run(args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_t3th3r"))
@@ -8,11 +9,7 @@ fn run(args: &[&str]) -> Output {
         .unwrap_or_else(|_| panic!("could not run agent"))
 }
 
-fn json_output(args: &[&str]) -> Value {
-    json_lines(args, 1).pop().unwrap()
-}
-
-fn json_lines(args: &[&str], expected_count: usize) -> Vec<Value> {
+fn lines(args: &[&str], expected_count: usize) -> Vec<Vec<u8>> {
     let output = run(args);
     assert!(output.status.success());
     assert!(output.stderr.is_empty());
@@ -22,282 +19,206 @@ fn json_lines(args: &[&str], expected_count: usize) -> Vec<Value> {
         .expect("JSON output must end with a newline")
         .split(|&byte| byte == b'\n');
     assert_eq!(lines.clone().count(), expected_count);
-    lines
-        .enumerate()
-        .map(|(index, line)| {
-            serde_json::from_slice(line)
-                .unwrap_or_else(|_| panic!("invalid JSON on output line {}", index + 1))
-        })
-        .collect()
+    lines.map(<[u8]>::to_vec).collect()
 }
 
-fn assert_snapshot(snapshot: &Value, schema: &Value) {
-    let metrics = snapshot["metrics"].as_object().unwrap();
-    let platform_schema = schema["oneOf"]
-        .as_array()
-        .unwrap()
+/// Runs the agent and checks every snapshot that it prints. The messages name places, never
+/// readings.
+fn snapshots(args: &[&str], expected_count: usize) -> Vec<Snapshot> {
+    let before = unix_ms();
+    let lines = lines(args, expected_count);
+    let after = unix_ms();
+    let snapshots: Vec<Snapshot> = lines
         .iter()
-        .find(|branch| branch["properties"]["platform"]["const"] == snapshot["platform"])
-        .unwrap();
-    let schema_metrics = platform_schema["properties"]["metrics"]["properties"]
-        .as_object()
-        .unwrap();
-    assert_eq!(snapshot.as_object().unwrap().len(), 4);
-    assert!(snapshot["version"] == 1);
-    assert!(snapshot["platform"] == std::env::consts::OS);
-    assert!(snapshot["agent_version"] == env!("CARGO_PKG_VERSION"));
-    assert_eq!(metrics.len(), schema_metrics.len());
+        .enumerate()
+        .map(|(index, line)| {
+            let snapshot = Snapshot::read(line)
+                .unwrap_or_else(|error| panic!("output line {}: {error}", index + 1));
+            // The reader ignores fields that it does not know. Writing again shows them.
+            let printed: Value = serde_json::from_slice(line).unwrap();
+            assert!(json!(snapshot) == printed, "unknown field");
+            assert_snapshot(&snapshot);
+            assert!((before..=after).contains(&snapshot.taken_at_unix_ms));
+            snapshot
+        })
+        .collect();
+    for (seq, snapshot) in (1..).zip(&snapshots) {
+        assert_eq!(snapshot.seq, seq);
+        assert!(snapshot.run_id == snapshots[0].run_id, "one ID for a run");
+        assert!(snapshot.device == snapshots[0].device, "device facts");
+    }
+    for pair in snapshots.windows(2) {
+        assert!(pair[1].boot_ms > pair[0].boot_ms, "boot_ms");
+        assert!(pair[1].awake_ms > pair[0].awake_ms, "awake_ms");
+        assert!(pair[1].taken_at_unix_ms > pair[0].taken_at_unix_ms);
+    }
+    snapshots
+}
 
-    for (name, metric_schema) in schema_metrics {
-        let metric = &metrics[name];
-        let status = metric["status"].as_str().unwrap();
-        let branch = metric_schema["oneOf"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|branch| branch["properties"]["status"]["const"] == status)
-            .unwrap_or_else(|| panic!("unexpected status in {name}"));
-        match status {
-            "measured" | "estimated" => {
-                assert!(metric["value"].is_number());
-                let end = metric["observed_at_unix_ms"].as_u64().unwrap();
-                assert!(end > 0);
-                if matches!(name.as_str(), "cpu_usage" | "gpu_usage") {
-                    let start = metric["window_start_unix_ms"].as_u64().unwrap();
-                    assert!(start > 0 && end > start);
-                    assert!(status == "measured");
-                }
-            }
-            "unavailable" => {
-                assert!(metric["attempted_at_unix_ms"].as_u64().unwrap() > 0);
-            }
-            "unsupported" => {
-                assert!(metric["source"].is_null());
-            }
-            _ => panic!("unrecognized status in {name}"),
-        }
-        let required = branch["required"].as_array().unwrap();
-        let has_reason = metric.get("reason").is_some();
-        #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
-        assert!(!has_reason);
-        if has_reason {
-            assert!(name == "gpu_wired_limit" && status == "unavailable");
-            assert!(metric["reason"] == "system_default");
-            assert!(metric["reason"] == branch["properties"]["reason"]["const"]);
-        }
-        assert_eq!(
-            metric.as_object().unwrap().len(),
-            required.len() + usize::from(has_reason)
-        );
-        assert!(
-            required
-                .iter()
-                .all(|key| metric.get(key.as_str().unwrap()).is_some())
-        );
-        assert!(metric["unit"] == branch["properties"]["unit"]["const"]);
-        if status != "unsupported" {
-            assert!(metric["source"] == branch["properties"]["source"]["const"]);
+/// The readings that every machine of this kind lists, with a value or with a reason, and those
+/// that depend on the model. First for the machine, then for each GPU.
+type Listed = [(&'static [&'static str], &'static [&'static str]); 2];
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+const LISTED: Listed = [
+    (
+        &[
+            "cpu_usage",
+            "cpu_logical_cores",
+            "cpu_physical_cores",
+            "memory_total",
+            "memory_used",
+            "uptime",
+            "gpu_count",
+            "memory_pressure",
+            "swap_used",
+            "gpu_wired_limit",
+            "thermal_state",
+            "system_power",
+        ],
+        &[
+            "cpu_power",
+            "ane_power",
+            "chip_power",
+            "die_temperature",
+            "system_fan_speed",
+        ],
+    ),
+    (&["cores", "active_residency", "core_power"], &[]),
+];
+#[cfg(all(target_os = "macos", not(target_arch = "aarch64")))]
+const LISTED: Listed = [
+    (
+        &[
+            "cpu_usage",
+            "cpu_logical_cores",
+            "cpu_physical_cores",
+            "memory_total",
+            "memory_used",
+            "uptime",
+            "memory_pressure",
+            "swap_used",
+            "thermal_state",
+        ],
+        &[],
+    ),
+    (&[], &[]),
+];
+#[cfg(target_os = "windows")]
+const LISTED: Listed = [
+    (
+        &[
+            "cpu_usage",
+            "cpu_logical_cores",
+            "cpu_physical_cores",
+            "cpu_power",
+            "memory_total",
+            "memory_used",
+            "uptime",
+            "gpu_count",
+            "processor_power",
+            "page_file_used",
+        ],
+        &[],
+    ),
+    (
+        &[
+            "busiest_engine_usage",
+            "vram_used",
+            "vram_total",
+            "temperature",
+            "fan_speed",
+        ],
+        &["board_power"],
+    ),
+];
+#[cfg(target_os = "linux")]
+const LISTED: Listed = [(&[], &[]), (&[], &[])];
+
+fn assert_listed(metrics: &Value, (every, some): (&[&str], &[&str])) {
+    let metrics = metrics.as_object().unwrap();
+    for name in every {
+        assert!(metrics.contains_key(*name), "{name} is missing");
+    }
+    for name in metrics.keys().map(String::as_str) {
+        assert!(every.contains(&name) || some.contains(&name), "{name}");
+    }
+}
+
+/// What the rules of the format leave open.
+fn assert_snapshot(snapshot: &Snapshot) {
+    assert_eq!(violations(snapshot), [""; 0]);
+    assert!(json!(snapshot.platform) == std::env::consts::OS);
+    assert!(snapshot.agent_version == env!("CARGO_PKG_VERSION"));
+    let id = &snapshot.run_id;
+    assert!(id.len() == 32 && id.bytes().all(|digit| b"0123456789abcdef".contains(&digit)));
+    assert!(snapshot.awake_ms > 0);
+
+    let json = json!(snapshot);
+    let gpus = json["gpus"].as_array().unwrap();
+    assert_listed(&json["metrics"], LISTED[0]);
+    for gpu in gpus {
+        assert_listed(&gpu["metrics"], LISTED[1]);
+    }
+    let all = gpus.iter().map(|gpu| &gpu["metrics"]);
+    for (name, metric) in all
+        .chain([&json["metrics"]])
+        .flat_map(|metrics| metrics.as_object().unwrap())
+    {
+        let at = [
+            &metric["observed_at_unix_ms"],
+            &metric["attempted_at_unix_ms"],
+        ];
+        let at = at.into_iter().find_map(Value::as_u64).unwrap();
+        assert!(at <= snapshot.taken_at_unix_ms, "{name} is newer");
+        if name.ends_with("temperature")
+            && let Some(degrees) = metric["value"].as_f64()
+        {
+            assert!((degrees * 10.0).fract() == 0.0, "{name} in tenths");
         }
     }
 
     #[cfg(any(target_os = "macos", target_os = "windows"))]
-    {
-        for name in ["cpu_logical_cores", "memory_total", "uptime"] {
-            assert!(metrics[name]["status"] == "measured", "{name}");
-        }
-        assert!(matches!(
-            metrics["cpu_usage"]["status"].as_str().unwrap(),
-            "measured" | "unavailable"
-        ));
-        if let Some(usage) = metrics["cpu_usage"]["value"].as_f64() {
-            assert!((0.0..=100.0).contains(&usage));
-        }
+    for name in ["cpu_logical_cores", "memory_total", "uptime"] {
+        assert!(json["metrics"][name]["status"] == "measured", "{name}");
     }
+    // These three come from one read, so they succeed or fail together.
     #[cfg(target_os = "macos")]
-    {
-        for (name, source, available) in [
-            ("cpu_usage", "mach_cpu", "measured"),
-            ("memory_used", "mach_vm", "estimated"),
-            ("memory_pressure", "macos_sysctl", "measured"),
-            ("swap_used", "macos_sysctl", "measured"),
-            ("thermal_state", "macos_process_info", "measured"),
-            ("uptime", "macos_process_info", "measured"),
-        ] {
-            assert!(metrics[name]["source"] == source, "{name}");
-            let status = metrics[name]["status"].as_str().unwrap();
-            assert!(status == available || status == "unavailable", "{name}");
-        }
-        if let Some(value) = metrics["memory_pressure"].get("value") {
-            assert!(value.as_u64().is_some_and(|level| level <= 2));
-        }
+    for name in ["ane_power", "chip_power"] {
+        assert!(json["metrics"][name]["status"] == json["metrics"]["cpu_power"]["status"]);
     }
-    #[cfg(not(target_os = "macos"))]
-    assert!(metrics["memory_pressure"]["status"] == "unsupported");
-    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    #[cfg(target_os = "windows")]
     {
-        let fan = &metrics["fan_speed"];
-        assert!(fan["source"] == "macos_smc" && fan["unit"] == "rpm");
-        assert!(fan.get("window_start_unix_ms").is_none());
-        if fan["status"] == "measured" {
-            assert!(fan["value"].as_u64().unwrap() <= u64::from(u16::MAX));
-        } else {
-            assert!(fan["status"] == "unavailable");
+        // A running processor always uses energy.
+        for name in ["cpu_power", "processor_power"] {
+            let watts = json["metrics"][name]["value"].as_f64();
+            assert!(watts.is_none_or(|watts| watts > 0.0), "{name}");
         }
-        let heat = &metrics["temperature"];
-        assert!(heat["source"] == "macos_smc" && heat["unit"] == "celsius");
-        assert!(heat.get("window_start_unix_ms").is_none());
-        assert!(heat["status"] == "measured" || heat["status"] == "unavailable");
-        let system = &metrics["system_power"];
-        assert!(system["source"] == "macos_smc" && system["unit"] == "watts");
-        assert!(system.get("window_start_unix_ms").is_none());
-        if system["status"] == "measured" {
-            assert!(system["value"].as_f64().is_some_and(|x| x > 0.0));
-        } else {
-            assert!(system["status"] == "unavailable");
-        }
-        for name in ["gpu_power", "cpu_power", "ane_power", "package_power"] {
-            let power = &metrics[name];
-            assert!(power["source"] == "macos_ioreport" && power["unit"] == "watts");
-            if power["status"] == "estimated" {
-                assert!(
-                    power["value"]
-                        .as_f64()
-                        .is_some_and(|x| x.is_finite() && x >= 0.0)
-                );
-                let start = power["window_start_unix_ms"].as_u64().unwrap();
-                assert!(start > 0 && start < power["observed_at_unix_ms"].as_u64().unwrap());
-            } else {
-                assert!(power["status"] == "unavailable", "{name}");
+        for gpu in gpus {
+            let bytes = |name: &str| gpu["metrics"][name]["value"].as_u64();
+            if let (Some(used), Some(total)) = (bytes("vram_used"), bytes("vram_total")) {
+                assert!(used <= total, "inconsistent dedicated GPU memory");
             }
         }
-        // These three come from one read, so they succeed or fail together.
-        for name in ["ane_power", "package_power"] {
-            assert!(metrics[name]["status"] == metrics["cpu_power"]["status"]);
-        }
-        let gpu = &metrics["gpu_usage"];
-        assert!(gpu["source"] == "macos_ioreport" && gpu["unit"] == "percent");
-        if gpu["status"] == "measured" {
-            assert!(
-                gpu["value"]
-                    .as_f64()
-                    .is_some_and(|x| (0.0..=100.0).contains(&x))
-            );
-        } else {
-            assert!(gpu["status"] == "unavailable");
-        }
-        let wired = &metrics["gpu_wired_limit"];
-        assert!(wired["source"] == "macos_sysctl" && wired["unit"] == "bytes");
-        if wired["status"] == "measured" {
-            let bytes = wired["value"].as_u64().unwrap();
-            assert!(bytes > 0 && bytes.is_multiple_of(1 << 20) && (bytes >> 20) <= i32::MAX as u64);
-        } else {
-            assert!(wired["status"] == "unavailable");
-        }
     }
-    #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
-    assert!(metrics["gpu_wired_limit"]["status"] == "unsupported");
-    #[cfg(not(any(
-        target_os = "windows",
-        all(target_os = "macos", target_arch = "aarch64")
-    )))]
-    assert!(metrics["gpu_power"]["status"] == "unsupported");
-    #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
-    for name in ["ane_power", "system_power"] {
-        assert!(metrics[name]["status"] == "unsupported", "{name}");
-    }
-    #[cfg(not(any(
-        target_os = "windows",
-        all(target_os = "macos", target_arch = "aarch64")
-    )))]
-    assert!(metrics["gpu_usage"]["status"] == "unsupported");
-    #[cfg(target_os = "windows")]
-    for (name, source) in [
-        ("cpu_usage", "windows_pdh"),
-        ("gpu_usage", "windows_pdh"),
-        ("gpu_memory_used", "windows_pdh"),
-        ("gpu_memory_total", "windows_d3dkmt"),
-        ("temperature", "windows_d3dkmt"),
-        ("fan_speed", "windows_d3dkmt"),
-        ("gpu_power", "windows_nvml"),
-        ("memory_used", "windows_memory"),
-        ("swap_used", "windows_page_file"),
-    ] {
-        assert!(metrics[name]["source"] == source, "{name}");
-        assert!(matches!(
-            metrics[name]["status"].as_str().unwrap(),
-            "measured" | "unavailable"
-        ));
-    }
-    #[cfg(target_os = "windows")]
-    for name in ["cpu_power", "package_power"] {
-        let power = &metrics[name];
-        assert!(power["source"] == "windows_pdh" && power["unit"] == "watts");
-        if power["status"] == "estimated" {
-            assert!(
-                power["value"]
-                    .as_f64()
-                    .is_some_and(|x| x.is_finite() && x > 0.0)
-            );
-            let start = power["window_start_unix_ms"].as_u64().unwrap();
-            assert!(start > 0 && start < power["observed_at_unix_ms"].as_u64().unwrap());
-        } else {
-            assert!(power["status"] == "unavailable", "{name}");
-        }
-    }
-    #[cfg(not(any(
-        target_os = "windows",
-        all(target_os = "macos", target_arch = "aarch64")
-    )))]
-    for name in ["cpu_power", "package_power"] {
-        assert!(metrics[name]["status"] == "unsupported", "{name}");
-    }
-    if let Some(value) = metrics["temperature"].get("value") {
-        let degrees = value.as_f64().unwrap();
-        assert!((0.1..=200.0).contains(&degrees));
-        assert!((degrees * 10.0).fract() == 0.0);
-    }
-    #[cfg(target_os = "windows")]
-    {
-        if let Some(value) = metrics["gpu_power"].get("value") {
-            assert!(value.as_f64().is_some_and(|x| x.is_finite() && x >= 0.0));
-        }
-        if let Some(value) = metrics["fan_speed"].get("value") {
-            assert!(value.as_u64().unwrap() <= u64::from(u16::MAX));
-        }
-    }
-    #[cfg(not(any(
-        target_os = "windows",
-        all(target_os = "macos", target_arch = "aarch64")
-    )))]
-    assert!(metrics["temperature"]["status"] == "unsupported");
-    #[cfg(not(any(
-        target_os = "windows",
-        all(target_os = "macos", target_arch = "aarch64")
-    )))]
-    assert!(metrics["fan_speed"]["status"] == "unsupported");
-    #[cfg(target_os = "windows")]
-    if let (Some(used), Some(total)) = (
-        metrics["gpu_memory_used"]["value"].as_u64(),
-        metrics["gpu_memory_total"]["value"].as_u64(),
-    ) {
-        assert!(used <= total, "inconsistent dedicated GPU memory");
-    }
-    #[cfg(not(target_os = "windows"))]
-    assert!(metrics["gpu_memory_total"]["status"] == "unsupported");
     #[cfg(target_os = "linux")]
-    assert!(
-        metrics
-            .values()
-            .all(|metric| metric["status"] == "unsupported")
-    );
+    {
+        assert!(gpus.is_empty());
+        assert!(snapshot.device == Default::default());
+    }
 }
 
 #[test]
 fn once_outputs_one_snapshot_in_either_order() {
-    let schema = json_output(&["schema"]);
-    for args in [["agent", "--once", "--json"], ["agent", "--json", "--once"]] {
-        assert_snapshot(&json_output(&args), &schema);
-    }
+    let runs = [["agent", "--once", "--json"], ["agent", "--json", "--once"]]
+        .map(|args| snapshots(&args, 1).remove(0));
+    assert!(runs[0].run_id != runs[1].run_id, "a new ID for every run");
+}
+
+#[test]
+fn schema_prints_the_schema_of_this_format() {
+    let printed: Value = serde_json::from_slice(&lines(&["schema"], 1)[0]).unwrap();
+    assert!(printed == schema());
 }
 
 fn pdh_time_in_bounds(name: &str, metric: &Value, before: u64, after: u64) -> bool {
@@ -307,7 +228,7 @@ fn pdh_time_in_bounds(name: &str, metric: &Value, before: u64, after: u64) -> bo
     if !(before..=after).contains(&end) {
         return false;
     }
-    if name == "gpu_memory_used" {
+    if name == "vram_used" {
         return metric.get("window_start_unix_ms").is_none();
     }
     // Match the rate window accepted by the M1 accuracy checker.
@@ -333,14 +254,14 @@ fn pdh_bounds_reject_shifted_times() {
             "observed_at_unix_ms": shifted(end, to),
         });
         let point = serde_json::json!({"observed_at_unix_ms": shifted(end + 20, to)});
-        for name in ["cpu_usage", "gpu_usage"] {
+        for name in ["cpu_usage", "busiest_engine_usage"] {
             assert_eq!(
                 pdh_time_in_bounds(name, &rate, before, after),
                 from == 0 && to == 0
             );
         }
         assert_eq!(
-            pdh_time_in_bounds("gpu_memory_used", &point, before, after),
+            pdh_time_in_bounds("vram_used", &point, before, after),
             to == 0
         );
     }
@@ -358,31 +279,22 @@ fn pdh_bounds_reject_shifted_times() {
 #[test]
 #[ignore = "requires a Windows runner with a working CPU PDH counter"]
 fn windows_pdh_timestamps_match_process_bounds() {
-    use std::time::{SystemTime, UNIX_EPOCH};
-
-    let unix_ms = || {
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .ok()
-            .and_then(|elapsed| u64::try_from(elapsed.as_millis()).ok())
-            .expect("system clock must return Unix milliseconds")
-    };
     let before = unix_ms();
-    let output = run(&["agent", "--once", "--json"]);
+    let line = lines(&["agent", "--once", "--json"], 1).remove(0);
     let after = unix_ms();
     assert!(before > 0 && before <= after, "invalid process time bounds");
-    assert!(output.status.success(), "agent failed");
-    assert!(output.stderr.is_empty(), "agent emitted standard error");
-    let snapshot: Value = serde_json::from_slice(&output.stdout)
+    let snapshot: Value = serde_json::from_slice(&line)
         .unwrap_or_else(|_| panic!("agent must emit one JSON snapshot"));
-    let metrics = &snapshot["metrics"];
-    assert!(
-        metrics["cpu_usage"]["status"] == "measured",
-        "cpu_usage must be measured"
-    );
+    let usage = &snapshot["metrics"]["cpu_usage"];
+    assert!(usage["status"] == "measured", "cpu_usage must be measured");
 
-    for name in ["cpu_usage", "gpu_usage", "gpu_memory_used"] {
-        let metric = &metrics[name];
+    let mut readings = vec![("cpu_usage", usage)];
+    for gpu in snapshot["gpus"].as_array().unwrap() {
+        for name in ["busiest_engine_usage", "vram_used"] {
+            readings.push((name, &gpu["metrics"][name]));
+        }
+    }
+    for (name, metric) in readings {
         assert!(
             metric["source"] == "windows_pdh",
             "unexpected {name} source"
@@ -406,32 +318,31 @@ fn windows_pdh_timestamps_match_process_bounds() {
 
 #[test]
 fn count_outputs_two_complete_snapshots_with_independent_rate_windows() {
-    let schema = json_output(&["schema"]);
-    let snapshots = json_lines(&["agent", "--count", "2", "--json"], 2);
-    for snapshot in &snapshots {
-        assert_snapshot(snapshot, &schema);
-    }
-
-    for (name, status) in [
-        ("cpu_usage", "measured"),
-        ("gpu_usage", "measured"),
-        ("gpu_power", "estimated"),
+    let snapshots = snapshots(&["agent", "--count", "2", "--json"], 2);
+    let [first, second] = [0, 1].map(|index| json!(snapshots[index]));
+    for place in [
+        "/metrics/cpu_usage",
+        "/metrics/cpu_power",
+        "/gpus/0/metrics/active_residency",
+        "/gpus/0/metrics/core_power",
+        "/gpus/0/metrics/busiest_engine_usage",
     ] {
-        let first = &snapshots[0]["metrics"][name];
-        let second = &snapshots[1]["metrics"][name];
-        if first["status"] == status && second["status"] == status {
-            let first_end = first["observed_at_unix_ms"].as_u64().unwrap();
-            let second_start = second["window_start_unix_ms"].as_u64().unwrap();
-            assert!(first_end <= second_start, "overlapping {name} windows");
+        let time = |snapshot: &Value, field| {
+            let metric = snapshot.pointer(place)?;
+            metric[field].as_u64()
+        };
+        if let (Some(end), Some(start)) = (
+            time(&first, "observed_at_unix_ms"),
+            time(&second, "window_start_unix_ms"),
+        ) {
+            assert!(end <= start, "overlapping {place} windows");
         }
     }
 }
 
 #[test]
 fn count_accepts_json_before_the_count_flag() {
-    let schema = json_output(&["schema"]);
-    let snapshot = json_output(&["agent", "--json", "--count", "1"]);
-    assert_snapshot(&snapshot, &schema);
+    snapshots(&["agent", "--json", "--count", "1"], 1);
 }
 
 #[test]

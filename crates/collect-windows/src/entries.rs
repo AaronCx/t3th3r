@@ -1,0 +1,289 @@
+//! One snapshot entry for each GPU, from WDDM, the counters and NVML.
+
+use crate::gpu::Listed;
+use crate::metric;
+use crate::nvml::{Board, board_power};
+use crate::pdh::GpuCounters;
+use t3th3r_proto::v2::{Fact, Gpu, GpuMetrics, Metric, Number, Reason, Source, Unit};
+
+/// The PCI vendor ID.
+const NVIDIA: u32 = 0x10de;
+
+pub(super) fn is_nvidia(gpu: &Listed) -> bool {
+    gpu.device.vendor == Some(NVIDIA)
+}
+
+/// The power of one GPU, or None if no driver of its vendor reports it.
+fn power(gpu: &Listed, boards: &Result<Vec<Board>, Reason>) -> Option<Result<f64, Reason>> {
+    if gpu.device.vendor.is_none() {
+        // It could be an NVIDIA GPU.
+        return Some(Err(Reason::READ_FAILED));
+    }
+    is_nvidia(gpu).then(|| {
+        let boards = boards.as_ref().map_err(Reason::clone)?;
+        // The address belongs to the first device of a linked adapter. Windows
+        // does not say where a further one is.
+        let address = gpu
+            .device
+            .address
+            .filter(|_| gpu.adapter.physical_index == 0);
+        board_power(boards, address.ok_or(Reason::INCOMPLETE)?)
+    })
+}
+
+pub(super) fn entries(
+    gpus: Vec<Listed>,
+    at_ms: u64,
+    counters: &GpuCounters,
+    boards: &Result<Vec<Board>, Reason>,
+    boards_at_ms: u64,
+) -> Vec<Gpu> {
+    fn wddm<T: Number>(value: Result<T, Reason>, unit: Unit, at_ms: u64) -> Option<Metric<T>> {
+        Some(metric(value, unit, Source::WINDOWS_D3DKMT, at_ms))
+    }
+    let entry = |gpu: Listed| {
+        let device = gpu.device;
+        let capacity = device.capacity.ok_or(Reason::READ_FAILED);
+        let temperature = device.thermals.temperature_deci_c.clone();
+        let fan_rpm = device.thermals.fan_rpm.clone();
+        let power = power(&gpu, boards);
+        Gpu {
+            name: device.name.clone().map(|value| Fact {
+                value,
+                source: Source::WINDOWS_D3DKMT,
+            }),
+            metrics: GpuMetrics {
+                busiest_engine_usage: Some(counters.usage(gpu.adapter)),
+                vram_used: Some(counters.memory(gpu.adapter)),
+                vram_total: wddm(capacity, Unit::Bytes, at_ms),
+                temperature: wddm(
+                    temperature.map(|tenths| f64::from(tenths) / 10.0),
+                    Unit::Celsius,
+                    at_ms,
+                ),
+                fan_speed: wddm(fan_rpm.map(u64::from), Unit::Rpm, at_ms),
+                board_power: power
+                    .map(|watts| metric(watts, Unit::Watts, Source::WINDOWS_NVML, boards_at_ms)),
+                ..GpuMetrics::default()
+            },
+            key: gpu.key,
+        }
+    };
+    gpus.into_iter().map(entry).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::gpu::{Adapter, Address, Inventory, Readings};
+    use crate::thermals::Thermals;
+    use std::time::Duration;
+    use t3th3r_proto::v2::{
+        DeviceFacts, Metrics, Platform, SampleWindow, Snapshot, VERSION, violations,
+    };
+
+    const INTEL: u32 = 0x8086;
+
+    fn device(bus: u32, vendor: Option<u32>) -> Readings {
+        Readings {
+            address: Address::new(bus, 0, 0),
+            name: Some("Example GPU".into()),
+            vendor,
+            capacity: Some(8 << 30),
+            thermals: Thermals {
+                temperature_deci_c: Ok(657),
+                fan_rpm: Ok(1_200),
+            },
+        }
+    }
+
+    fn inventory(devices: Vec<Vec<Readings>>) -> Inventory {
+        let mut inventory = Inventory::default();
+        for (luid, devices) in (1..).zip(devices) {
+            let count = devices.len() as u32;
+            let mut devices = devices.into_iter();
+            inventory
+                .add(luid, 1, || Some(count), |_| devices.next().unwrap())
+                .unwrap();
+        }
+        inventory
+    }
+
+    /// Every GPU of the inventory at 40 % and with 4 GiB in use.
+    fn counters(inventory: &Inventory) -> GpuCounters {
+        let all: Vec<Adapter> = inventory.listed().0.iter().map(|gpu| gpu.adapter).collect();
+        let window = SampleWindow::new(1_000, 2_000, Duration::from_secs(1)).unwrap();
+        GpuCounters {
+            usage: Ok((all.iter().map(|&gpu| (gpu, Ok(40.0))).collect(), window)),
+            memory: Ok(all.iter().map(|&gpu| (gpu, Ok(4 << 30))).collect()),
+            memory_at_ms: 2_010,
+        }
+    }
+
+    fn board(bus: u32, watts: Result<f64, Reason>) -> Board {
+        Board {
+            address: Address::new(bus, 0, 0),
+            watts,
+        }
+    }
+
+    /// The entries, after a check against the rules of format 2.
+    fn checked(
+        inventory: &Inventory,
+        counters: &GpuCounters,
+        boards: Result<Vec<Board>, Reason>,
+    ) -> Vec<Gpu> {
+        let gpus = entries(inventory.listed().0, 2_020, counters, &boards, 2_030);
+        let snapshot = Snapshot {
+            version: VERSION,
+            agent_version: "test".into(),
+            platform: Platform::Windows,
+            run_id: "test".into(),
+            seq: 1,
+            taken_at_unix_ms: 2_040,
+            boot_ms: 2,
+            awake_ms: 1,
+            device: DeviceFacts::default(),
+            metrics: Metrics::default(),
+            gpus,
+        };
+        assert_eq!(violations(&snapshot), [""; 0]);
+        snapshot.gpus
+    }
+
+    fn reason<T>(metric: &Option<Metric<T>>) -> Reason {
+        match metric {
+            Some(Metric::Unavailable { reason, .. }) => reason.clone(),
+            _ => panic!("not unavailable"),
+        }
+    }
+
+    #[test]
+    fn an_entry_holds_every_reading_of_its_gpu() {
+        let scope = inventory(vec![vec![device(1, Some(NVIDIA))]]);
+        let gpus = checked(&scope, &counters(&scope), Ok(vec![board(1, Ok(120.125))]));
+        let wddm = Source::WINDOWS_D3DKMT;
+        let window = SampleWindow::new(1_000, 2_000, Duration::from_secs(1)).unwrap();
+        let expected = Gpu {
+            key: "0000:01:00.0".into(),
+            name: Some(Fact {
+                value: "Example GPU".into(),
+                source: wddm.clone(),
+            }),
+            metrics: GpuMetrics {
+                busiest_engine_usage: Some(Metric::measured_over(
+                    40.0,
+                    Unit::Percent,
+                    Source::WINDOWS_PDH,
+                    window,
+                )),
+                vram_used: Some(Metric::measured(
+                    4 << 30,
+                    Unit::Bytes,
+                    Source::WINDOWS_PDH,
+                    2_010,
+                )),
+                vram_total: Some(Metric::measured(8 << 30, Unit::Bytes, wddm.clone(), 2_020)),
+                temperature: Some(Metric::measured(65.7, Unit::Celsius, wddm.clone(), 2_020)),
+                fan_speed: Some(Metric::measured(1_200, Unit::Rpm, wddm, 2_020)),
+                board_power: Some(Metric::measured(
+                    120.125,
+                    Unit::Watts,
+                    Source::WINDOWS_NVML,
+                    2_030,
+                )),
+                ..GpuMetrics::default()
+            },
+        };
+        assert_eq!(gpus, [expected]);
+    }
+
+    #[test]
+    fn a_failing_gpu_does_not_blank_the_others() {
+        let broken = Readings {
+            address: Address::new(1, 0, 0),
+            vendor: Some(NVIDIA),
+            ..Readings::default()
+        };
+        let good = || device(2, Some(NVIDIA));
+        let scope = inventory(vec![vec![broken], vec![good()]]);
+        let mut counters = counters(&scope);
+        let first = scope.listed().0[0].adapter;
+        counters
+            .usage
+            .as_mut()
+            .unwrap()
+            .0
+            .insert(first, Err(Reason::INCOMPLETE));
+        counters
+            .memory
+            .as_mut()
+            .unwrap()
+            .insert(first, Err(Reason::READ_FAILED));
+        let lost = || board(1, Err(Reason::READ_FAILED));
+        let gpus = checked(&scope, &counters, Ok(vec![lost(), board(2, Ok(9.0))]));
+
+        let metrics = &gpus[0].metrics;
+        assert_eq!(gpus[0].name, None);
+        assert_eq!(reason(&metrics.busiest_engine_usage), Reason::INCOMPLETE);
+        assert_eq!(reason(&metrics.vram_used), Reason::READ_FAILED);
+        assert_eq!(reason(&metrics.vram_total), Reason::READ_FAILED);
+        assert_eq!(reason(&metrics.temperature), Reason::READ_FAILED);
+        assert_eq!(reason(&metrics.fan_speed), Reason::READ_FAILED);
+        assert_eq!(reason(&metrics.board_power), Reason::READ_FAILED);
+
+        let alone = inventory(vec![vec![good()]]);
+        let alone = checked(&alone, &self::counters(&alone), Ok(vec![board(2, Ok(9.0))]));
+        assert_eq!(gpus[1..], alone);
+    }
+
+    #[test]
+    fn a_missing_sensor_is_not_present() {
+        let mut integrated = device(0, Some(INTEL));
+        integrated.thermals.fan_rpm = Err(Reason::NOT_PRESENT);
+        let scope = inventory(vec![vec![integrated]]);
+        let gpus = checked(&scope, &counters(&scope), Ok(vec![]));
+        assert_eq!(reason(&gpus[0].metrics.fan_speed), Reason::NOT_PRESENT);
+        assert!(gpus[0].metrics.temperature.is_some());
+    }
+
+    #[test]
+    fn only_an_nvidia_gpu_has_a_board_power() {
+        let power = |vendor, boards| {
+            let scope = inventory(vec![vec![device(1, vendor)]]);
+            let mut gpus = checked(&scope, &counters(&scope), boards);
+            gpus.remove(0).metrics.board_power
+        };
+        let listed = || Ok(vec![board(1, Ok(9.0))]);
+        assert!(matches!(
+            power(Some(NVIDIA), listed()),
+            Some(Metric::Measured { value: 9.0, .. })
+        ));
+        assert_eq!(
+            reason(&power(Some(NVIDIA), Err(Reason::NO_DRIVER))),
+            Reason::NO_DRIVER
+        );
+        assert_eq!(
+            reason(&power(Some(NVIDIA), Ok(vec![board(2, Ok(9.0))]))),
+            Reason::NOT_PRESENT
+        );
+        assert_eq!(power(Some(INTEL), Err(Reason::NO_DRIVER)), None);
+        // It could be an NVIDIA GPU.
+        assert_eq!(reason(&power(None, listed())), Reason::READ_FAILED);
+    }
+
+    #[test]
+    fn the_shared_address_of_a_linked_adapter_is_only_its_first_board() {
+        let linked = || device(1, Some(NVIDIA));
+        let scope = inventory(vec![vec![linked(), linked()]]);
+        let boards = vec![board(1, Ok(9.0)), board(2, Ok(8.0))];
+        let gpus = checked(&scope, &counters(&scope), Ok(boards));
+        assert_eq!(gpus[1].key, "0000:01:00.0#1");
+        assert!(matches!(
+            gpus[0].metrics.board_power,
+            Some(Metric::Measured { value: 9.0, .. })
+        ));
+        // NVML can list the second one, but nothing says at which address.
+        assert_eq!(reason(&gpus[1].metrics.board_power), Reason::INCOMPLETE);
+    }
+}

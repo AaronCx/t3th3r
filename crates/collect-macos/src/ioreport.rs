@@ -2,12 +2,14 @@
 //! Keep the ABI here. A missing symbol or channel costs only its own metric.
 
 use crate::energy::{ChipEnergy, GpuEnergy};
+use crate::registry::{Object, Owned, is};
 use crate::report::{ELEMENT_BYTES, Timebase};
 use crate::residency::{Frame, STATE_COUNT};
 
 mod chip;
 mod power;
 use chip::ChipSource;
+pub(crate) use chip::has_counters as has_chip_counters;
 use power::{EnergyInfo, EnergySource};
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::mem::MaybeUninit;
@@ -16,8 +18,6 @@ use std::ptr::{self, NonNull};
 #[cfg(test)]
 mod tests;
 
-type Object = *const c_void;
-type TypeId = unsafe extern "C" fn() -> usize;
 type Property = unsafe extern "C" fn(Object) -> Object;
 type CopyChannels = unsafe extern "C" fn(Object, Object, u64, u64, u64) -> Object;
 type Subscribe = unsafe extern "C" fn(Object, Object, *mut Object, u64, Object) -> Object;
@@ -31,8 +31,6 @@ const ASCII: u32 = 0x0600;
 
 #[link(name = "CoreFoundation", kind = "framework")]
 unsafe extern "C" {
-    fn CFGetTypeID(object: Object) -> usize;
-    fn CFRelease(object: Object);
     fn CFArrayGetTypeID() -> usize;
     fn CFArrayGetCount(array: Object) -> isize;
     fn CFArrayGetValueAtIndex(array: Object, index: isize) -> Object;
@@ -42,8 +40,6 @@ unsafe extern "C" {
     fn CFDataGetLength(data: Object) -> isize;
     fn CFDataGetBytePtr(data: Object) -> *const u8;
     fn CFStringGetTypeID() -> usize;
-    fn CFStringCreateWithCString(allocator: Object, string: *const c_char, encoding: u32)
-    -> Object;
     fn CFStringGetLength(string: Object) -> isize;
     fn CFStringGetCString(string: Object, buffer: *mut c_char, size: isize, encoding: u32) -> u8;
 }
@@ -102,29 +98,8 @@ impl Drop for Library {
     }
 }
 
-struct Owned(Object);
-
-impl Owned {
-    fn string(value: &CStr) -> Option<Self> {
-        // SAFETY: Fixed ASCII string, default allocator. Create transfers ownership.
-        let s = unsafe { CFStringCreateWithCString(ptr::null(), value.as_ptr(), ASCII) };
-        (!s.is_null()).then(|| Self(s))
-    }
-}
-
-impl Drop for Owned {
-    fn drop(&mut self) {
-        // SAFETY: Each non-null Create/Copy result owns one reference.
-        unsafe { CFRelease(self.0) };
-    }
-}
-
-// SAFETY: These helpers receive only borrowed Core Foundation results from
-// the system library and require the owning object to still be live.
-unsafe fn is(object: Object, kind: TypeId) -> bool {
-    !object.is_null() && unsafe { CFGetTypeID(object) == kind() }
-}
-
+// SAFETY: Receives only borrowed Core Foundation results from the system
+// library and requires the owning object to still be live.
 unsafe fn matches_label(object: Object, expected: &str) -> bool {
     let mut buffer = [0u8; 64];
     // SAFETY: Verify type and full ASCII length before using the bounded

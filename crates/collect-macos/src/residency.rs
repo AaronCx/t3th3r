@@ -1,8 +1,9 @@
 //! Decoding for a single Apple GPU performance-state channel. The element
 //! layout and time units come from XNU's IOKit/IOReportTypes.h.
 
-use crate::report::{ELEMENT_BYTES, Timebase, identity, in_range, word};
+use crate::report::{ELEMENT_BYTES, Timebase, identity, word};
 use std::time::Duration;
+use t3th3r_proto::v2::Reason;
 
 pub(crate) const STATE_COUNT: usize = 16;
 // Only the complete, verified GPUPH layout. A shorter list could omit active states.
@@ -101,19 +102,19 @@ impl Frame {
         }
     }
 
-    pub fn percent(&self, end: &Self) -> Option<(f64, Duration)> {
+    pub fn percent(&self, end: &Self) -> Result<(f64, Duration), Reason> {
         if self.identity != end.identity || self.unit != end.unit || self.timebase != end.timebase {
-            return None;
+            return Err(Reason::READ_FAILED);
         }
-        let elapsed = self
-            .timebase
-            .duration(end.observed.checked_sub(self.observed)?)?;
+        let elapsed = self.timebase.window(self.observed, end.observed)?;
+        let percent = self.active(end, elapsed).ok_or(Reason::READ_FAILED)?;
+        Ok((percent, elapsed))
+    }
+
+    fn active(&self, end: &Self, elapsed: Duration) -> Option<f64> {
         let reported = self
             .timebase
             .duration(end.newest.checked_sub(self.newest)?)?;
-        if !in_range(elapsed) {
-            return None;
-        }
         let mut updates = [(0, 0); STATE_COUNT];
         let mut active = 0u64;
         for (i, (old, new)) in self.states.iter().zip(&end.states).enumerate() {
@@ -153,7 +154,7 @@ impl Frame {
         {
             return None;
         }
-        Some((100.0 * active as f64 / total as f64, elapsed))
+        Some(100.0 * active as f64 / total as f64)
     }
 }
 
@@ -212,10 +213,7 @@ mod tests {
             let counts =
                 std::array::from_fn::<_, 3, _>(|i| (i as u64 + 1) * 10 + deltas[i] * 1_000_000);
             let end = frame(2 * SECOND, &counts);
-            assert_eq!(
-                start.percent(&end),
-                Some((expected, Duration::from_secs(1)))
-            );
+            assert_eq!(start.percent(&end), Ok((expected, Duration::from_secs(1))));
         }
     }
 
@@ -245,10 +243,11 @@ mod tests {
         }
         let a = frame(SECOND, &[0; 3]);
         for delta in [0, 23_519_999, 24_480_001, 48_000_000, SECOND] {
-            assert!(a.percent(&frame(2 * SECOND, &[delta, 0, 0])).is_none());
+            let end = frame(2 * SECOND, &[delta, 0, 0]);
+            assert_eq!(a.percent(&end), Err(Reason::READ_FAILED));
         }
         for delta in [23_520_000, 24_480_000] {
-            assert!(a.percent(&frame(2 * SECOND, &[delta, 0, 0])).is_some());
+            assert!(a.percent(&frame(2 * SECOND, &[delta, 0, 0])).is_ok());
         }
     }
 
@@ -325,7 +324,7 @@ mod tests {
         }
         let mut changed = b;
         changed.states[1].ticks = 1;
-        assert!(a.percent(&changed).is_none());
+        assert_eq!(a.percent(&changed), Err(Reason::READ_FAILED));
     }
 
     #[test]
@@ -334,17 +333,17 @@ mod tests {
         a.states[1].timestamp -= 1;
         let mut b = frame(2 * SECOND, &[0, 24_000_000, 0]);
         b.states[1].timestamp = SECOND + 1_000_000;
-        assert!(a.percent(&b).is_none());
+        assert_eq!(a.percent(&b), Err(Reason::READ_FAILED));
         let mut b = frame(2 * SECOND, &[23_999_999, 1, 0]);
         b.states[1].timestamp = SECOND;
-        assert!(a.percent(&b).is_none());
+        assert_eq!(a.percent(&b), Err(Reason::READ_FAILED));
 
         // Each state fits alone, but both cannot have accrued half a
         // second each before the three-quarter-second point.
         let mut b = frame(2 * SECOND, &[0, 12_000_000, 12_000_000]);
         b.states[1].timestamp = SECOND + 3 * SECOND / 4;
         b.states[2].timestamp = SECOND + SECOND / 2;
-        assert!(a.percent(&b).is_none());
+        assert_eq!(a.percent(&b), Err(Reason::READ_FAILED));
         b.states[1].timestamp = 2 * SECOND;
         assert_eq!(a.percent(&b).unwrap().0, 100.0);
     }
@@ -353,7 +352,7 @@ mod tests {
     fn rejects_counter_resets_changes_and_discontinuities() {
         let a = frame(SECOND, &[1; 3]);
         let end = || frame(2 * SECOND, &[6_000_001, 18_000_001, 1]);
-        assert!(a.percent(&end()).is_some());
+        assert!(a.percent(&end()).is_ok());
         for mutate in [
             |b: &mut Frame| b.identity[0] = 9,
             |b: &mut Frame| b.unit = MACH_TICKS,
@@ -361,17 +360,20 @@ mod tests {
             |b: &mut Frame| b.states[1].id += 10,
             |b: &mut Frame| b.states[2].ticks = 0,
             |b: &mut Frame| b.states[2].timestamp = SECOND - 1,
-            |b: &mut Frame| b.observed += SECOND,
             |b: &mut Frame| b.newest = SECOND,
         ] {
             let mut b = end();
             mutate(&mut b);
-            assert!(a.percent(&b).is_none());
+            assert_eq!(a.percent(&b), Err(Reason::READ_FAILED));
         }
-        assert!(a.percent(&frame(2 * SECOND, &[1, 24_000_001, 0])).is_none());
-        assert!(
-            a.percent(&frame(2 * SECOND, &[i64::MAX as u64; 3]))
-                .is_none()
-        );
+        for counts in [[1, 24_000_001, 0], [i64::MAX as u64; 3]] {
+            let end = frame(2 * SECOND, &counts);
+            assert_eq!(a.percent(&end), Err(Reason::READ_FAILED));
+        }
+        for observed in [SECOND, 3 * SECOND] {
+            let mut late = end();
+            late.observed = observed;
+            assert_eq!(a.percent(&late), Err(Reason::NO_WINDOW));
+        }
     }
 }

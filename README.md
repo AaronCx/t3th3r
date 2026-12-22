@@ -4,14 +4,15 @@ T3TH3R is an [MIT-licensed](LICENSE), local-first fleet monitor for people runni
 
 | Reading | macOS | Windows |
 | --- | --- | --- |
-| CPU | Busy percentage, logical cores | Busy percentage, logical processors |
+| Machine | macOS version, model, processor name, laptop or desktop | Windows version, model, processor name, laptop or desktop |
+| CPU | Busy percentage, logical and physical cores | Busy percentage, logical processors, physical cores |
 | Memory | Physical, used (estimated), pressure, swap | Usable physical, used, page file use |
-| GPU | Non-OFF residency and the configured wired limit, on Apple Silicon | Busiest engine, dedicated memory used and capacity, on supported WDDM hardware |
-| Power in watts | The whole Mac and the GPU (estimated), on Apple Silicon. CPU, Neural Engine and the whole chip (all estimated), on base M1 to M4 with macOS 27 | All NVIDIA GPUs, with a current driver. Processor package and its cores (both estimated), where Windows offers the counters |
-| Heat and fans | Thermal state. System fan speed, on Apple Silicon. Hottest CPU or GPU die sensor, on base M1 to M4 | Main GPU temperature and main GPU fan speed, on supported WDDM hardware |
+| GPU | Name, cores, non-OFF residency and the configured wired limit, on Apple Silicon | For each GPU: name, busiest engine, dedicated memory used and capacity, on supported WDDM hardware |
+| Power in watts | The whole Mac and the GPU (estimated), on Apple Silicon. CPU, Neural Engine and the whole chip (all estimated), on base M1 to M4 with macOS 27 | Each NVIDIA GPU, with a current driver. Processor package and its cores (both estimated), where Windows offers the counters |
+| Heat and fans | Thermal state. System fan speed, on Apple Silicon. Hottest CPU or GPU die sensor, on base M1 to M4 | For each GPU: main temperature and main fan speed, on supported WDDM hardware |
 | Uptime | Yes | Yes |
 
-On Linux the CLI and the v1 schema work, and every reading is `unsupported`.
+On Linux the agent runs and prints a snapshot, but there are no readings in it yet.
 
 Linux metrics, inference-server adapters, the fleet dashboard and optional local routing are planned. In the [M1 accuracy check](#m1-accuracy) the averages were within 5% of Activity Monitor and Task Manager, or within half of the last digit shown. Single CPU and GPU readings were not always.
 
@@ -45,65 +46,100 @@ cargo run --locked -- agent --count 60 --json
 cargo run --locked -- schema
 ```
 
-- `--once` writes one v1 snapshot to stdout and exits.
+- `--once` writes one snapshot to stdout and exits.
 - `--count N` takes 1 to 3600 samples in one process, sharing startup costs across the series. Use it in place of `--once`. The example emits 60 newline-delimited JSON objects and flushes each one as soon as it is ready.
-- `schema` exports the JSON Schema for an individual v1 snapshot, including valid statuses and sources for every metric on each platform. Use the schema from the same build. Older strict v1 validators can reject newly supported readings and the wired-limit default reason.
+- `schema` prints the JSON Schema of one snapshot. It explains every reading, and it accepts fields, sources and reasons that a later version adds.
 
 Successive samples start roughly one second apart. The interval includes time spent collecting readings and writing output. A slow reader can extend the run. The agent collects one sample at a time, skips any extra wait after a slow sample and stops on an output error. The count limits the number of samples, without imposing a wall-clock deadline.
 
-The agent stores no history. Snapshots contain a schema version, agent version, platform and 19 metric slots. They omit host, account, process and GPU identifiers. Readings and timestamps can still reveal patterns of activity. Keep any redirected output private.
+The agent stores no history. **A snapshot names your hardware:** the model of the computer, the processor and the GPUs, the system version and, on Windows, the PCI address of each GPU. It has no computer name, account, serial number, process list or network data. Its `run_id` is random and new at every start. The clocks still show when the machine was last started, so outputs of the same machine can be matched. Readings and timestamps can still reveal patterns of activity. Keep any redirected output private.
 
 ## Read a snapshot
 
+The agent prints snapshot format 2.
+
+| Field | Meaning |
+| --- | --- |
+| `version`, `agent_version`, `platform` | The format number `2`, the version of the agent, and `macos`, `windows` or `linux` |
+| `run_id`, `seq` | A random ID for this run of the agent, and the number of the sample in it, starting at 1 |
+| `taken_at_unix_ms` | The time of day at the end of the sample |
+| `boot_ms`, `awake_ms` | Time since the last restart, with and without sleep. Measure the time between two samples with these, because the time of day can be changed. |
+| `device` | System version, model, processor name, and `laptop` or `desktop`. Each has its source, or is `null` if unknown. |
+| `metrics` | The readings of the whole machine |
+| `gpus` | One entry for each GPU, with a `key`, a `name` and its own `metrics`. The key is `apple` on a Mac. On Windows it is the PCI address, which normally stays the same after a restart. |
+
+Each reading has a unit, a source and one of three states:
+
 | Status | Fields and meaning |
 | --- | --- |
-| `measured` | Value, unit, native source and observation time |
-| `estimated` | Value, unit, source of inputs and observation time |
-| `unavailable` | Unit, attempted source and attempt time. No valid numeric reading is available. The macOS GPU wired limit can include a default-setting reason. |
-| `unsupported` | Unit and a null source. This platform has no collector for the metric. |
+| `measured` | A value and its observation time |
+| `estimated` | The same, but the value is calculated from other readings or from an energy counter |
+| `unavailable` | No valid value. `reason` says why, and `attempted_at_unix_ms` says when the agent tried. |
 
-Missing readings omit the value. A measured zero is a real reading. Times are Unix milliseconds. Measured `cpu_usage` and `gpu_usage` and estimated `gpu_power`, `cpu_power`, `ane_power` and `package_power` include `window_start_unix_ms` and `observed_at_unix_ms` for the start and end of the rate window. Point readings include only the observation time. An unsuccessful attempt uses `attempted_at_unix_ms`.
+**A reading that is missing altogether is different.** It means that the agent has no way to read it on this machine. A Mac without a fan has no `system_fan_speed`, for example. A measured zero is a real reading.
 
-**Check the platform and source before using `gpu_usage`.** On macOS, 100% non-OFF residency means the GPU spent the full window in a performance state. Even light work can keep it there. On Windows, 100% means the busiest engine was fully utilized, which could be a video or graphics engine. Neither establishes compute saturation, spare capacity or a basis for workload placement. Do not rank machines by comparing these percentages. The exported schema describes both meanings.
+| Reason | Meaning |
+| --- | --- |
+| `no_window` | A rate needs two good reads about one second apart, and this sample did not get them |
+| `not_present` | The system says that this part or counter does not exist |
+| `no_driver` | The NVIDIA driver or its library is missing |
+| `access_denied` | The system did not allow the read |
+| `incomplete` | A part is missing, so the value could be wrong |
+| `out_of_range` | The value is impossible |
+| `read_failed` | The read failed for another reason |
+| `system_default` | Only for `gpu_wired_limit`: nobody has set a limit |
+
+Times are Unix milliseconds. Every rate has `window_start_unix_ms` and `observed_at_unix_ms` for the start and end of its window. These are `cpu_usage`, `active_residency`, `busiest_engine_usage` and all power readings except `system_power` and `board_power`. The other readings have only the observation time.
+
+Later versions can add fields, sources and reasons to format 2, so ignore what you do not know. A change to anything that exists gets a new format number.
+
+**The two GPU percentages mean different things.** On macOS, an `active_residency` of 100% means the GPU spent the full window in a performance state. Even light work can keep it there. On Windows, a `busiest_engine_usage` of 100% means the busiest engine was fully utilized, which could be a video or graphics engine. Neither establishes compute saturation, spare capacity or a basis for workload placement. Do not rank machines by comparing these percentages.
 
 ### macOS
 
 - CPU usage is the busy share of Mach CPU ticks across logical cores. The agent reads the ticks of each core. macOS limits how often the shared system totals refresh, so other monitors can make those out of date. If a running core has no new ticks, or the ticks differ from the elapsed time by more than 5%, the reading is unavailable. Cores that are switched off may have no new ticks. RAM used follows Memory Used in Activity Monitor. It is installed RAM minus free and file-backed pages, using the kernel page size. RAM reserved at startup and purgeable app memory count as used, so the figure is higher than app, wired and compressed memory added together. See [Activity Monitor memory definitions](https://support.apple.com/guide/activity-monitor/view-memory-usage-actmntr1004/mac) and [Apple’s vm_stat source](https://github.com/apple-oss-distributions/system_cmds/blob/main/vm_stat/vm_stat.c).
-- Uptime counts all time since the last restart, including time asleep, as on Windows. Its v1 source label is still `macos_process_info`. [Thermal state](https://developer.apple.com/documentation/foundation/processinfo/thermalstate-swift.enum) uses 0 for nominal, 1 for fair, 2 for serious and 3 for critical.
+- Uptime counts all time since the last restart, including time asleep, as on Windows. Its source label is `macos_process_info`, although the agent reads a system clock. [Thermal state](https://developer.apple.com/documentation/foundation/processinfo/thermalstate-swift.enum) uses 0 for nominal, 1 for fair, 2 for serious and 3 for critical.
 - `memory_pressure` reports the [XNU pressure signal](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/kern/kern_memorystatus_notify.c) as a level. The agent maps normal to 0, warning (including urgent) to 1 and critical to 2. Activity Monitor draws a graph. Its height and color have no numeric conversion in this agent.
-- On native Apple Silicon builds, `gpu_wired_limit` reads the [configured GPU wired memory override](https://github.com/ml-explore/mlx-lm#large-models) at `iogpu.wired_limit_mb`. Positive settings are [whole MiB](https://github.com/jundot/omlx/blob/main/omlx/process_memory_enforcer.py), reported in bytes. Zero selects the system default, so the slot is `unavailable` with `"reason": "system_default"` and no value. The effective limit may differ from a setting. The agent never substitutes [Metal’s recommended working set](https://developer.apple.com/documentation/metal/mtldevice/recommendedmaxworkingsetsize) or treats shared physical RAM as dedicated GPU capacity.
-- Memory pressure and the wired limit are `macos_sysctl` point readings with separate timestamps. Each adds one read per sample where supported, without another wait. These kernel and driver interfaces can change. Unknown flags, unexpected sizes and failed reads are unavailable without a reason. A sandbox can also block swap. Dedicated GPU memory counters are unsupported on macOS.
+- On native Apple Silicon builds, `gpu_wired_limit` reads the [configured GPU wired memory override](https://github.com/ml-explore/mlx-lm#large-models) at `iogpu.wired_limit_mb`. Positive settings are [whole MiB](https://github.com/jundot/omlx/blob/main/omlx/process_memory_enforcer.py), reported in bytes. Zero selects the system default, so the reading is `unavailable` with the reason `system_default`. The effective limit may differ from a setting. The agent never substitutes [Metal’s recommended working set](https://developer.apple.com/documentation/metal/mtldevice/recommendedmaxworkingsetsize) or treats shared physical RAM as dedicated GPU capacity.
+- The model, the macOS version and the processor name are `macos_sysctl` values. A Mac is a `laptop` if the I/O Registry lists a built-in battery.
+- Memory pressure and the wired limit are `macos_sysctl` point readings with separate timestamps. Each adds one read per sample where supported, without another wait. These kernel and driver interfaces can change. A failed read or an unexpected size gives `read_failed`. An unknown flag or a negative limit gives `out_of_range`. A sandbox can also block swap. Macs have no dedicated GPU memory, so there is no reading for it.
+
+#### Apple Silicon GPU
+
+An Apple chip has one GPU, so `gpu_count` is 1 and `gpus` has one entry with the key `apple`. Its name and its number of `cores` come from the I/O Registry (`macos_ioregistry`). Apple does not document these values. If the registry does not list the GPU, `gpu_count` and `cores` are `unavailable` with `not_present`, and the other GPU readings still work.
+
+**An Intel Mac, or an Intel build on Apple Silicon, has no GPU entry and no `gpu_count`.** The wired limit and all power, fan and temperature readings are missing there too.
 
 #### Apple Silicon GPU residency
 
-Native Apple Silicon builds use the private system IOReport interface (`macos_ioreport`). The agent measures the percentage of [GPU state time](https://github.com/apple-oss-distributions/xnu/blob/main/iokit/IOKit/IOReportTypes.h) outside `OFF`, without weighting by clock frequency. It requests one GPU performance-state channel per command. Two reads per sample share the CPU wait and have their own timestamps. The agent starts no extra process and requests no elevated access.
+`active_residency` shows how much of the time the GPU was switched on. Native Apple Silicon builds use the private system IOReport interface (`macos_ioreport`). The agent measures the percentage of [GPU state time](https://github.com/apple-oss-distributions/xnu/blob/main/iokit/IOKit/IOReportTypes.h) outside `OFF`, without weighting by clock frequency. It requests one GPU performance-state channel per command. Two reads per sample share the CPU wait and have their own timestamps. The agent starts no extra process and requests no elevated access.
 
 For recurring samples, use one `--count` command. The agent checks for the sampling function and a valid clock ratio before looking up GPU channels. It reuses the setup result for that command, even when setup fails. Each sample still gets fresh rate windows. Repeating `--once` pays the setup cost every time.
 
 **Startup can exceed the 1% CPU budget even in an optimized build.** The first output includes channel lookups and subscription setup. The `cpu_usage` field measures system activity over a separate window. Check the agent's launch cost separately from sustained CPU usage and peak memory. The [macOS overhead check](docs/m1-accuracy.md#check-agent-overhead-on-macos) uses a local optimized binary and discards snapshot output.
 
-The collector requires one `GPUPH` channel with `OFF` followed by `P1` through `P15`. A missing interface, denied access, partial subscription, unknown layout, stale or inconsistent counters, or a clock discontinuity leaves the reading `unavailable`. Zero requires a valid interval entirely in `OFF`. Other Mac architectures report `unsupported`. The [validation procedure](docs/m1-accuracy.md) explains why this field is outside the Activity Monitor comparison.
+The collector requires one `GPUPH` channel with `OFF` followed by `P1` through `P15`. A missing interface, denied access, partial subscription, unknown layout, stale or inconsistent counters, or a clock discontinuity leaves the reading `unavailable`. Zero requires a valid interval entirely in `OFF`. The [validation procedure](docs/m1-accuracy.md) explains why this field is outside the Activity Monitor comparison.
 
 #### Apple Silicon GPU power
 
-`gpu_power` is an **estimate of average GPU power in watts**. The agent selects one [GPU Energy counter](https://github.com/kennss/SiliconScope/blob/main/docs/ioreport-channels.md) in the system Energy Model and skips the individual components. It opens a separate IOReport subscription once per command and takes two reads during the same CPU interval. It divides the change in nanojoules by the time in nanoseconds between counter updates. The exported window marks the two reads.
+`core_power` is an **estimate of average GPU power in watts**. The agent selects one [GPU Energy counter](https://github.com/kennss/SiliconScope/blob/main/docs/ioreport-channels.md) in the system Energy Model and skips the individual components. It opens a separate IOReport subscription once per command and takes two reads during the same CPU interval. It divides the change in nanojoules by the time in nanoseconds between counter updates. The exported window marks the two reads.
 
-On native Apple Silicon, the status is `estimated` with source `macos_ioreport` or `unavailable` when access, scope, units, counters or timestamps cannot be verified. A fresh unchanged counter can yield 0 W. A frozen timestamp cannot. Power and residency can be available independently. Other Mac architectures report `unsupported`.
+The status is `estimated` with source `macos_ioreport` or `unavailable` when access, scope, units, counters or timestamps cannot be verified. A fresh unchanged counter can yield 0 W. A frozen timestamp cannot. Power and residency can be available independently.
 
-Use this estimate for local GPU trends. It cannot establish package power, wall power, energy cost or efficiency across machines.
+Use this estimate for local GPU trends. It cannot establish chip power, wall power, energy cost or efficiency across machines.
 
-#### Apple Silicon CPU, Neural Engine and package power
+#### Apple Silicon CPU, Neural Engine and chip power
 
-`cpu_power`, `ane_power` and `package_power` are **estimates of average watts** over the same second as `gpu_power`. The package is the whole chip with its memory, so **do not add the other three to it**. The status is `estimated` with source `macos_ioreport`.
+`cpu_power`, `ane_power` and `chip_power` are **estimates of average watts** over the same second as the `core_power` of the GPU. `chip_power` is the whole chip with its memory, so **do not add the other three to it**. The status is `estimated` with source `macos_ioreport`.
 
 - On macOS 27 the named CPU and Neural Engine counters [stand still for many minutes and then jump](https://github.com/vladkens/macmon/issues/76). The agent reads the counters of Apple's performance controller instead, which keep running. macOS does not list or document them. Their numbers and their meaning come from [macmon's analysis of Apple's kernel](https://github.com/vladkens/macmon/blob/main/docs/clpc-discovery.md), not from Apple.
-- The numbers belong to a chip and to a version of macOS. The agent knows them for the base M1, M2, M3 and M4 on macOS 27. On every other chip, on another version of macOS and in a virtual machine the three slots are `unavailable`. Other Mac architectures report `unsupported`.
-- The macOS kernel gives no value for a number that it does not know. On an M4 it refused every one of several hundred wrong numbers. If one of the four counters is missing, all three slots are `unavailable`.
-- The same controller has a GPU counter. In every sample the agent compares it with `gpu_power`. If they differ by more than a quarter plus 0.5 W, all three slots are `unavailable`. They are also `unavailable` if the CPU or package counter stands still, if the package is lower than its parts, or if it is not between 0.01 and 200 W. The GPU check says little while the GPU is idle, and nothing checks the Neural Engine counter in this way.
-- On an M4 each value followed its own load: CPU, GPU and Neural Engine. On an M1 and an M4 `system_power`, which comes from another part of the Mac, rose and fell with `package_power` about one second later. The M2 and M3 numbers have not been tried on a real Mac yet.
+- The numbers belong to a chip and to a version of macOS. The agent knows them for the base M1, M2, M3 and M4 on macOS 27. On every other chip, on another version of macOS and in a virtual machine the three readings are missing.
+- The macOS kernel gives no value for a number that it does not know. On an M4 it refused every one of several hundred wrong numbers. If one of the four counters is missing, all three readings are `unavailable`.
+- The same controller has a GPU counter. In every sample the agent compares it with `core_power`. If they differ by more than a quarter plus 0.5 W, or if `core_power` has no value, all three readings are `unavailable`. They are also `unavailable` if the CPU or chip counter stands still, if the chip is lower than its parts, or if it is not between 0.01 and 200 W. The GPU check says little while the GPU is idle, and nothing checks the Neural Engine counter in this way.
+- On an M4 each value followed its own load: CPU, GPU and Neural Engine. On an M1 and an M4 `system_power`, which comes from another part of the Mac, rose and fell with `chip_power` about one second later. The M2 and M3 numbers have not been tried on a real Mac yet.
 - The counters have no time of their own. On an M4 the GPU counter refreshes about every 33 ms and the others about every 13 ms, so a short burst can count in the next second. A counter that stands still for only a part of the second gives a value that is too low, and the agent cannot notice that. A zero for the Neural Engine means that its counter did not move while the others did. That is normal, because this part is off most of the time.
 
-The controller key `PHPC` is only [an estimate of the heat of the chip](https://github.com/torvalds/linux/blob/master/drivers/hwmon/macsmc-hwmon.c), so the agent does not use it. Windows package power leaves out separate memory counters, so do not rank a Mac against a Windows PC by this value.
+The controller key `PHPC` is only [an estimate of the heat of the chip](https://github.com/torvalds/linux/blob/master/drivers/hwmon/macsmc-hwmon.c), so the agent does not use it. `processor_power` on Windows leaves out the memory, so do not compare the two.
 
 #### Apple Silicon whole-Mac power
 
@@ -113,19 +149,19 @@ The controller key `PHPC` is only [an estimate of the heat of the chip](https://
 - On an M4 each value repeated the input power of about one second earlier. macOS publishes its own figure for the power draw once a minute. On an M1 and an M4 the two differed by less than 1 W in nine of ten comparisons. In the tenth the load was changing. In most [published readings](https://github.com/dkorunic/iSMC/tree/master/internal/reports) it is close to input volts times amps on a desktop, and to battery volts times amps on battery. A few differ clearly, as they can when the load changes within that second. While a battery charges, the charging power is left out.
 - It includes everything the Mac feeds, such as its own display and USB devices. An external display with its own plug is not included.
 - The controller updates it about once a second, so it is one to two seconds behind. It has not been compared with a power meter yet.
-- It is not package power. A missing key, a zero or an impossible value makes it `unavailable`. A Mac Studio with M5 Ultra [reports 0 for this key](https://github.com/metaspartan/mactop/pull/96), so it has no reading there. Other Mac architectures report `unsupported`.
+- It is not `chip_power`, but contains it. A missing key, a zero or an impossible value makes it `unavailable`. A Mac Studio with M5 Ultra [reports 0 for this key](https://github.com/metaspartan/mactop/pull/96), so it has no reading there.
 
 #### Apple Silicon system fans
 
-On native Apple Silicon, `fan_speed` is the highest **system fan** reading from the system management controller (SMC), rounded once to whole RPM. The `macos_smc` point timestamp marks the end of the pass. A complete reading can be zero. The controller can also report a speed floor. These readings cannot establish physical blade motion or the speed of a GPU fan.
+`system_fan_speed` is the highest **system fan** reading from the system management controller (SMC), rounded once to whole RPM. The `macos_smc` point timestamp marks the end of the pass. A complete reading can be zero. The controller can also report a speed floor. These readings cannot establish physical blade motion or the speed of a GPU fan.
 
 The agent opens one short private AppleSMC connection for this reading. It asks only for [fan count, actual speeds and maximum speeds](https://github.com/sebhildebrandt/macos-smc/blob/main/docs/smc-keys.md). It never lists keys, changes fan settings or requests additional privileges. The pass includes at most 44 metadata and data requests with no extra wait. The 100 ms freshness limit includes time asleep. A slower pass yields no reading. OS calls can take longer.
 
-A fan at full speed can run slightly above its rated maximum, so the agent accepts readings up to 10% over it. A fanless system, a changed count, an unknown layout, denied access or any invalid fan makes the reading `unavailable`. Other Mac architectures report `unsupported`.
+A fan at full speed can run slightly above its rated maximum, so the agent accepts readings up to 10% over it. On a Mac without a fan the reading is missing. A changed count, an unknown layout, denied access or any invalid fan makes it `unavailable`.
 
 #### Apple Silicon die temperature
 
-`temperature` is the hottest CPU or GPU die sensor in °C, in tenths. It comes from the same controller (`macos_smc`) in its own pass with the same 100 ms limit. The agent knows the sensors of the base M1, M2, M3 and M4. On any other chip and in a virtual machine the reading is `unavailable`. Other Mac architectures report `unsupported`.
+`die_temperature` is the hottest CPU or GPU die sensor in °C, in tenths. It comes from the same controller (`macos_smc`) in its own pass with the same 100 ms limit. The agent knows the sensors of the base M1, M2, M3 and M4. On any other chip and in a virtual machine the reading is missing.
 
 - The controller lists each sensor several times: as read, and again with a [fixed margin added](https://github.com/dkorunic/iSMC/blob/master/src/temp.txt). While a part of the chip is off, the plain key shows 0 and the other key shows only the margin. The agent uses the plain keys. Many tools show the key `TCMz` as the CPU temperature. It includes the margin and read 10 to 25 °C higher on an M4, so the numbers differ.
 - The names of the sensors change with every chip, and no single key works on all of them. The agent therefore has one fixed list per chip. A new chip has no temperature until its sensors are known, instead of a wrong one. The M1 and M4 lists were checked on real Macs. The M2 and M3 lists come from [published readings](https://github.com/dkorunic/iSMC/tree/master/internal/reports).
@@ -134,45 +170,48 @@ A fan at full speed can run slightly above its rated maximum, so the agent accep
 
 ### Windows
 
+- The model and the processor name come from the registry (`windows_registry`), and Windows itself says whether the PC is a laptop (`windows_power`). A tablet counts as a laptop.
 - CPU usage measures processor busy time. Windows builds and Task Manager views can differ in how they calculate utilization. RAM used is OS-usable physical memory minus available memory. [Uptime](https://learn.microsoft.com/en-us/windows/win32/api/sysinfoapi/nf-sysinfoapi-gettickcount64) includes time asleep.
 - The agent reads UTC immediately before and after each live [PDH refresh](https://learn.microsoft.com/en-us/windows/win32/api/pdh/nf-pdh-pdhcollectquerydata). It uses the midpoint for each endpoint of the CPU, GPU and processor power rates and for the dedicated memory usage point. This bounds the collection time independently of local time zones and daylight saving changes. The provider's internal update time can differ. Failed calls, reversed clocks or refreshes over 100 ms on either the UTC or monotonic clock leave that reading unavailable.
 - The agent [enumerates adapters](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmthk/nf-d3dkmthk-d3dkmtenumadapters2) once per sample through Windows GDI32. It counts each physical GPU in a linked group separately and skips software and display-only adapters. The inventory is bounded to 256 adapters and 256 physical GPUs. Handles close within the sample. There is no extra sampling interval.
-- `gpu_memory_total` is a `windows_d3dkmt` point reading in bytes. On Windows 10 version 1703 or later with [WDDM 2.2 segment queries](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmthk/ns-d3dkmthk-_d3dkmt_segmentgroupsizeinfo), the agent adds [dedicated video and dedicated system memory](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmthk/ns-d3dkmthk-_d3dkmt_segmentsizeinfo) across those GPUs. It excludes shared memory, overlapping local memory and budgets. An integrated GPU can have zero dedicated capacity. A missing size makes the total unavailable.
-- PDH provides dedicated bytes in use and GPU utilization. The agent sums use across the same GPUs. For utilization it sums distinct process contributions per physical engine and reports the busiest engine. It works these out from the raw busy times of both refreshes, so a program that starts to use a GPU in between counts from zero. See [Microsoft’s Task Manager GPU design](https://devblogs.microsoft.com/directx/gpus-in-the-task-manager/).
-- The agent skips compute-only devices: neural processors, and graphics cards in a mode without graphics. It ignores counter rows of adapters outside its GPU inventory. The affected reading is unavailable if a GPU in the inventory has no rows, a row is invalid or duplicated, usage exceeds a known capacity, or an engine exceeds 300%. Windows books GPU work when it ends, so a fully loaded engine can pass 100% for one window. The agent reports 100% then. A neighbouring window can read low for the same reason, and work of a process that ends inside the window is missing. Averages over several windows are more reliable than one. A missing capacity query alone leaves valid counters usable. PDH can omit individual processes. Confirm scope and driver support during physical validation.
+- Every GPU has its own entry in `gpus`, and **each one stands alone:** if a reading of one GPU fails, the others keep theirs. The [key](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmthk/ns-d3dkmthk-_d3dkmt_adapteraddress) is the PCI address, such as `0000:01:00.0`. Further GPUs in a linked group get `#1`, `#2` and so on after it. The agent never invents a key. It leaves out a GPU without an address, or two adapters with the same one, and then `gpu_count` is `unavailable` with `incomplete`. The same happens after the first 64 GPUs.
+- `vram_total` is a `windows_d3dkmt` point reading in bytes. On Windows 10 version 1703 or later with [WDDM 2.2 segment queries](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmthk/ns-d3dkmthk-_d3dkmt_segmentgroupsizeinfo), the agent adds [dedicated video and dedicated system memory](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmthk/ns-d3dkmthk-_d3dkmt_segmentsizeinfo) of the GPU. It excludes shared memory, overlapping local memory and budgets. An integrated GPU can have zero dedicated capacity.
+- PDH provides the dedicated bytes in use (`vram_used`) and the utilization (`busiest_engine_usage`). For utilization the agent sums distinct process contributions per physical engine and reports the busiest engine of each GPU. It works these out from the raw busy times of both refreshes, so a program that starts to use a GPU in between counts from zero. See [Microsoft’s Task Manager GPU design](https://devblogs.microsoft.com/directx/gpus-in-the-task-manager/).
+- The agent skips compute-only devices: neural processors, and graphics cards in a mode without graphics. It ignores counter rows of adapters outside its GPU inventory. The reading of a GPU is unavailable if that GPU has no rows, one of its rows is invalid or duplicated, its usage exceeds a known capacity, or one of its engines exceeds 300%. A row that names no adapter could belong to any GPU, so it makes this reading `incomplete` for all of them. Windows books GPU work when it ends, so a fully loaded engine can pass 100% for one window. The agent reports 100% then. A neighbouring window can read low for the same reason, and work of a process that ends inside the window is missing. Averages over several windows are more reliable than one. A missing capacity query alone leaves valid counters usable. PDH can omit individual processes. Confirm scope and driver support during physical validation.
 
 #### Windows GPU sensors
 
 On Windows 10 version 1803 and later, the agent requests [WDDM 2.4 sensor capabilities](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmthk/ns-d3dkmthk-_d3dkmt_adapter_perfdatacaps) and [current performance data](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmthk/ns-d3dkmthk-_d3dkmt_adapter_perfdata) during the same inventory pass. Each physical GPU adds at most two queries and no additional wait. The `windows_d3dkmt` point timestamp marks the end of the pass. A driver's internal sensor refresh time can differ.
 
-- `temperature` is the highest main GPU sensor reading in °C, in tenths. The agent accepts 0.1–200 °C as a broad data check. It never substitutes a threshold for a reading or clamps at the throttling point.
-- `fan_speed` is the highest main GPU fan speed in RPM. Zero means that no main fan reports any speed, which is normal for a cool graphics card. The measured speed can pass the rated maximum, up to twice its value.
-- A GPU whose driver offers no such sensor is left out of that maximum, for example an integrated GPU without a fan. A card with an old driver can be missing for the same reason. The agent accepts this only if the reading and its limit are both zero, or if the driver answers that it does not support these queries. A failed query or an impossible value from **any** eligible GPU makes that maximum unavailable, because it could hide the highest one. The two maxima can come from different GPUs and do not depend on utilization or memory. The power-state flag in the same data is ignored: a graphics card can report it as off under full load. These readings describe GPU hardware only.
+- `temperature` is the main sensor of the GPU in °C, in tenths. The agent accepts 0.1–200 °C as a broad data check. It never substitutes a threshold for a reading or clamps at the throttling point.
+- `fan_speed` is the main fan of the GPU in RPM. Zero means that this fan reports no speed, which is normal for a cool graphics card. The measured speed can pass the rated maximum, up to twice its value.
+- If the driver offers no such sensor, the reading is `unavailable` with `not_present`. This is normal for an integrated GPU without a fan, and it can happen with an old driver. The agent says so only if the reading and its limit are both zero, or if the driver answers that it does not support these queries. A failed query gives `read_failed` or `access_denied`, and an impossible value gives `out_of_range`. The power-state flag in the same data is ignored: a graphics card can report it as off under full load. These readings describe GPU hardware only.
 
 #### NVIDIA GPU power on Windows
 
-`gpu_power` is the power draw in watts that the NVIDIA driver reports, added over **every NVIDIA GPU** that the driver reports. The status is `measured` with source `windows_nvml`. The agent reads it through [NVML](https://docs.nvidia.com/deploy/nvml-api/latest/api/group__nvmlDeviceQueries.html), the library that comes with the driver and that `nvidia-smi` uses too. It loads `nvml.dll` once per command, only from the Windows system folder, and changes no settings.
+`board_power` is the power draw of one card in watts, as the NVIDIA driver reports it. **Only NVIDIA GPUs have this reading.** The status is `measured` with source `windows_nvml`. The agent reads it through [NVML](https://docs.nvidia.com/deploy/nvml-api/latest/api/group__nvmlDeviceQueries.html), the library that comes with the driver and that `nvidia-smi` uses too. It loads `nvml.dll` once per command, only from the Windows system folder and only if there is an NVIDIA GPU. It changes no settings. The PCI address connects the two lists of GPUs.
 
-- On recent cards the driver reports an average of about one second. That average does not line up exactly with the window of `gpu_usage`.
-- If one NVIDIA GPU gives no reading, the sum is unavailable, because it would be too low. A PC without an NVIDIA driver also reports it as unavailable, and so does an older driver that keeps `nvml.dll` under Program Files.
-- GPUs of other vendors are not included. NVIDIA cards in a mode without graphics are, although `gpu_usage` skips them.
+- On recent cards the driver reports an average of about one second. That average does not line up exactly with the window of `busiest_engine_usage`.
+- If Windows does not say who made a GPU, this reading is `unavailable` with `read_failed`.
+- Without the NVIDIA library the reason is `no_driver`. That is also the case with an older driver that keeps `nvml.dll` under Program Files. If the driver does not list the card, the reason is `not_present`.
+- The driver does not say which card in a linked group a number belongs to, so only the first one has a value and the others are `incomplete`. NVIDIA cards in a mode without graphics have no entry in `gpus`, and so no power reading either.
 - A driver query can wake a sleeping laptop GPU.
-- Do not compare it with the macOS estimate, which covers a different scope.
+- Do not compare it with `core_power` on a Mac, which is an estimate and leaves out the memory and the rest of a card.
 
-The WDDM power field is in tenths of a percent, so the agent does not use it. There is no reading for AMD and Intel graphics cards yet.
+The WDDM power field is in tenths of a percent, so the agent does not use it. AMD and Intel graphics cards have no power reading yet.
 
 #### Processor power on Windows
 
-`package_power` is the average power of the whole processor chip in watts, and `cpu_power` is the part that its cores use. **Do not add the two.** The status is `estimated` with source `windows_pdh`, because [many processors calculate these values](https://arxiv.org/html/2108.00808v2) instead of measuring them.
+`processor_power` is the average power of the whole processor chip in watts, and `cpu_power` is the part that its cores use. **Do not add the two.** The status is `estimated` with source `windows_pdh`, because [many processors calculate these values](https://arxiv.org/html/2108.00808v2) instead of measuring them.
 
 - The agent reads the `Energy Meter` performance counters that Windows itself provides. They need no extra driver and no administrator rights. Microsoft does not document this counter set, so it can change. In a check on a PC with an AMD processor, the agent and the Windows counter gave the same watts.
 - Several processors are added up. A sum is unavailable if a processor has some counters but not the needed one, if its counters stand still, or if a row is invalid or present in only one of the two reads. The agent cannot notice a processor or core for which Windows lists no counters at all.
 - The package usually contains integrated graphics. It does not contain graphics cards, and separate memory counters are left out. This is not the power at the wall socket.
-- The names for Intel processors come from [the Chromium source](https://chromium.googlesource.com/chromium/src/+/refs/heads/main/components/power_metrics/energy_metrics_provider_win.cc) and are not yet tested on such a PC. Some PCs use other names or have no counters, for example most virtual machines. Both readings are unavailable there.
+- The names for Intel processors come from [the Chromium source](https://chromium.googlesource.com/chromium/src/+/refs/heads/main/components/power_metrics/energy_metrics_provider_win.cc) and are not yet tested on such a PC. Some PCs use other names or have no counters, for example most virtual machines. Both readings are `unavailable` there, usually with `not_present`.
 
 #### Page file use on Windows
 
-`swap_used` is the space in use in [all page files](https://learn.microsoft.com/en-us/windows/win32/api/psapi/nf-psapi-enumpagefilesw), with source `windows_page_file`. Task Manager does not show this number. Its **Committed** value also counts memory that Windows has promised to programs, so it is much higher.
+`page_file_used` is the space in use in [all page files](https://learn.microsoft.com/en-us/windows/win32/api/psapi/nf-psapi-enumpagefilesw), with source `windows_page_file`. Task Manager does not show this number. Its **Committed** value also counts memory that Windows has promised to programs, so it is much higher.
 
 ## Verify the build
 
@@ -189,10 +228,9 @@ cargo test --offline --locked --workspace -j 1 -- --test-threads=1
 python3 -B -m unittest discover -s scripts
 python3 -B scripts/check_blocked_sources.py
 node scripts/check_snapshot_schema.cjs
-cargo run --offline --locked -q -j 1 -p t3th3r-proto --example schema_v2 | node scripts/check_snapshot_v2_schema.cjs
 ```
 
-The Python tests cover the observer and offline comparison tools using synthetic captures. The blocked-source check reads every file Git tracks, and every new file it does not ignore, and looks for known private-backend, stored-credential, browser-session and terminal-scraping references. It leaves out only itself and its own test. The first schema check validates a native snapshot and synthetic examples, the second one the two examples of format 2. On the hosted Mac the first one also requires measured CPU usage, physical RAM and swap, and a reading for RAM used. Windows CI also checks GDI32 declarations against the installed x64 Windows SDK, runs WDDM enumeration and [checks live PDH timestamps](docs/m1-accuracy.md#windows-pdh-timestamps) against the CLI process lifetime. That timing test requires measured CPU usage and checks GPU readings when available. Enumeration can succeed without exposing an eligible GPU.
+The Python tests cover the observer and offline comparison tools using synthetic captures. The blocked-source check reads every file Git tracks, and every new file it does not ignore, and looks for known private-backend, stored-credential, browser-session and terminal-scraping references. It leaves out only itself and its own test. The schema check validates a native snapshot, two example snapshots and the synthetic captures, and it makes sure that the schema refuses broken ones. It runs the debug binary, so build first. On the hosted Mac it also requires measured CPU usage, physical RAM and swap, and a reading for RAM used. Windows CI also checks GDI32 declarations against the installed x64 Windows SDK, runs WDDM enumeration and [checks live PDH timestamps](docs/m1-accuracy.md#windows-pdh-timestamps) against the CLI process lifetime. That timing test requires measured CPU usage and checks GPU readings when available. Enumeration can succeed without exposing an eligible GPU.
 
 ## M1 accuracy
 
@@ -218,13 +256,13 @@ Physical RAM agreed on both systems, and logical processors and uptime agreed on
 
 This is a small sample: one Mac and one PC. To repeat the check by hand, build the agent and use the matching `scripts/capture_m1_accuracy.py` in a private terminal. On Windows, starting a new process at a Task Manager refresh can use up the entire 250 ms alignment allowance. For **CPU and GPU** the helper now prepares a separate `--once` process and its counters first. Wait for **Ready**, then press Enter at one visible refresh and again at the next. The first mark triggers real collection. Both ends of the measured window must still align within 250 ms. Windows CI [checks the timing path](docs/m1-accuracy.md#windows-observer-timing) using independent clock marks. GPU coverage requires working hardware counters.
 
-The Windows Memory and temperature checks and all macOS panes still launch at the first mark. After the second mark, reading the response and waiting for exit share a five-second budget. A response timeout or more than 64 KiB of JSON makes the attempt invalid. The observer keeps readings in memory by default. Its comparison file uses format v3, which includes Windows dedicated GPU capacity. Agent snapshots remain v1.
+The Windows Memory and temperature checks and all macOS panes still launch at the first mark. After the second mark, reading the response and waiting for exit share a five-second budget. A response timeout or more than 64 KiB of JSON makes the attempt invalid. The observer keeps readings in memory by default. Its comparison file uses format v4, with the names of snapshot format 2. On a PC with several GPUs you still enter the combined numbers from Task Manager. The observer adds up the memory of all GPUs in the snapshot and takes the highest usage and temperature.
 
-On Windows, run `py -3.12 -B scripts/capture_m1_accuracy.py --gpu-temperature` separately when Task Manager shows comparable temperatures for the full GPU set. This in-memory check takes three idle and three steady observations. The v3 comparison covers the other UI readings. It cannot certify GPU temperature. Neither Activity Monitor nor Task Manager provides a confirmed equivalent for the corresponding fan reading.
+On Windows, run `py -3.12 -B scripts/capture_m1_accuracy.py --gpu-temperature` separately when Task Manager shows comparable temperatures for the full GPU set. This in-memory check takes three idle and three steady observations. The v4 comparison covers the other UI readings. It cannot certify GPU temperature. Neither Activity Monitor nor Task Manager provides a confirmed equivalent for the corresponding fan reading.
 
 ## What’s next
 
-M1, the agent for one machine, is finished, and work on M2, a hub with one dashboard for several machines, has started. The agent still prints snapshot format 1 (v1). The types of format 2 are in `crates/proto`, but nothing uses them yet.
+M1, the agent for one machine, is finished, and work on M2, a hub with one dashboard for several machines, has started. The agent already prints snapshot format 2, which the hub will use. Its types are in `crates/proto`.
 
 Linux collectors and adapters for oMLX, LM Studio, llama.cpp, Ollama and vLLM follow. Other planned work includes optional local inference routing, vendor API spending and electricity cost estimates where measured power and throughput are available. The standalone agent has no provider or account integration. Planned subscription readings would use documented Claude Code and Codex interfaces. A versioned API for optional consumers is planned for M5.
 

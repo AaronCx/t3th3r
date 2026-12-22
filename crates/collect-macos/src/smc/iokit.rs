@@ -1,11 +1,11 @@
 //! One short-lived read session with exactly one AppleSMC keys endpoint.
 
 use super::{Chip, Exchange, Message, hottest_die, maximum_rpm, system_watts};
-use crate::native::{continuous_time, cpu_brand};
+use crate::native::{continuous_time, cpu_name};
 use libc::{c_char, c_void, kern_return_t, mach_port_t};
 use std::mem::size_of;
 use std::time::Duration;
-use t3th3r_proto::v1::unix_ms;
+use t3th3r_proto::v2::{Reason, unix_ms};
 
 #[link(name = "IOKit", kind = "framework")]
 unsafe extern "C" {
@@ -145,29 +145,37 @@ fn bounded_pass<T>(
 
 // Every reading opens its own connection and has its own time limit, so one
 // that fails or runs late leaves the others alone.
-fn session<T>(read: impl FnOnce(&mut Exchange<'_>) -> Option<T>) -> Option<(T, u64)> {
-    bounded_pass(continuous_time, |in_time| {
+fn session<T>(
+    read: impl FnOnce(&mut Exchange<'_>) -> Result<T, Reason>,
+) -> Result<(T, u64), Reason> {
+    let (result, at) = bounded_pass(continuous_time, |in_time| {
         let connection = Connection::open()?;
-        read(&mut |input, output| {
+        Some(read(&mut |input, output| {
             if !in_time() {
                 return None;
             }
             connection.exchange(input, output)
-        })
+        }))
     })
+    .ok_or(Reason::READ_FAILED)?;
+    Ok((result?, at))
 }
 
-pub(crate) fn fan_speed() -> Option<(u64, u64)> {
+/// None on a Mac without a fan.
+pub(crate) fn fan_speed() -> Option<Result<(u64, u64), Reason>> {
     session(maximum_rpm)
+        .map(|(rpm, at)| Some((rpm?, at)))
+        .transpose()
 }
 
-pub(crate) fn system_power() -> Option<(f64, u64)> {
+pub(crate) fn system_power() -> Result<(f64, u64), Reason> {
     session(system_watts)
 }
 
-pub(crate) fn temperature() -> Option<(f64, u64)> {
-    let chip = Chip::from_brand(&cpu_brand()?)?;
-    session(|exchange| hottest_die(chip, exchange))
+/// None on a chip whose sensors are not known.
+pub(crate) fn temperature() -> Option<Result<(f64, u64), Reason>> {
+    let chip = Chip::known(cpu_name().as_deref())?;
+    Some(chip.and_then(|chip| session(|exchange| hottest_die(chip, exchange))))
 }
 
 #[test]

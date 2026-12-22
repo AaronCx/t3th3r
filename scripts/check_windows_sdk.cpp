@@ -1,8 +1,10 @@
-// Verify the Windows x64 SDK ABI used by the Rust GPU collectors.
+// Verify the Windows x64 SDK ABI used by the Rust Windows collector.
 #include <windows.h>
 #include <winternl.h>
 #include <d3dkmthk.h>
 #include <pdh.h>
+#include <pdhmsg.h>
+#include <powrprof.h>
 #include <psapi.h>
 
 #include <cstddef>
@@ -11,8 +13,11 @@
 static_assert(sizeof(void*) == 8);
 static_assert(sizeof(NTSTATUS) == 4 && std::is_signed_v<NTSTATUS>);
 
+static_assert(KMTQAITYPE_ADAPTERADDRESS == 6);
+static_assert(KMTQAITYPE_ADAPTERREGISTRYINFO == 8);
 static_assert(KMTQAITYPE_ADAPTERTYPE == 15);
 static_assert(KMTQAITYPE_PHYSICALADAPTERCOUNT == 30);
+static_assert(KMTQAITYPE_PHYSICALADAPTERDEVICEIDS == 31);
 static_assert(KMTQAITYPE_GETSEGMENTGROUPSIZE == 42);
 static_assert(KMTQAITYPE_ADAPTERPERFDATA == 62);
 static_assert(KMTQAITYPE_ADAPTERPERFDATA_CAPS == 63);
@@ -39,6 +44,21 @@ static_assert(sizeof(D3DKMT_PHYSICAL_ADAPTER_COUNT) == 4);
 static_assert(offsetof(D3DKMT_PHYSICAL_ADAPTER_COUNT, Count) == 0);
 static_assert(sizeof(D3DKMT_ADAPTERTYPE) == 4);
 static_assert(offsetof(D3DKMT_ADAPTERTYPE, Value) == 0);
+
+static_assert(sizeof(D3DKMT_ADAPTERADDRESS) == 12);
+static_assert(offsetof(D3DKMT_ADAPTERADDRESS, BusNumber) == 0);
+static_assert(offsetof(D3DKMT_ADAPTERADDRESS, DeviceNumber) == 4);
+static_assert(offsetof(D3DKMT_ADAPTERADDRESS, FunctionNumber) == 8);
+
+static_assert(sizeof(D3DKMT_ADAPTERREGISTRYINFO) == 2080);
+static_assert(offsetof(D3DKMT_ADAPTERREGISTRYINFO, AdapterString) == 0);
+static_assert(sizeof(D3DKMT_ADAPTERREGISTRYINFO::AdapterString) == 520);
+
+static_assert(sizeof(D3DKMT_QUERY_DEVICE_IDS) == 28);
+static_assert(offsetof(D3DKMT_QUERY_DEVICE_IDS, PhysicalAdapterIndex) == 0);
+static_assert(offsetof(D3DKMT_QUERY_DEVICE_IDS, DeviceIds) == 4);
+static_assert(sizeof(D3DKMT_DEVICE_IDS) == 24);
+static_assert(offsetof(D3DKMT_DEVICE_IDS, VendorID) == 0);
 
 static_assert(sizeof(D3DKMT_SEGMENTSIZEINFO) == 24);
 static_assert(offsetof(D3DKMT_SEGMENTSIZEINFO, DedicatedVideoMemorySize) == 0);
@@ -103,3 +123,33 @@ static_assert(std::is_same_v<PENUM_PAGE_FILE_CALLBACKW,
 static_assert(std::is_same_v<decltype(&K32EnumPageFilesW), BOOL (WINAPI*)(PENUM_PAGE_FILE_CALLBACKW, LPVOID)>);
 static_assert(sizeof(SYSTEM_INFO) == 48);
 static_assert(offsetof(SYSTEM_INFO, dwPageSize) == 4);
+
+static_assert(static_cast<DWORD>(PDH_CSTATUS_NO_OBJECT) == 0xC0000BB8);
+static_assert(static_cast<DWORD>(PDH_CSTATUS_NO_COUNTER) == 0xC0000BB9);
+static_assert(static_cast<DWORD>(PDH_ACCESS_DENIED) == 0xC0000BDB);
+
+static_assert(std::is_same_v<decltype(&QueryInterruptTime), VOID (WINAPI*)(PULONGLONG)>);
+static_assert(std::is_same_v<decltype(&QueryUnbiasedInterruptTime), BOOL (WINAPI*)(PULONGLONG)>);
+
+// The SDK declares RtlGetVersion only for drivers. It fills this structure.
+static_assert(sizeof(RTL_OSVERSIONINFOW) == 276);
+static_assert(offsetof(RTL_OSVERSIONINFOW, dwOSVersionInfoSize) == 0);
+static_assert(offsetof(RTL_OSVERSIONINFOW, dwMajorVersion) == 4);
+static_assert(offsetof(RTL_OSVERSIONINFOW, dwMinorVersion) == 8);
+static_assert(offsetof(RTL_OSVERSIONINFOW, dwBuildNumber) == 12);
+
+static_assert(RRF_RT_REG_SZ == 2);
+static_assert(std::is_same_v<decltype(&RegGetValueW),
+    LSTATUS (APIENTRY*)(HKEY, LPCWSTR, LPCWSTR, DWORD, LPDWORD, PVOID, LPDWORD)>);
+
+static_assert(POWER_PLATFORM_ROLE_V2 == 2);
+static_assert(PlatformRoleDesktop == 1 && PlatformRoleMobile == 2 && PlatformRoleWorkstation == 3);
+static_assert(PlatformRoleEnterpriseServer == 4 && PlatformRoleSOHOServer == 5);
+static_assert(PlatformRolePerformanceServer == 7 && PlatformRoleSlate == 8);
+static_assert(std::is_same_v<decltype(&PowerDeterminePlatformRoleEx), POWER_PLATFORM_ROLE (WINAPI*)(ULONG)>);
+
+static_assert(RelationProcessorCore == 0);
+static_assert(offsetof(SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX, Relationship) == 0);
+static_assert(offsetof(SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX, Size) == 4);
+static_assert(std::is_same_v<decltype(&GetLogicalProcessorInformationEx),
+    BOOL (WINAPI*)(LOGICAL_PROCESSOR_RELATIONSHIP, PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX, PDWORD)>);

@@ -1,6 +1,7 @@
 //! Processor power from the energy counters that Windows publishes itself.
 
 use std::collections::BTreeMap;
+use t3th3r_proto::v2::Reason;
 
 /// The energy that one part of a processor has used, and the clock of that
 /// count. Windows chooses the units so that their ratio is in milliwatts.
@@ -12,10 +13,10 @@ pub(super) struct Energy {
 
 pub(super) type EnergyRows = Vec<(String, Option<Energy>)>;
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(super) struct ProcessorWatts {
-    pub package: Option<f64>,
-    pub cores: Option<f64>,
+    pub package: Result<f64, Reason>,
+    pub cores: Result<f64, Reason>,
 }
 
 /// A part of a processor package that has its own energy counter.
@@ -47,8 +48,7 @@ fn parse(name: &str) -> Option<(u32, Option<Part>)> {
 /// The wanted rows of every package that has any row at all.
 type Packages = BTreeMap<u32, BTreeMap<Part, Energy>>;
 
-/// None if a wanted row repeats or has no value.
-fn select(rows: &EnergyRows, wanted: fn(Part) -> bool) -> Option<Packages> {
+fn select(rows: &EnergyRows, wanted: fn(Part) -> bool) -> Result<Packages, Reason> {
     let mut packages = Packages::new();
     for (name, energy) in rows {
         let Some((package, part)) = parse(name) else {
@@ -56,12 +56,14 @@ fn select(rows: &EnergyRows, wanted: fn(Part) -> bool) -> Option<Packages> {
         };
         let parts = packages.entry(package).or_default();
         if let Some(part) = part.filter(|&part| wanted(part))
-            && parts.insert(part, (*energy)?).is_some()
+            && parts
+                .insert(part, energy.ok_or(Reason::INCOMPLETE)?)
+                .is_some()
         {
-            return None;
+            return Err(Reason::READ_FAILED);
         }
     }
-    Some(packages)
+    Ok(packages)
 }
 
 /// The average power between two refreshes, added over all processors.
@@ -69,15 +71,23 @@ pub(super) fn processor_watts(before: &EnergyRows, after: &EnergyRows) -> Proces
     let sum = |wanted| {
         let before = select(before, wanted)?;
         let after = select(after, wanted)?;
+        // No processor has such a counter.
+        if before
+            .values()
+            .chain(after.values())
+            .all(BTreeMap::is_empty)
+        {
+            return Err(Reason::NOT_PRESENT);
+        }
         // Without the same rows in both refreshes the sum would miss a part.
         if !before.keys().eq(after.keys()) {
-            return None;
+            return Err(Reason::INCOMPLETE);
         }
-        let mut total = None;
+        let mut milliwatts = 0.0;
         for (start, end) in before.values().zip(after.values()) {
-            *total.get_or_insert(0.0) += package_milliwatts(start, end)?;
+            milliwatts += package_milliwatts(start, end)?;
         }
-        total.map(|milliwatts| milliwatts / 1000.0)
+        Ok(milliwatts / 1000.0)
     };
     ProcessorWatts {
         package: sum(|part| part == Part::Package),
@@ -88,9 +98,9 @@ pub(super) fn processor_watts(before: &EnergyRows, after: &EnergyRows) -> Proces
 fn package_milliwatts(
     before: &BTreeMap<Part, Energy>,
     after: &BTreeMap<Part, Energy>,
-) -> Option<f64> {
-    if !before.keys().eq(after.keys()) {
-        return None;
+) -> Result<f64, Reason> {
+    if after.is_empty() || !before.keys().eq(after.keys()) {
+        return Err(Reason::INCOMPLETE);
     }
     let mut milliwatts = 0.0;
     for ((part, start), end) in before.iter().zip(after.values()) {
@@ -98,16 +108,20 @@ fn package_milliwatts(
         if matches!(part, Part::Core(_)) && after.contains_key(&Part::AllCores) {
             continue;
         }
-        let used = end.used.checked_sub(start.used)?;
-        let elapsed = end.clock.checked_sub(start.clock)?;
-        if used < 0 || elapsed <= 0 {
-            return None;
+        let used = end.used.checked_sub(start.used);
+        let elapsed = end.clock.checked_sub(start.clock);
+        match (used, elapsed) {
+            (Some(used @ 0..), Some(elapsed @ 1..)) => milliwatts += used as f64 / elapsed as f64,
+            _ => return Err(Reason::READ_FAILED),
         }
-        milliwatts += used as f64 / elapsed as f64;
     }
     // A running processor always uses energy. Zero means that its counters
-    // stand still or that it has none.
-    (milliwatts > 0.0).then_some(milliwatts)
+    // stand still.
+    if milliwatts > 0.0 {
+        Ok(milliwatts)
+    } else {
+        Err(Reason::READ_FAILED)
+    }
 }
 
 #[cfg(test)]
@@ -120,9 +134,12 @@ mod tests {
             .collect()
     }
 
+    fn known(watts: ProcessorWatts) -> (Option<f64>, Option<f64>) {
+        (watts.package.ok(), watts.cores.ok())
+    }
+
     fn watts(before: &[(&str, i64)], after: &[(&str, i64)]) -> (Option<f64>, Option<f64>) {
-        let watts = processor_watts(&rows(500, before), &rows(1_500, after));
-        (watts.package, watts.cores)
+        known(processor_watts(&rows(500, before), &rows(1_500, after)))
     }
 
     #[test]
@@ -177,7 +194,7 @@ mod tests {
         let mut unread = rows(1_500, &after);
         unread[0].1 = None;
         let watts = processor_watts(&rows(500, &before), &unread);
-        assert_eq!((watts.package, watts.cores), (Some(5.0), None));
+        assert_eq!(known(watts), (Some(5.0), None));
     }
 
     #[test]
@@ -219,10 +236,10 @@ mod tests {
         assert_eq!(watts(&row(9), &row(8)), (None, None));
         for clock in [500, 499] {
             let watts = processor_watts(&rows(500, &row(0)), &rows(clock, &row(5)));
-            assert_eq!((watts.package, watts.cores), (None, None));
+            assert_eq!(known(watts), (None, None));
         }
         let wide = processor_watts(&rows(0, &row(i64::MIN)), &rows(1_000, &row(i64::MAX)));
-        assert_eq!((wide.package, wide.cores), (None, None));
+        assert_eq!(known(wide), (None, None));
     }
 
     #[test]
@@ -258,5 +275,30 @@ mod tests {
         let before = [("rapl_package0_pkg", 0), ("rapl_package0_pkg", 0)];
         let after = before.map(|(name, _)| (name, 5_000_000));
         assert_eq!(watts(&before, &after), (None, None));
+    }
+    #[test]
+    fn a_missing_value_says_why() {
+        let reasons = |before: &EnergyRows, after: &EnergyRows| {
+            let watts = processor_watts(before, after);
+            (watts.package.unwrap_err(), watts.cores.unwrap_err())
+        };
+        let both = |reason: Reason| (reason.clone(), reason);
+        let row = |used| [("rapl_package0_pkg", used), ("rapl_package0_pp0", used)];
+        let (start, end) = (rows(500, &row(0)), rows(1_500, &row(5)));
+
+        // A PC without energy meters, or with others only.
+        let other = rows(500, &[("_Total", 0), ("rapl_package0_dram", 0)]);
+        assert_eq!(reasons(&vec![], &vec![]), both(Reason::NOT_PRESENT));
+        assert_eq!(reasons(&other, &other), both(Reason::NOT_PRESENT));
+        // Rows that one refresh does not contain, or that have no value.
+        assert_eq!(reasons(&start, &vec![]), both(Reason::INCOMPLETE));
+        let mut unread = end.clone();
+        unread.iter_mut().for_each(|row| row.1 = None);
+        assert_eq!(reasons(&start, &unread), both(Reason::INCOMPLETE));
+        // Rows that contradict each other or time.
+        let twice = [end.clone(), end.clone()].concat();
+        assert_eq!(reasons(&start, &twice), both(Reason::READ_FAILED));
+        assert_eq!(reasons(&end, &start), both(Reason::READ_FAILED));
+        assert_eq!(reasons(&start, &start), both(Reason::READ_FAILED));
     }
 }

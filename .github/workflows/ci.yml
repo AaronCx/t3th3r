@@ -68,7 +68,6 @@ jobs:
         run: |
           npm ci --prefix scripts --ignore-scripts --no-audit --no-fund
           node scripts/check_snapshot_schema.cjs
-          cargo +stable run --locked -q -p t3th3r-proto --example schema_v2 | node scripts/check_snapshot_v2_schema.cjs
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'

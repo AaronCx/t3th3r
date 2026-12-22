@@ -1,7 +1,14 @@
-use t3th3r_proto::v1::{Collector, Platform, Snapshot};
+#[cfg(windows)]
+use std::cell::OnceCell;
+#[cfg(windows)]
+use t3th3r_proto::v2::{Clocks, Collected, Collector, DeviceFacts, Platform};
 #[cfg(any(windows, test))]
-use t3th3r_proto::v1::{Metric, Source, Unit};
+use t3th3r_proto::v2::{Metric, Number, Reason, Source, Unit};
 
+#[cfg(any(windows, test))]
+mod device;
+#[cfg(any(windows, test))]
+mod entries;
 #[cfg(any(windows, test))]
 mod gpu;
 #[cfg(windows)]
@@ -42,36 +49,47 @@ fn page_file_bytes(files: &[(usize, usize)], page: u64) -> Option<u64> {
 }
 
 #[cfg(any(windows, test))]
-fn metric<T>(value: Option<T>, unit: Unit, source: Source, sampled_at_ms: u64) -> Metric<T> {
+fn metric<T: Number>(
+    value: Result<T, Reason>,
+    unit: Unit,
+    source: Source,
+    sampled_at_ms: u64,
+) -> Metric<T> {
     match value {
-        Some(value) => Metric::measured(value, unit, source, sampled_at_ms),
-        None => Metric::unavailable(unit, source, sampled_at_ms),
+        Ok(value) => Metric::measured(value, unit, source, sampled_at_ms),
+        Err(reason) => Metric::unavailable(unit, source, sampled_at_ms, reason),
     }
 }
 
+#[cfg(windows)]
 #[derive(Default)]
 pub struct WindowsCollector {
     // Set up once for all samples of a run, even when setup fails.
-    #[cfg(windows)]
-    nvml: std::cell::OnceCell<Option<nvml::Nvml>>,
+    device: OnceCell<DeviceFacts>,
+    nvml: OnceCell<Result<nvml::Nvml, Reason>>,
 }
 
 #[cfg(windows)]
 impl WindowsCollector {
     /// Open this snapshot's counters, then wait for the caller before the
     /// first refresh. An aborted observation drops the queries without a sample.
-    pub fn collect_after<E>(&self, start: impl FnOnce() -> Result<(), E>) -> Result<Snapshot, E> {
-        native::collect(Snapshot::new(Platform::Windows), &self.nvml, start)
+    pub fn collect_after<E>(&self, start: impl FnOnce() -> Result<(), E>) -> Result<Collected, E> {
+        let device = self.device.get_or_init(device::facts).clone();
+        native::collect(device, &self.nvml, start)
     }
 }
 
+#[cfg(windows)]
 impl Collector for WindowsCollector {
-    fn collect(&self) -> Snapshot {
-        #[cfg(windows)]
-        let Ok(snapshot) = self.collect_after::<std::convert::Infallible>(|| Ok(()));
-        #[cfg(not(windows))]
-        let snapshot = Snapshot::new(Platform::Windows);
-        snapshot
+    const PLATFORM: Platform = Platform::Windows;
+
+    fn clocks(&self) -> Option<Clocks> {
+        native::clocks()
+    }
+
+    fn collect(&self) -> Collected {
+        let Ok(collected) = self.collect_after::<std::convert::Infallible>(|| Ok(()));
+        collected
     }
 }
 

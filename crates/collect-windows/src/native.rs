@@ -3,14 +3,17 @@ use std::ffi::c_void;
 use std::mem::{MaybeUninit, align_of, offset_of, size_of};
 use std::ptr::{NonNull, null, null_mut};
 use std::thread;
-use std::time::{Instant, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
-use t3th3r_proto::v1::{Metric, Snapshot, Source, Unit, unix_ms};
+use t3th3r_proto::v2::{
+    Clocks, Collected, DeviceFacts, Metric, Metrics, Reason, Source, Unit, unix_ms,
+};
 
-use crate::gpu::{EngineTime, Inventory, busiest_engine, dedicated_memory, engine_shares};
+use crate::entries::{entries, is_nvidia};
+use crate::gpu::{EngineTime, Inventory, PerGpu, busiest_engine, dedicated_memory, engine_shares};
 use crate::nvml::Nvml;
 use crate::power::{Energy, processor_watts};
-use crate::{kmt, metric, page_file_bytes, pdh, pdh_array, physical_memory};
+use crate::{device, kmt, metric, page_file_bytes, pdh, pdh_array, physical_memory};
 
 const ALL_PROCESSOR_GROUPS: u16 = 0xffff;
 const PDH_VALID_DATA: u32 = 0;
@@ -106,12 +109,20 @@ const _: () = {
 unsafe extern "system" {
     fn GetActiveProcessorCount(group_number: u16) -> u32;
     fn GetTickCount64() -> u64;
+    fn QueryUnbiasedInterruptTime(time: *mut u64) -> i32;
     fn GlobalMemoryStatusEx(status: *mut MemoryStatus) -> i32;
     fn GetSystemInfo(info: *mut SystemInfo);
     fn K32EnumPageFilesW(
         callback: unsafe extern "system" fn(*mut c_void, *const PageFile, *const u16) -> i32,
         context: *mut c_void,
     ) -> i32;
+}
+
+// The documented mincore.lib would also take over functions from the other
+// libraries here, so name the one DLL behind it.
+#[link(name = "api-ms-win-core-realtime-l1-1-1", kind = "raw-dylib")]
+unsafe extern "system" {
+    fn QueryInterruptTime(time: *mut u64);
 }
 
 #[link(name = "pdh")]
@@ -142,26 +153,26 @@ unsafe extern "system" {
 struct Query(NonNull<c_void>);
 
 impl Query {
-    fn open() -> Option<Self> {
+    fn open() -> Result<Self, Reason> {
         let mut query = null_mut();
         // SAFETY: A null data source selects local, real-time counters. The out pointer is valid.
         let status = unsafe { PdhOpenQueryW(null(), 0, &mut query) };
         if status != 0 {
-            return None;
+            return Err(pdh::reason(status));
         }
-        NonNull::new(query).map(Self)
+        NonNull::new(query).map(Self).ok_or(Reason::READ_FAILED)
     }
 
-    fn add(&self, path: &str) -> Option<NonNull<c_void>> {
+    fn add(&self, path: &str) -> Result<NonNull<c_void>, Reason> {
         let path: Vec<u16> = path.encode_utf16().chain([0]).collect();
         let mut counter = null_mut();
         // SAFETY: The query remains live, and the path is a terminated local counter path.
         let status =
             unsafe { PdhAddEnglishCounterW(self.0.as_ptr(), path.as_ptr(), 0, &mut counter) };
         if status != 0 {
-            return None;
+            return Err(pdh::reason(status));
         }
-        NonNull::new(counter)
+        NonNull::new(counter).ok_or(Reason::READ_FAILED)
     }
 }
 
@@ -179,11 +190,11 @@ struct Counter<F> {
 }
 
 impl<F> Counter<F> {
-    fn open(path: &str, read: F) -> Option<Self> {
+    fn open(path: &str, read: F) -> Result<Self, Reason> {
         // Each query owns one counter and has its own collection bounds.
         let query = Query::open()?;
         let handle = query.add(path)?;
-        Some(Self {
+        Ok(Self {
             query,
             handle,
             read,
@@ -202,17 +213,17 @@ fn refresh(query: &Query) -> Option<pdh::Sample> {
     )
 }
 
-impl<T, F: Fn(NonNull<c_void>) -> Option<T>> pdh::Counter<T> for Counter<F> {
+impl<T, F: Fn(NonNull<c_void>) -> Result<T, Reason>> pdh::Counter<T> for Counter<F> {
     fn collect(&self) -> Option<pdh::Sample> {
         refresh(&self.query)
     }
 
-    fn read(&self) -> Option<T> {
+    fn read(&self) -> Result<T, Reason> {
         (self.read)(self.handle)
     }
 }
 
-fn cpu_percent(counter: NonNull<c_void>) -> Option<f64> {
+fn cpu_percent(counter: NonNull<c_void>) -> Result<f64, Reason> {
     let mut value = PdhValue {
         status: PDH_VALID_DATA,
         data: PdhData { as_double: 0.0 },
@@ -227,11 +238,14 @@ fn cpu_percent(counter: NonNull<c_void>) -> Option<f64> {
         )
     };
     if status != 0 || !valid(value.status) {
-        return None;
+        return Err(Reason::READ_FAILED);
     }
     // SAFETY: PDH_FMT_DOUBLE selected this union field.
     let percent = unsafe { value.data.as_double };
-    (0.0..=100.0).contains(&percent).then_some(percent)
+    (0.0..=100.0)
+        .contains(&percent)
+        .then_some(percent)
+        .ok_or(Reason::OUT_OF_RANGE)
 }
 
 fn read_array<T>(
@@ -303,14 +317,14 @@ struct RateRows<R, D, F> {
 }
 
 impl<R, D, F> RateRows<R, D, F> {
-    fn open<T>(path: &str, decode: D, rate: F) -> Option<Self>
+    fn open<T>(path: &str, decode: D, rate: F) -> Result<Self, Reason>
     where
         D: Fn(&RawCounter) -> R,
-        F: Fn(&Rows<R>, &Rows<R>) -> Option<T>,
+        F: Fn(&Rows<R>, &Rows<R>) -> Result<T, Reason>,
     {
         let query = Query::open()?;
         let handle = query.add(path)?;
-        Some(Self {
+        Ok(Self {
             query,
             handle,
             refreshes: RefCell::new([None, None]),
@@ -323,7 +337,7 @@ impl<R, D, F> RateRows<R, D, F> {
 impl<R, T, D, F> pdh::Counter<T> for RateRows<R, D, F>
 where
     D: Fn(&RawCounter) -> R,
-    F: Fn(&Rows<R>, &Rows<R>) -> Option<T>,
+    F: Fn(&Rows<R>, &Rows<R>) -> Result<T, Reason>,
 {
     fn collect(&self) -> Option<pdh::Sample> {
         let sample = refresh(&self.query);
@@ -336,15 +350,20 @@ where
         sample
     }
 
-    fn read(&self) -> Option<T> {
-        let [before, after] = &*self.refreshes.borrow();
-        (self.rate)(before.as_ref()?, after.as_ref()?)
+    fn read(&self) -> Result<T, Reason> {
+        match &*self.refreshes.borrow() {
+            [Some(before), Some(after)] => (self.rate)(before, after),
+            _ => Err(Reason::NO_WINDOW),
+        }
     }
 }
 
-fn gpu_dedicated_bytes(counter: NonNull<c_void>, inventory: &Inventory) -> Option<u64> {
+fn gpu_dedicated_bytes(
+    counter: NonNull<c_void>,
+    inventory: &Inventory,
+) -> Result<PerGpu<u64>, Reason> {
     // This counter is a PERF_COUNTER_LARGE_RAWCOUNT: the first value is the reading.
-    let rows = read_array(counter, |raw| raw.first)?;
+    let rows = read_array(counter, |raw| raw.first).ok_or(Reason::READ_FAILED)?;
     dedicated_memory(
         inventory,
         rows.iter().map(|(name, bytes)| (name.as_str(), *bytes)),
@@ -386,16 +405,43 @@ fn page_file_use() -> Option<u64> {
     page_file_bytes(&files, page.into())
 }
 
+pub(super) fn clocks() -> Option<Clocks> {
+    // Both count in units of 100 ns. A clock that says zero did not answer.
+    let duration = |time: u64| (time > 0).then(|| Duration::from_micros(time / 10));
+    Clocks::read(
+        || {
+            let mut time = 0;
+            // SAFETY: The call writes one u64 to a live variable.
+            let read = unsafe { QueryUnbiasedInterruptTime(&mut time) } != 0;
+            duration(time).filter(|_| read)
+        },
+        || {
+            let mut time = 0;
+            // SAFETY: As above. This call cannot fail.
+            unsafe { QueryInterruptTime(&mut time) };
+            duration(time)
+        },
+    )
+}
+
+/// One reading of the machine that is taken now.
+fn now(value: impl FnOnce() -> Option<u64>, unit: Unit, source: Source) -> Option<Metric<u64>> {
+    let value = value().ok_or(Reason::READ_FAILED);
+    Some(metric(value, unit, source, unix_ms()))
+}
+
 pub(super) fn collect<E>(
-    mut snapshot: Snapshot,
-    nvml: &OnceCell<Option<Nvml>>,
+    device: DeviceFacts,
+    nvml: &OnceCell<Result<Nvml, Reason>>,
     start: impl FnOnce() -> Result<(), E>,
-) -> Result<Snapshot, E> {
+) -> Result<Collected, E> {
+    let mut metrics = Metrics::default();
     let cpu = Counter::open(CPU_TIME, cpu_percent);
     // The first GPU calculation is after all PDH refreshes. Enumerate once
     // then, even when only one counter works. Never cache across snapshots.
-    let devices = OnceCell::new();
-    let sample = || devices.get_or_init(|| (kmt::inventory(), unix_ms()));
+    let adapters = OnceCell::new();
+    let sample = || adapters.get_or_init(|| (kmt::inventory(), unix_ms()));
+    let inventory = || sample().0.as_ref().map_err(Reason::clone);
     // Keep each wildcard as one array counter to avoid individual process handles.
     let gpu = RateRows::open(
         GPU_ENGINE_TIME,
@@ -404,7 +450,10 @@ pub(super) fn collect<E>(
             running: raw.first,
             at: raw.second,
         },
-        |before, after| busiest_engine(sample().0.as_ref()?, engine_shares(before, after)?),
+        |before, after| {
+            let shares = engine_shares(before, after).ok_or(Reason::NO_WINDOW)?;
+            busiest_engine(inventory()?, shares)
+        },
     );
     let processor = RateRows::open(
         ENERGY_METER_POWER,
@@ -413,82 +462,87 @@ pub(super) fn collect<E>(
             used: raw.first,
             clock: raw.second,
         },
-        |before, after| Some(processor_watts(before, after)),
+        |before, after| Ok(processor_watts(before, after)),
     );
     let dedicated = Counter::open(GPU_DEDICATED_USAGE, |handle| {
-        gpu_dedicated_bytes(handle, sample().0.as_ref()?)
+        gpu_dedicated_bytes(handle, inventory()?)
     });
     // Setup can exceed the observer's entire endpoint tolerance. Keep these
     // queries open, but take neither rate baseline until the first UI mark.
     start()?;
-    pdh::collect(
-        &mut snapshot.metrics,
-        cpu.as_ref(),
-        gpu.as_ref(),
-        processor.as_ref(),
-        dedicated.as_ref(),
+    let counters = pdh::collect(
+        &mut metrics,
+        cpu.as_ref().map_err(Reason::clone),
+        gpu.as_ref().map_err(Reason::clone),
+        processor.as_ref().map_err(Reason::clone),
+        dedicated.as_ref().map_err(Reason::clone),
         thread::sleep,
     );
     // The point timestamp marks the end of this inventory pass, even if both
     // PDH queries failed. Sensor refresh times are not exposed by WDDM.
     let (inventory, at_ms) = sample();
-    snapshot.metrics.gpu_memory_total = metric(
-        inventory.as_ref().and_then(Inventory::total),
-        Unit::Bytes,
-        Source::WindowsD3dkmt,
-        *at_ms,
-    );
-    snapshot.metrics.temperature = metric(
-        inventory.as_ref().and_then(Inventory::temperature),
-        Unit::Celsius,
-        Source::WindowsD3dkmt,
-        *at_ms,
-    );
-    snapshot.metrics.fan_speed = metric(
-        inventory.as_ref().and_then(Inventory::fan_speed),
-        Unit::Rpm,
-        Source::WindowsD3dkmt,
-        *at_ms,
-    );
+    let (gpus, count) = match inventory {
+        Ok(inventory) => inventory.listed(),
+        Err(reason) => (Vec::new(), Err(reason.clone())),
+    };
+    metrics.gpu_count = Some(metric(count, Unit::Count, Source::WINDOWS_D3DKMT, *at_ms));
+
     let mut memory = MemoryStatus {
         length: size_of::<MemoryStatus>() as u32,
         ..MemoryStatus::default()
     };
     // SAFETY: The caller initialized the structure size and supplies writable storage.
     let has_memory = unsafe { GlobalMemoryStatusEx(&mut memory) != 0 };
-    let now = unix_ms();
-    let (memory_total, memory_used) =
+    let (total, used) =
         physical_memory(has_memory, memory.total_physical, memory.available_physical);
-    snapshot.metrics.memory_total = metric(memory_total, Unit::Bytes, Source::WindowsMemory, now);
-    snapshot.metrics.memory_used = metric(memory_used, Unit::Bytes, Source::WindowsMemory, now);
+    metrics.memory_total = now(|| total, Unit::Bytes, Source::WINDOWS_MEMORY);
+    metrics.memory_used = now(|| used, Unit::Bytes, Source::WINDOWS_MEMORY);
+    metrics.page_file_used = now(page_file_use, Unit::Bytes, Source::WINDOWS_PAGE_FILE);
 
-    snapshot.metrics.swap_used = metric(
-        page_file_use(),
-        Unit::Bytes,
-        Source::WindowsPageFile,
-        unix_ms(),
-    );
-
-    // SAFETY: This uses the documented system-wide group selector and takes no pointers.
-    let cores = unsafe { GetActiveProcessorCount(ALL_PROCESSOR_GROUPS) };
-    snapshot.metrics.cpu_logical_cores = metric(
-        (cores > 0).then_some(u64::from(cores)),
+    let logical_cores = || {
+        // SAFETY: This uses the documented system-wide group selector and takes no pointers.
+        let cores = unsafe { GetActiveProcessorCount(ALL_PROCESSOR_GROUPS) };
+        (cores > 0).then_some(u64::from(cores))
+    };
+    metrics.cpu_logical_cores = now(logical_cores, Unit::Count, Source::WINDOWS_SYSTEM_INFO);
+    metrics.cpu_physical_cores = now(
+        device::physical_cores,
         Unit::Count,
-        Source::WindowsSystemInfo,
-        unix_ms(),
+        Source::WINDOWS_SYSTEM_INFO,
     );
     // SAFETY: This function takes no parameters and returns milliseconds since boot.
-    let uptime_seconds = unsafe { GetTickCount64() } / 1000;
-    snapshot.metrics.uptime = Metric::measured(
-        uptime_seconds,
-        Unit::Seconds,
-        Source::WindowsTickCount,
-        unix_ms(),
-    );
+    let uptime = || Some(unsafe { GetTickCount64() } / 1000);
+    metrics.uptime = now(uptime, Unit::Seconds, Source::WINDOWS_TICK_COUNT);
 
     // Last, because the first driver query can take a while and must not delay
-    // the readings above.
-    let watts = nvml.get_or_init(Nvml::open).as_ref().and_then(Nvml::watts);
-    snapshot.metrics.gpu_power = metric(watts, Unit::Watts, Source::WindowsNvml, unix_ms());
-    Ok(snapshot)
+    // the readings above. No other vendor needs the library.
+    let boards = if gpus.iter().any(is_nvidia) {
+        let nvml = nvml.get_or_init(Nvml::open).as_ref();
+        nvml.map_err(Reason::clone).and_then(Nvml::boards)
+    } else {
+        Ok(Vec::new())
+    };
+    let gpus = entries(gpus, *at_ms, &counters, &boards, unix_ms());
+    Ok(Collected {
+        device,
+        metrics,
+        gpus,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_boot_clock_counts_milliseconds_since_the_start_with_sleep() {
+        // SAFETY: This function takes no parameters.
+        let ticks = || unsafe { GetTickCount64() };
+        let before = ticks();
+        let clocks = clocks().unwrap();
+        let after = ticks();
+        // The tick count includes sleep too, and moves in steps of up to 16 ms.
+        assert!((before.saturating_sub(100)..=after + 100).contains(&clocks.boot_ms));
+        assert!(clocks.awake_ms > 0 && clocks.awake_ms <= clocks.boot_ms);
+    }
 }

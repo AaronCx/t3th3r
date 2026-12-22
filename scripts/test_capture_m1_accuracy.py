@@ -15,9 +15,49 @@ import check_m1_accuracy as gate
 import check_windows_timing as timing
 
 
+GPU_READINGS = ("busiest_engine_usage", "vram_used", "vram_total", "temperature")
+
+
 class Terminal(io.StringIO):
     def isatty(self):
         return True
+
+
+def agent_snapshot(platform, metrics, *gpus):
+    """A format 2 snapshot. Nothing but the selected readings may leave it."""
+    secret = {"value": "private-extra", "source": "private-extra"}
+    return {
+        "version": 2, "agent_version": "test-build", "platform": platform, "run_id": "private-extra",
+        "seq": 1, "taken_at_unix_ms": 1700000000000, "boot_ms": 2, "awake_ms": 1,
+        "device": dict.fromkeys(("os_version", "model", "cpu_name", "form_factor"), secret),
+        "metrics": metrics,
+        "gpus": [{"key": f"private-extra-{index}", "name": secret, "metrics": gpu}
+                 for index, gpu in enumerate(gpus)],
+    }
+
+
+def gpu_count(value, at):
+    return {"status": "measured", "unit": "count", "source": "windows_d3dkmt",
+            "observed_at_unix_ms": at, "value": value}
+
+
+def every_metric(snapshot):
+    for metrics in (snapshot["metrics"], *(gpu["metrics"] for gpu in snapshot["gpus"])):
+        yield from metrics.values()
+
+
+def holder(snapshot, name):
+    """The metrics of the first GPU for one of its readings, else those of the machine."""
+    return snapshot["gpus"][0]["metrics"] if name in GPU_READINGS else snapshot["metrics"]
+
+
+def add_second_gpu(snapshot, **values):
+    """Another GPU with other values, read at the same moments."""
+    first = snapshot["gpus"][0]["metrics"]
+    second = {name: dict(first[name], value=value) for name, value in values.items()}
+    snapshot["gpus"].append({"key": "private-extra-second", "name": None, "metrics": second})
+    snapshot["metrics"]["gpu_count"]["value"] = 2
+    return second
 
 
 def session(platform):
@@ -48,17 +88,17 @@ def session(platform):
                     else:
                         lines.extend(["9079869184 B", "16 GiB"])
                 else:
-                    lines.extend([str(reference["gpu_usage"]["value"]), "500 MB", "4 GiB"])
+                    lines.extend([str(reference["busiest_engine_usage"]["value"]), "500 MB", "4 GiB"])
                 metrics = {name: dict(metric) for name, metric in row["agent"].items()}
                 for metric in metrics.values():
                     metric["observed_at_unix_ms"] = start + 1020
                     if "window_start_unix_ms" in metric:
                         metric["window_start_unix_ms"] = start + 20
                 metrics["unselected"] = {"value": "private-extra"}
-                snapshots.append({
-                    "platform": platform, "version": 1, "agent_version": "test-build",
-                    "metrics": metrics,
-                })
+                gpu = {name: metrics.pop(name) for name in GPU_READINGS if name in metrics}
+                if platform == "windows":
+                    metrics["gpu_count"] = gpu_count(1, start + 1020)
+                snapshots.append(agent_snapshot(platform, metrics, *([gpu] if gpu else [])))
     return lines, snapshots, ticks
 
 
@@ -69,13 +109,10 @@ def temperature_session():
         end = 1700000001000 + index * 3000
         ticks.extend([(end - 1000) * 1_000_000, end * 1_000_000])
         lines.extend(["", "", "102"])
-        snapshots.append({
-            "platform": "windows", "version": 1, "agent_version": "private-extra",
-            "metrics": {"temperature": {
-                "status": "measured", "unit": "celsius", "source": "windows_d3dkmt",
-                "observed_at_unix_ms": end, "value": 107.1,
-            }},
-        })
+        snapshots.append(agent_snapshot("windows", {"gpu_count": gpu_count(1, end)}, {"temperature": {
+            "status": "measured", "unit": "celsius", "source": "windows_d3dkmt",
+            "observed_at_unix_ms": end, "value": 107.1,
+        }}))
     return lines, snapshots, ticks
 
 
@@ -109,11 +146,11 @@ class WindowsTimingTests(unittest.TestCase):
         return out.getvalue()
 
     def test_native_probe_checks_both_rate_endpoints_even_on_the_last_trial(self):
-        for name in ("cpu_usage", "gpu_usage"):
+        for name in ("cpu_usage", "busiest_engine_usage"):
             for offset in (250, 251, 270, -1):
                 with self.subTest(name=name, offset=offset):
                     _, snapshots, ticks = session("windows")
-                    last = snapshots[5]["metrics"][name]
+                    last = holder(snapshots[5], name)[name]
                     start = ticks[10] // 1_000_000
                     last.update(window_start_unix_ms=start + offset, observed_at_unix_ms=start + offset + 1000)
                     out = self.probe(snapshots, 0 if offset == 250 else 1)
@@ -122,29 +159,41 @@ class WindowsTimingTests(unittest.TestCase):
                     else:
                         self.assertIn(f"{name} mistimed 1/6", out)
             _, snapshots, ticks = session("windows")
-            snapshots[0]["metrics"][name]["observed_at_unix_ms"] = ticks[1] // 1_000_000 + 251
+            holder(snapshots[0], name)[name]["observed_at_unix_ms"] = ticks[1] // 1_000_000 + 251
             self.probe(snapshots, 1)
 
     def test_native_probe_distinguishes_absent_and_partial_gpu_coverage(self):
         _, snapshots, _ = session("windows")
         for index, snapshot in enumerate(snapshots[:6]):
-            reading = snapshot["metrics"]["gpu_usage"]
-            snapshot["metrics"]["gpu_usage"] = {
+            gpu = snapshot["gpus"][0]["metrics"]
+            gpu["busiest_engine_usage"] = {
                 "status": "unavailable", "source": "windows_pdh", "unit": "percent",
-                "attempted_at_unix_ms": reading["observed_at_unix_ms"],
+                "attempted_at_unix_ms": gpu["busiest_engine_usage"]["observed_at_unix_ms"],
+                "reason": "no_window",
             }
             if index == 0:
                 self.probe(snapshots, 1)
         out = self.probe(snapshots, 0)
         self.assertIn("cpu_usage aligned 6/6", out)
-        self.assertIn("gpu_usage unverified 0/6", out)
+        self.assertIn("busiest_engine_usage unverified 0/6", out)
+        self.assertIn("vram_used aligned 6/6", out)
+
+    def test_native_probe_accepts_a_runner_without_a_gpu(self):
+        _, snapshots, _ = session("windows")
+        for snapshot in snapshots:
+            snapshot["gpus"] = []
+            snapshot["metrics"]["gpu_count"]["value"] = 0
+        out = self.probe(snapshots, 0)
+        self.assertIn("cpu_usage aligned 6/6", out)
+        for name in gate.PANES["windows"]["GPU"]:
+            self.assertIn(f"{name} unverified 0/6", out)
 
     def test_native_probe_enforces_pane_span_and_point_spacing(self):
-        for point_name, rate_name in (("uptime", "cpu_usage"), ("gpu_memory_used", "gpu_usage")):
+        for point_name, rate_name in (("uptime", "cpu_usage"), ("vram_used", "busiest_engine_usage")):
             for span in (500, 501):
                 with self.subTest(point=point_name, span=span):
                     _, snapshots, ticks = session("windows")
-                    metrics = snapshots[0]["metrics"]
+                    metrics = holder(snapshots[0], point_name)
                     end = ticks[1] // 1_000_000
                     metrics[point_name]["observed_at_unix_ms"] = end + 500
                     metrics[rate_name]["observed_at_unix_ms"] = end + 500 - span
@@ -158,13 +207,13 @@ class WindowsTimingTests(unittest.TestCase):
                     ticks[2:4] = [ticks[1], ticks[1] + 1_000_000_000]
                     for index in (0, 1):
                         start = ticks[2 * index] // 1_000_000
-                        metrics = snapshots[index]["metrics"]
-                        for metric in metrics.values():
+                        for metric in every_metric(snapshots[index]):
                             if "observed_at_unix_ms" in metric:
                                 metric["observed_at_unix_ms"] = start + 1000
                             if "window_start_unix_ms" in metric:
                                 metric["window_start_unix_ms"] = start
-                        metrics[point_name]["observed_at_unix_ms"] = ticks[1] // 1_000_000 + 500 + index * gap
+                        point = holder(snapshots[index], point_name)[point_name]
+                        point["observed_at_unix_ms"] = ticks[1] // 1_000_000 + 500 + index * gap
                     self.probe(snapshots, 0 if gap == 750 else 1, ticks)
 
 
@@ -292,9 +341,9 @@ class CaptureTests(unittest.TestCase):
         for value, code in ((96.8, 1), (96.9, 0), (107.1, 0), (107.2, 1)):
             with self.subTest(value=value):
                 lines, snapshots, ticks = temperature_session()
-                snapshots[0]["metrics"]["temperature"]["value"] = value
+                snapshots[0]["gpus"][0]["metrics"]["temperature"]["value"] = value
                 for index, endpoint in ((1, 0.1), (2, 200)):
-                    snapshots[index]["metrics"]["temperature"]["value"] = endpoint
+                    snapshots[index]["gpus"][0]["metrics"]["temperature"]["value"] = endpoint
                     lines[3 + index * 3] = str(endpoint)
                 out, err = self.run_temperature(lines, snapshots, ticks, code)
                 self.assertIn("temperature FAIL" if code else "temperature PASS", out)
@@ -305,25 +354,28 @@ class CaptureTests(unittest.TestCase):
                 self.assertNotIn(str(value), out + err)
 
     def test_temperature_incomplete_preserves_aligned_misses(self):
-        for problem in ("?", "", "unavailable", "unsupported", "skew"):
+        for problem in ("?", "", "unavailable", "second GPU", "skew"):
             with self.subTest(problem=problem):
                 lines, snapshots, ticks = temperature_session()
-                snapshots[0]["metrics"]["temperature"]["value"] = 107.2
-                metric = snapshots[-1]["metrics"]
+                snapshots[0]["gpus"][0]["metrics"]["temperature"]["value"] = 107.2
+                metric = snapshots[-1]["gpus"][0]["metrics"]
                 if problem in ("?", ""):
                     lines[-1] = problem
                 elif problem == "skew":
                     metric["temperature"]["observed_at_unix_ms"] += 501
                 else:
-                    metric["temperature"] = {"status": problem, "unit": "celsius", "source": None}
-                    if problem == "unavailable":
-                        metric["temperature"].update(source="windows_d3dkmt", attempted_at_unix_ms=1700000016000)
+                    if problem == "second GPU":
+                        metric = add_second_gpu(snapshots[-1])
+                    metric["temperature"] = {
+                        "status": "unavailable", "unit": "celsius", "source": "windows_d3dkmt",
+                        "attempted_at_unix_ms": 1700000016000, "reason": "not_present",
+                    }
                 out, _ = self.run_temperature(lines, snapshots, ticks, 3)
                 self.assertIn("temperature INCOMPLETE", out)
                 self.assertIn("idle temperature passed=2 outside_tolerance=1", out)
                 self.assertIn("steady temperature passed=2", out)
-                if problem in ("unavailable", "unsupported"):
-                    self.assertIn(f"{problem}=1", out)
+                if problem in ("unavailable", "second GPU"):
+                    self.assertIn("unavailable=1", out)
                 if problem == "skew":
                     self.assertIn("unaligned=1", out)
 
@@ -335,11 +387,11 @@ class CaptureTests(unittest.TestCase):
                     last_idle = ticks[5] // 1_000_000
                     agent_gap = gap if side == "agent" else 750
                     reference_gap = gap if side == "reference" else 750
-                    snapshots[3]["metrics"]["temperature"]["observed_at_unix_ms"] = last_idle + agent_gap
+                    snapshots[3]["gpus"][0]["metrics"]["temperature"]["observed_at_unix_ms"] = last_idle + agent_gap
                     end = last_idle + reference_gap
                     ticks[6:8] = [(end - 750) * 1_000_000, end * 1_000_000]
                     ticks[0] -= 500_000_000
-                    snapshots[-1]["metrics"]["temperature"]["observed_at_unix_ms"] -= 500
+                    snapshots[-1]["gpus"][0]["metrics"]["temperature"]["observed_at_unix_ms"] -= 500
                     out, _ = self.run_temperature(lines, snapshots, ticks, 3 if gap < 750 else 0)
                     if gap < 750:
                         self.assertIn(f"{side}_too_close=1", out)
@@ -353,9 +405,9 @@ class CaptureTests(unittest.TestCase):
             with self.subTest(fields=fields):
                 lines, snapshots, ticks = temperature_session()
                 if fields is None:
-                    del snapshots[0]["metrics"]["temperature"]
+                    del snapshots[0]["gpus"][0]["metrics"]["temperature"]
                 else:
-                    snapshots[0]["metrics"]["temperature"].update(fields)
+                    snapshots[0]["gpus"][0]["metrics"]["temperature"].update(fields)
                 out, err = self.run_temperature(lines, snapshots, ticks, 2, launches=1)
                 self.assertEqual(out, "")
                 self.assertNotIn("Highest main GPU temperature", err)
@@ -368,9 +420,9 @@ class CaptureTests(unittest.TestCase):
         for side in ("agent", "reference"):
             with self.subTest(side=side):
                 lines, snapshots, ticks = temperature_session()
-                snapshots[0]["metrics"]["temperature"]["value"] = 107.2
+                snapshots[0]["gpus"][0]["metrics"]["temperature"]["value"] = 107.2
                 if side == "agent":
-                    snapshots[-1]["metrics"]["temperature"]["source"] = "private-extra"
+                    snapshots[-1]["gpus"][0]["metrics"]["temperature"]["source"] = "private-extra"
                 else:
                     lines[-1] = "private-extra"
                 out, err = self.run_temperature(lines, snapshots, ticks, code=2)
@@ -407,9 +459,9 @@ class CaptureTests(unittest.TestCase):
 
     def test_windows_core_omits_temperature_and_still_bounds_percentages(self):
         lines, snapshots, ticks = session("windows")
-        temperature = temperature_session()[1][0]["metrics"]["temperature"]
+        temperature = temperature_session()[1][0]["gpus"][0]["metrics"]["temperature"]
         for snapshot in snapshots:
-            snapshot["metrics"]["temperature"] = temperature
+            snapshot["gpus"][0]["metrics"]["temperature"] = temperature
         with tempfile.TemporaryDirectory() as directory:
             folder = Path(directory)
             out, err = self.run_session("windows", lines, snapshots, ticks, folder=folder)
@@ -422,7 +474,7 @@ class CaptureTests(unittest.TestCase):
                       b"107.1" + b"0" * 128):
             with self.subTest(token=token), self.assertRaises(gate.InputError):
                 observer.selected_metrics(payload.replace(b"107.1", token), "windows", "CPU")
-        snapshots[0]["metrics"]["gpu_usage"]["value"] = 100.1
+        snapshots[0]["gpus"][0]["metrics"]["busiest_engine_usage"]["value"] = 100.1
         for pane in ("CPU", "GPU"):
             with self.assertRaises(gate.InputError):
                 observer.selected_metrics(json.dumps(snapshots[0]).encode(), "windows", pane)
@@ -435,7 +487,7 @@ class CaptureTests(unittest.TestCase):
                     self.assertIn("PASS (declared physical evidence)", out)
                     self.assertIn("steady memory_used passed=3", out)
                     if platform == "windows":
-                        self.assertIn("steady gpu_memory_total passed=3", out)
+                        self.assertIn("steady vram_total passed=3", out)
                         self.assertIn("across the same physical GPUs. Exclude software adapters", err)
                         self.assertIn("Busiest adapter percentage? Combined dedicated GPU memory in use? "
                                       "Combined dedicated GPU memory capacity?", err)
@@ -456,7 +508,7 @@ class CaptureTests(unittest.TestCase):
                 self.assertNotIn(b"private-extra", path.read_bytes())
                 with path.open("rb") as file:
                     capture = gate.read_capture(file)
-                self.assertEqual(capture["version"], 3)
+                self.assertEqual(capture["version"], 4)
                 row = capture["samples"][0]
                 self.assertEqual(set(row["agent"]), set(gate.METRICS[platform]))
                 self.assertEqual(row["reference"]["cpu_usage"]["value"], 5)
@@ -466,10 +518,10 @@ class CaptureTests(unittest.TestCase):
                 else:
                     self.assertEqual(row["reference"]["cpu_logical_cores"]["value"], 8)
                     self.assertEqual(row["reference"]["uptime"]["value"], 86400)
-                    self.assertEqual(row["agent"]["gpu_memory_total"], snapshots[6]["metrics"]["gpu_memory_total"])
-                    self.assertEqual(row["reference"]["gpu_memory_total"], {
+                    self.assertEqual(row["agent"]["vram_total"], snapshots[6]["gpus"][0]["metrics"]["vram_total"])
+                    self.assertEqual(row["reference"]["vram_total"], {
                         "value": 4 * 1024**3, "unit": "bytes",
-                        "observed_at_unix_ms": row["reference"]["gpu_usage"]["observed_at_unix_ms"],
+                        "observed_at_unix_ms": row["reference"]["busiest_engine_usage"]["observed_at_unix_ms"],
                     })
                 self.assertNotEqual(row["reference"]["cpu_usage"]["observed_at_unix_ms"],
                                     row["reference"]["memory_used"]["observed_at_unix_ms"])
@@ -480,13 +532,13 @@ class CaptureTests(unittest.TestCase):
     def test_unaligned_and_unavailable_are_retained(self):
         lines, snapshots, ticks = session("windows")
         ticks[1] += 300_000_000
-        snapshots[6]["metrics"]["gpu_usage"] = {
+        snapshots[6]["gpus"][0]["metrics"]["busiest_engine_usage"] = {
             "unit": "percent", "source": "windows_pdh", "status": "unavailable",
-            "attempted_at_unix_ms": 1700000019000,
+            "attempted_at_unix_ms": 1700000019000, "reason": "no_window",
         }
         out, _ = self.run_session("windows", lines, snapshots, ticks, code=3)
         self.assertIn("idle cpu_usage passed=2 outside_tolerance=0 unaligned=1", out)
-        self.assertIn("idle gpu_usage passed=2 outside_tolerance=0 unaligned=0 unavailable=1", out)
+        self.assertIn("idle busiest_engine_usage passed=2 outside_tolerance=0 unaligned=0 unavailable=1", out)
 
     def test_macos_supplemental_metrics_stay_out_of_ui_evidence(self):
         lines, snapshots, ticks = session("macos")
@@ -496,23 +548,21 @@ class CaptureTests(unittest.TestCase):
             metrics["memory_pressure"] = dict(point, unit="level", value=2)
             if index % 2:
                 metrics["gpu_wired_limit"] = dict(point, value=7340032)
-                metrics["gpu_usage"] = dict(metrics["cpu_usage"], source="macos_ioreport", value=73.421)
-                metrics["gpu_power"] = dict(metrics["gpu_usage"], status="estimated", unit="watts", value=12.367)
-                metrics["fan_speed"] = dict(point, unit="rpm", source="macos_smc", value=1739)
+                metrics["system_fan_speed"] = dict(point, unit="rpm", source="macos_smc", value=1739)
+                usage = dict(metrics["cpu_usage"], source="macos_ioreport", value=73.421)
+                gpu = {
+                    "active_residency": usage,
+                    "core_power": dict(usage, status="estimated", unit="watts", value=12.367),
+                }
             else:
-                metrics["gpu_wired_limit"] = {
-                    "unit": "bytes", "source": "macos_sysctl", "status": "unavailable",
-                    "reason": "system_default", "attempted_at_unix_ms": point["observed_at_unix_ms"],
-                }
-                metrics["gpu_usage"] = {
-                    "unit": "percent", "source": "macos_ioreport", "status": "unavailable",
-                    "attempted_at_unix_ms": point["observed_at_unix_ms"],
-                }
-                metrics["gpu_power"] = dict(metrics["gpu_usage"], unit="watts")
-                metrics["fan_speed"] = {
-                    "unit": "rpm", "source": "macos_smc", "status": "unavailable",
-                    "attempted_at_unix_ms": point["observed_at_unix_ms"],
-                }
+                missing = {"status": "unavailable", "attempted_at_unix_ms": point["observed_at_unix_ms"]}
+                metrics["gpu_wired_limit"] = dict(
+                    missing, unit="bytes", source="macos_sysctl", reason="system_default")
+                metrics["system_fan_speed"] = dict(
+                    missing, unit="rpm", source="macos_smc", reason="read_failed")
+                gpu = {name: dict(missing, unit=unit, source="macos_ioreport", reason="no_window")
+                       for name, unit in (("active_residency", "percent"), ("core_power", "watts"))}
+            snapshot["gpus"] = [{"key": "apple", "name": None, "metrics": gpu}]
         with tempfile.TemporaryDirectory() as directory, patch.object(observer, "uuid4") as unique:
             # The printed filename must never randomly contain a tested RPM.
             unique.return_value.hex = "a" * 32
@@ -521,13 +571,13 @@ class CaptureTests(unittest.TestCase):
             path, = folder.glob("m1-macos-*.json")
             saved = path.read_text(encoding="utf-8")
             capture = json.loads(saved)
-            self.assertEqual(capture["version"], 3)
+            self.assertEqual(capture["version"], 4)
             for sample in capture["samples"]:
                 for side in ("agent", "reference"):
                     self.assertEqual(set(sample[side]), {"cpu_usage", "memory_total", "memory_used", "swap_used"})
             for text in (saved, out, err):
                 for field in ("memory_pressure", "gpu_wired_limit", "system_default", "7340032",
-                              "gpu_usage", "macos_ioreport", "73.421", "gpu_power", "watts", "12.367",
+                              "active_residency", "macos_ioreport", "73.421", "core_power", "watts", "12.367",
                               "fan_speed", "macos_smc", "rpm", "1739"):
                     self.assertNotIn(field, text)
 
@@ -535,11 +585,11 @@ class CaptureTests(unittest.TestCase):
         lines, snapshots, ticks = session("windows")
         first_capacity = lines.index("4 GiB")
         lines[first_capacity - 1:first_capacity + 1] = ["0 B", "0 B"]
-        readings = snapshots[6]["metrics"]
-        readings["gpu_memory_total"]["value"] = 0
-        readings["gpu_memory_used"]["value"] = 0
+        readings = snapshots[6]["gpus"][0]["metrics"]
+        readings["vram_total"]["value"] = 0
+        readings["vram_used"]["value"] = 0
         out, _ = self.run_session("windows", lines, snapshots, ticks)
-        line = next(line for line in out.splitlines() if line.startswith("idle gpu_memory_total "))
+        line = next(line for line in out.splitlines() if line.startswith("idle vram_total "))
         self.assertIn("passed=3 outside_tolerance=0", line)
         self.assertIn("zero_references=1 zero_mismatches=0 max_skew_ms=20", line)
 
@@ -548,16 +598,16 @@ class CaptureTests(unittest.TestCase):
             with self.subTest(problem=problem), tempfile.TemporaryDirectory() as directory:
                 folder = Path(directory)
                 lines, snapshots, ticks = session("windows")
-                readings = snapshots[6]["metrics"]
+                readings = snapshots[6]["gpus"][0]["metrics"]
                 if problem == "missing":
-                    del readings["gpu_memory_total"]
-                    expected = "expected a local v1 snapshot with the required metrics"
+                    del readings["vram_total"]
+                    expected = "expected a local v2 snapshot with the required metrics"
                 elif problem == "source":
-                    readings["gpu_memory_total"]["source"] = "private-extra"
+                    readings["vram_total"]["source"] = "private-extra"
                     expected = "unexpected agent metric unit or source"
                 else:
                     if problem == "agent_bounds":
-                        readings["gpu_memory_total"]["value"] = 0
+                        readings["vram_total"]["value"] = 0
                     else:
                         lines[lines.index("4 GiB")] = "499 MB"
                     expected = "inconsistent dedicated GPU memory readings"
@@ -565,6 +615,86 @@ class CaptureTests(unittest.TestCase):
                 self.assertEqual(out, "")
                 self.assertIn(expected, err)
                 self.assertEqual(list(folder.iterdir()), [])
+
+    def test_two_gpus_are_compared_with_one_combined_number(self):
+        lines, snapshots, ticks = session("windows")
+        # Task Manager still shows the same sums and the same busiest GPU.
+        for snapshot in snapshots:
+            first = snapshot["gpus"][0]["metrics"]
+            usage, used = first["busiest_engine_usage"]["value"], first["vram_used"]["value"]
+            add_second_gpu(snapshot, busiest_engine_usage=usage, vram_used=used - 1000, vram_total=3 * 1024**3)
+            first["busiest_engine_usage"]["value"] = 0
+            first["vram_used"]["value"] = 1000
+            first["vram_total"]["value"] = 1024**3
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            out, _ = self.run_session("windows", lines, snapshots, ticks, folder=folder)
+            path, = folder.glob("m1-windows-*.json")
+            self.assertNotIn(b"private-extra", path.read_bytes())
+        self.assertEqual(out, self.run_session("windows", *session("windows"))[0])
+
+    def test_combined_gpu_readings_need_every_gpu(self):
+        def combined(snapshot, names=GPU_READINGS):
+            return observer.snapshot_metrics(json.dumps(snapshot).encode(), "windows", names)
+
+        def two_gpus():
+            snapshot = session("windows")[1][6]
+            gpu = snapshot["gpus"][0]["metrics"]
+            gpu["temperature"] = temperature_session()[1][0]["gpus"][0]["metrics"]["temperature"]
+            for name, value in (("busiest_engine_usage", 12.5), ("vram_used", 7), ("vram_total", 100)):
+                gpu[name]["value"] = value
+            return snapshot, add_second_gpu(
+                snapshot, busiest_engine_usage=30, vram_used=5, vram_total=0, temperature=40.5)
+
+        snapshot, second = two_gpus()
+        first = snapshot["gpus"][0]["metrics"]
+        expected = {"busiest_engine_usage": 30, "vram_used": 12, "vram_total": 100, "temperature": 107.1}
+        self.assertEqual({name: float(metric["value"]) for name, metric in combined(snapshot).items()}, expected)
+        self.assertEqual(combined(snapshot)["vram_used"], dict(first["vram_used"], value=12))
+
+        # One GPU without a value could be the busiest one, and it is missing in a sum.
+        for name in GPU_READINGS:
+            for gpu in (first, second):
+                with self.subTest(name=name, first=gpu is first):
+                    value = gpu[name]
+                    gpu[name] = {
+                        "status": "unavailable", "unit": value["unit"], "source": value["source"],
+                        "attempted_at_unix_ms": 1700000000000, "reason": "incomplete",
+                    }
+                    readings = combined(snapshot)
+                    self.assertEqual(readings.pop(name), gpu[name])
+                    self.assertEqual({metric["status"] for metric in readings.values()}, {"measured"})
+                    del gpu[name]
+                    with self.assertRaisesRegex(gate.InputError, "with the required metrics"):
+                        combined(snapshot)
+                    gpu[name] = value
+
+        # The same holds for a GPU that the agent could not list, and without any GPU.
+        listed = snapshot["metrics"]["gpu_count"]
+        snapshot["metrics"]["gpu_count"] = {
+            "status": "unavailable", "unit": "count", "source": "windows_d3dkmt",
+            "attempted_at_unix_ms": 1700000000000, "reason": "incomplete",
+        }
+        no_gpu = dict(snapshot, gpus=[], metrics={"gpu_count": dict(listed, value=0)})
+        for incomplete, reason in ((snapshot, "incomplete"), (no_gpu, "not_present")):
+            for name, metric in combined(incomplete).items():
+                with self.subTest(name=name, reason=reason):
+                    self.assertEqual(gate.parse_agent_metric(metric, "windows", name), ("unavailable", None))
+                    self.assertEqual(metric["reason"], reason)
+
+        # A snapshot that contradicts itself is invalid.
+        for problem in ("count", "no count", "time", "source"):
+            with self.subTest(problem=problem), self.assertRaises(gate.InputError):
+                snapshot, second = two_gpus()
+                if problem == "count":
+                    snapshot["metrics"]["gpu_count"]["value"] = 1
+                elif problem == "no count":
+                    del snapshot["metrics"]["gpu_count"]
+                elif problem == "time":
+                    second["vram_used"]["observed_at_unix_ms"] += 1
+                else:
+                    second["vram_used"]["source"] = "private-extra"
+                combined(snapshot)
 
     def test_reject_checkout_directory_before_launch(self):
         for folder in (observer.ROOT, observer.ROOT / "scripts"):
@@ -627,8 +757,8 @@ class CaptureTests(unittest.TestCase):
         agent.__enter__.return_value = agent
         agent.wait.return_value = agent.poll.return_value = 0
         agent.stdout.read.return_value = (
-            b'{"version":1,"platform":"macos","agent_version":"test","metrics":{"cpu_usage":'
-            + nested + b"}}"
+            json.dumps(agent_snapshot("macos", {"cpu_usage": "nested"})).encode()
+            .replace(b'"nested"', nested)
         )
         with (
             tempfile.TemporaryDirectory() as directory,
@@ -656,15 +786,20 @@ class CaptureTests(unittest.TestCase):
         for bad in (
             b"\xff", b"[]", b"{}" * (observer.MAX_SNAPSHOT_BYTES // 2 + 1),
             sample.replace(b'"macos"', b'"windows"'),
-            sample.replace(b'"version": 1', b'"version": true'),
-            sample.replace(b'"version": 1', b'"version": 3'),
-            sample.replace(b'"version": 1', b'"version": 1, "version": 1'),
+            sample.replace(b'"version": 2', b'"version": true'),
+            sample.replace(b'"version": 2', b'"version": 1'),
+            sample.replace(b'"version": 2', b'"version": 3'),
+            sample.replace(b'"version": 2', b'"version": 2, "version": 2'),
+            sample.replace(b'"gpus": []', b'"gpus": {}'),
+            sample.replace(b'"gpus": []', b'"gpus": [1]'),
+            sample.replace(b'"gpus": []', b'"gpus": [], "future": 1'),
             sample.replace(b'"test-build"', b'null'),
             sample.replace(b'"test-build"', b'""'),
             sample.replace(b'"cpu_usage"', b'"missing"'),
             sample.replace(b"5.25", b"NaN"),
             sample.replace(b"5.25", b"5.2500000000000000001"),
         ):
+            self.assertNotEqual(bad, sample)
             with self.assertRaises(gate.InputError):
                 observer.selected_metrics(bad, "macos", "CPU")
 
@@ -873,8 +1008,8 @@ class CaptureTests(unittest.TestCase):
                 ):
                     selected, reference = observer.observe("windows", pane)
                 names = gate.PANES["windows"][pane]
-                self.assertEqual(selected, {name: snapshots[index]["metrics"][name] for name in names})
-                usage_name = f"{pane.lower()}_usage"
+                self.assertEqual(selected, {name: holder(snapshots[index], name)[name] for name in names})
+                usage_name = names[0]
                 usage = reference[usage_name]
                 self.assertEqual((usage["window_start_unix_ms"], usage["observed_at_unix_ms"]), (start, end))
                 for name in set(names) - {usage_name}:
@@ -1111,8 +1246,8 @@ else:
                         observer.observe("windows", pane)
                 else:
                     selected, reference = observer.observe("windows", pane)
-                    name = f"{pane.lower()}_usage"
-                    self.assertEqual(selected[name], snapshots[0]["metrics"][name])
+                    name = gate.PANES["windows"][pane][0]
+                    self.assertEqual(selected[name], holder(snapshots[0], name)[name])
                     self.assertEqual(reference[name]["observed_at_unix_ms"], 1700000001000)
                 self.assertEqual(mark.call_count, 0 if mode == "partial readiness" else 2)
                 self.assertIsNotNone(child.returncode)

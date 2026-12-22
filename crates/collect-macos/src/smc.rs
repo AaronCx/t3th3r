@@ -9,6 +9,7 @@ mod iokit;
 pub(crate) use iokit::{fan_speed, system_power, temperature};
 
 use std::mem::size_of;
+use t3th3r_proto::v2::Reason;
 
 const INFO: u8 = 9;
 const READ: u8 = 5;
@@ -45,15 +46,16 @@ enum Chip {
 }
 
 impl Chip {
-    /// Match the whole name with its final zero byte. Longer names, such as
-    /// the Pro and Max chips, have other sensors.
-    fn from_brand(brand: &[u8; 9]) -> Option<Self> {
-        match brand {
-            b"Apple M1\0" => Some(Self::M1),
-            b"Apple M2\0" => Some(Self::M2),
-            b"Apple M3\0" => Some(Self::M3),
-            b"Apple M4\0" => Some(Self::M4),
-            _ => None,
+    /// Match the whole name. Longer names, such as the Pro and Max chips, have
+    /// other sensors. A name that could not be read says nothing about the chip.
+    fn known(name: Option<&str>) -> Option<Result<Self, Reason>> {
+        match name {
+            Some("Apple M1") => Some(Ok(Self::M1)),
+            Some("Apple M2") => Some(Ok(Self::M2)),
+            Some("Apple M3") => Some(Ok(Self::M3)),
+            Some("Apple M4") => Some(Ok(Self::M4)),
+            Some(_) => None,
+            None => Some(Err(Reason::READ_FAILED)),
         }
     }
 
@@ -129,16 +131,21 @@ impl Field {
     }
 }
 
-fn maximum_rpm(exchange: &mut Exchange<'_>) -> Option<u64> {
-    let count = Field::Count.read(exchange)?[0];
-    // No maximum exists on fanless hardware. One decimal index per fan.
-    if !(1..=10).contains(&count) {
-        return None;
+/// None on a Mac without a fan, which has no maximum.
+fn maximum_rpm(exchange: &mut Exchange<'_>) -> Result<Option<u64>, Reason> {
+    let [count, ..] = Field::Count.read(exchange).ok_or(Reason::READ_FAILED)?;
+    if count == 0 {
+        return Ok(None);
+    }
+    // One decimal index per fan.
+    if count > 10 {
+        return Err(Reason::OUT_OF_RANGE);
     }
     let mut peak = 0.0_f32;
     for n in 0..count {
-        let max = f32::from_le_bytes(Field::Maximum(n).read(exchange)?);
-        let actual = f32::from_le_bytes(Field::Actual(n).read(exchange)?);
+        let mut read = |field: Field| field.read(exchange).ok_or(Reason::INCOMPLETE);
+        let max = f32::from_le_bytes(read(Field::Maximum(n))?);
+        let actual = f32::from_le_bytes(read(Field::Actual(n))?);
         // An outer sanity bound also catches a malformed advertised maximum.
         // The rated maximum is a target that a fan at full speed can overshoot,
         // so leave 10% of headroom.
@@ -147,35 +154,45 @@ fn maximum_rpm(exchange: &mut Exchange<'_>) -> Option<u64> {
         if !(1.0..=bound).contains(&max)
             || (actual != 0.0 && !(0.5..=bound.min(max * 1.1)).contains(&actual))
         {
-            return None;
+            return Err(Reason::OUT_OF_RANGE);
         }
         peak = peak.max(actual);
     }
-    (Field::Count.read(exchange)?[0] == count).then(|| peak.round() as u64)
+    match Field::Count.read(exchange) {
+        Some([last, ..]) if last == count => Ok(Some(peak.round() as u64)),
+        _ => Err(Reason::INCOMPLETE),
+    }
 }
 
 // Linux names PSTR "Total System Power" on every Apple Silicon Mac:
 // arch/arm64/boot/dts/apple/hwmon-common.dtsi. A running Mac always draws
 // power, so zero is a failed read. The upper bound is a broad data check.
-fn system_watts(exchange: &mut Exchange<'_>) -> Option<f64> {
-    let watts = f32::from_le_bytes(Field::SystemPower.read(exchange)?);
+fn system_watts(exchange: &mut Exchange<'_>) -> Result<f64, Reason> {
+    let watts = Field::SystemPower
+        .read(exchange)
+        .ok_or(Reason::READ_FAILED)?;
+    let watts = f32::from_le_bytes(watts);
     (0.01..=2000.0)
         .contains(&watts)
         .then(|| (f64::from(watts) * 1000.0).round() / 1000.0)
+        .ok_or(Reason::OUT_OF_RANGE)
 }
 
-fn hottest_die(chip: Chip, exchange: &mut Exchange<'_>) -> Option<f64> {
+fn hottest_die(chip: Chip, exchange: &mut Exchange<'_>) -> Result<f64, Reason> {
     let mut peak = 0.0_f32;
     for n in 0..chip.die_sensors().len() {
-        let celsius = f32::from_le_bytes(Field::Die(chip, n).read(exchange)?);
+        let sensor = Field::Die(chip, n).read(exchange);
+        let celsius = f32::from_le_bytes(sensor.ok_or(Reason::INCOMPLETE)?);
         // A sensor reads exactly zero while its part of the chip has no power.
         // Any other value outside the exported range could hide the peak.
         if celsius != 0.0 && !(0.1..=200.0).contains(&celsius) {
-            return None;
+            return Err(Reason::OUT_OF_RANGE);
         }
         peak = peak.max(celsius);
     }
-    (peak > 0.0).then(|| (f64::from(peak) * 10.0).round() / 10.0)
+    (peak > 0.0)
+        .then(|| (f64::from(peak) * 10.0).round() / 10.0)
+        .ok_or(Reason::READ_FAILED)
 }
 
 #[cfg(test)]

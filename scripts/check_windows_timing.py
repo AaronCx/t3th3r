@@ -84,7 +84,7 @@ def verify():
         raise gate.InputError("measurement outside the timing limits")
     if any(counts[name] != TRIALS for name in PANES["CPU"]):
         raise gate.InputError("incomplete CPU coverage")
-    if 0 < counts["gpu_usage"] < TRIALS:
+    if 0 < counts["busiest_engine_usage"] < TRIALS:
         raise gate.InputError("partial GPU rate coverage")
 
 
