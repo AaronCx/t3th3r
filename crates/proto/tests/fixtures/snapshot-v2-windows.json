@@ -1,0 +1,195 @@
+{
+  "version": 2,
+  "agent_version": "0.1.0",
+  "platform": "windows",
+  "run_id": "00000000000000000000000000000002",
+  "seq": 1,
+  "taken_at_unix_ms": 1700000000000,
+  "boot_ms": 7200456,
+  "awake_ms": 7200456,
+  "device": {
+    "os_version": {
+      "value": "11",
+      "source": "windows_system_info"
+    },
+    "model": null,
+    "cpu_name": {
+      "value": "Example CPU",
+      "source": "windows_system_info"
+    },
+    "form_factor": {
+      "value": "desktop",
+      "source": "windows_system_info"
+    }
+  },
+  "metrics": {
+    "cpu_usage": {
+      "status": "measured",
+      "value": 33.3,
+      "unit": "percent",
+      "source": "windows_pdh",
+      "observed_at_unix_ms": 1699999999988,
+      "window_start_unix_ms": 1699999998988
+    },
+    "cpu_logical_cores": {
+      "status": "measured",
+      "value": 16,
+      "unit": "count",
+      "source": "windows_system_info",
+      "observed_at_unix_ms": 1700000000000
+    },
+    "cpu_physical_cores": {
+      "status": "measured",
+      "value": 8,
+      "unit": "count",
+      "source": "windows_system_info",
+      "observed_at_unix_ms": 1700000000000
+    },
+    "cpu_power": {
+      "status": "unavailable",
+      "unit": "watts",
+      "source": "windows_pdh",
+      "attempted_at_unix_ms": 1700000000000,
+      "reason": "no_window"
+    },
+    "memory_total": {
+      "status": "measured",
+      "value": 34359734272,
+      "unit": "bytes",
+      "source": "windows_memory",
+      "observed_at_unix_ms": 1700000000000
+    },
+    "memory_used": {
+      "status": "measured",
+      "value": 17179869184,
+      "unit": "bytes",
+      "source": "windows_memory",
+      "observed_at_unix_ms": 1700000000000
+    },
+    "uptime": {
+      "status": "measured",
+      "value": 7200,
+      "unit": "seconds",
+      "source": "windows_tick_count",
+      "observed_at_unix_ms": 1700000000000
+    },
+    "gpu_count": {
+      "status": "measured",
+      "value": 2,
+      "unit": "count",
+      "source": "windows_d3dkmt",
+      "observed_at_unix_ms": 1700000000000
+    },
+    "processor_power": {
+      "status": "estimated",
+      "value": 65.4321,
+      "unit": "watts",
+      "source": "windows_pdh",
+      "observed_at_unix_ms": 1699999999988,
+      "window_start_unix_ms": 1699999998988
+    },
+    "page_file_used": {
+      "status": "measured",
+      "value": 0,
+      "unit": "bytes",
+      "source": "windows_page_file",
+      "observed_at_unix_ms": 1700000000000
+    }
+  },
+  "gpus": [
+    {
+      "key": "0000:01:00.0",
+      "name": {
+        "value": "Example GPU",
+        "source": "windows_d3dkmt"
+      },
+      "metrics": {
+        "busiest_engine_usage": {
+          "status": "measured",
+          "value": 98.7,
+          "unit": "percent",
+          "source": "windows_pdh",
+          "observed_at_unix_ms": 1699999999988,
+          "window_start_unix_ms": 1699999998988
+        },
+        "vram_used": {
+          "status": "measured",
+          "value": 5368709120,
+          "unit": "bytes",
+          "source": "windows_pdh",
+          "observed_at_unix_ms": 1700000000000
+        },
+        "vram_total": {
+          "status": "measured",
+          "value": 8589934592,
+          "unit": "bytes",
+          "source": "windows_d3dkmt",
+          "observed_at_unix_ms": 1700000000000
+        },
+        "temperature": {
+          "status": "measured",
+          "value": 65.7,
+          "unit": "celsius",
+          "source": "windows_d3dkmt",
+          "observed_at_unix_ms": 1700000000000
+        },
+        "fan_speed": {
+          "status": "measured",
+          "value": 1200,
+          "unit": "rpm",
+          "source": "windows_d3dkmt",
+          "observed_at_unix_ms": 1700000000000
+        },
+        "board_power": {
+          "status": "measured",
+          "value": 120.125,
+          "unit": "watts",
+          "source": "windows_nvml",
+          "observed_at_unix_ms": 1700000000000
+        }
+      }
+    },
+    {
+      "key": "0000:00:02.0",
+      "name": null,
+      "metrics": {
+        "busiest_engine_usage": {
+          "status": "measured",
+          "value": 0.0,
+          "unit": "percent",
+          "source": "windows_pdh",
+          "observed_at_unix_ms": 1699999999988,
+          "window_start_unix_ms": 1699999998988
+        },
+        "vram_used": {
+          "status": "measured",
+          "value": 0,
+          "unit": "bytes",
+          "source": "windows_pdh",
+          "observed_at_unix_ms": 1700000000000
+        },
+        "vram_total": {
+          "status": "measured",
+          "value": 0,
+          "unit": "bytes",
+          "source": "windows_d3dkmt",
+          "observed_at_unix_ms": 1700000000000
+        },
+        "temperature": {
+          "status": "unavailable",
+          "unit": "celsius",
+          "source": "windows_d3dkmt",
+          "attempted_at_unix_ms": 1700000000000,
+          "reason": "not_present"
+        },
+        "fan_speed": {
+          "status": "unavailable",
+          "unit": "rpm",
+          "source": "windows_d3dkmt",
+          "attempted_at_unix_ms": 1700000000000,
+          "reason": "not_present"
+        }
+      }
+    }
+  ]
+}

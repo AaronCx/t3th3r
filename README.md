@@ -1,6 +1,6 @@
 # T3TH3R
 
-T3TH3R is an [MIT-licensed](LICENSE), local-first fleet monitor for people running models on their own machines. **The current M1 build is a read-only Rust agent for one machine.** It prints hardware readings as JSON on macOS and Windows. The agent runs in the foreground without a hub, network access or elevated privileges.
+T3TH3R is an [MIT-licensed](LICENSE), local-first fleet monitor for people running models on their own machines. **The current build is a read-only Rust agent for one machine.** It prints hardware readings as JSON on macOS and Windows. The agent runs in the foreground without a hub, network access or elevated privileges.
 
 | Reading | macOS | Windows |
 | --- | --- | --- |
@@ -189,15 +189,16 @@ cargo test --offline --locked --workspace -j 1 -- --test-threads=1
 python3 -B -m unittest discover -s scripts
 python3 -B scripts/check_blocked_sources.py
 node scripts/check_snapshot_schema.cjs
+cargo run --offline --locked -q -j 1 -p t3th3r-proto --example schema_v2 | node scripts/check_snapshot_v2_schema.cjs
 ```
 
-The Python tests cover the observer and offline comparison tools using synthetic captures. The blocked-source check reads every file Git tracks, and every new file it does not ignore, and looks for known private-backend, stored-credential, browser-session and terminal-scraping references. It leaves out only itself and its own test. The schema check validates a native snapshot and synthetic examples. On the hosted Mac it also requires measured CPU usage, physical RAM and swap, and a reading for RAM used. Windows CI also checks GDI32 declarations against the installed x64 Windows SDK, runs WDDM enumeration and [checks live PDH timestamps](docs/m1-accuracy.md#windows-pdh-timestamps) against the CLI process lifetime. That timing test requires measured CPU usage and checks GPU readings when available. Enumeration can succeed without exposing an eligible GPU.
+The Python tests cover the observer and offline comparison tools using synthetic captures. The blocked-source check reads every file Git tracks, and every new file it does not ignore, and looks for known private-backend, stored-credential, browser-session and terminal-scraping references. It leaves out only itself and its own test. The first schema check validates a native snapshot and synthetic examples, the second one the two examples of format 2. On the hosted Mac the first one also requires measured CPU usage, physical RAM and swap, and a reading for RAM used. Windows CI also checks GDI32 declarations against the installed x64 Windows SDK, runs WDDM enumeration and [checks live PDH timestamps](docs/m1-accuracy.md#windows-pdh-timestamps) against the CLI process lifetime. That timing test requires measured CPU usage and checks GPU readings when available. Enumeration can succeed without exposing an eligible GPU.
 
 ## M1 accuracy
 
-The goal is **within 5% of the corresponding UI readings, plus half of the last digit the UI shows,** on both macOS and Windows. The average difference in each scenario must also be within 5% or half of that digit, whichever is larger. For Windows RAM used and GPU memory a whole digit counts instead of half, because two rounded numbers can be behind one reading. The report shows the average with its sign. The [M1 accuracy procedure](docs/m1-accuracy.md) covers the one-terminal observer, aligned idle and steady samples, equivalent UI definitions and offline replay. Synthetic fixtures, CI and resource checks cannot establish physical accuracy.
+The checker wants every reading to be **within 5% of the corresponding UI reading, plus half of the last digit the UI shows,** on both macOS and Windows. The average difference in each scenario must also be within 5% or half of that digit, whichever is larger. For Windows RAM used and GPU memory a whole digit counts instead of half, because two rounded numbers can be behind one reading. The report shows the average with its sign. The [M1 accuracy procedure](docs/m1-accuracy.md) covers the one-terminal observer, aligned idle and steady samples, equivalent UI definitions and offline replay. Synthetic fixtures, CI and resource checks cannot establish physical accuracy.
 
-**Result in December 2026: the averages were within the limit in all five recordings. The strict rule for every single reading was not met.** On both systems a script read the numbers from the UI while the agent ran. This was not a run of the checker described below. The table shows the average difference, agent minus UI, over the same moments. For Windows it assumes that Task Manager shows a number half a second late. The averages are within the limit for any delay from 0 to 1 second.
+**Result in December 2026: the averages were within the limit in all five recordings. The owner accepted them as the M1 gate on 2026-12-21, so M1 is finished.** The checker’s stricter rule for every single reading was not met. The checker stays as it is for later checks. On both systems a script read the numbers from the UI while the agent ran. This was not a run of the checker described below. The table shows the average difference, agent minus UI, over the same moments. For Windows it assumes that Task Manager shows a number half a second late. The averages are within the limit for any delay from 0 to 1 second.
 
 | Reading | Mac with M1, quiet | Mac with M1, busy | Windows PC, quiet (earlier build) | Windows PC, half busy | Windows PC, busy |
 | --- | --- | --- | --- | --- | --- |
@@ -223,7 +224,9 @@ On Windows, run `py -3.12 -B scripts/capture_m1_accuracy.py --gpu-temperature` s
 
 ## What’s next
 
-The next step is a hub with one dashboard for several machines. Linux collectors and adapters for oMLX, LM Studio, llama.cpp, Ollama and vLLM follow. Other planned work includes optional local inference routing, vendor API spending and electricity cost estimates where measured power and throughput are available. The standalone agent has no provider or account integration. Planned subscription readings would use documented Claude Code and Codex interfaces. A versioned API for optional consumers is planned for M5.
+M1, the agent for one machine, is finished, and work on M2, a hub with one dashboard for several machines, has started. The agent still prints snapshot format 1 (v1). The types of format 2 are in `crates/proto`, but nothing uses them yet.
+
+Linux collectors and adapters for oMLX, LM Studio, llama.cpp, Ollama and vLLM follow. Other planned work includes optional local inference routing, vendor API spending and electricity cost estimates where measured power and throughput are available. The standalone agent has no provider or account integration. Planned subscription readings would use documented Claude Code and Codex interfaces. A versioned API for optional consumers is planned for M5.
 
 ## Prior art
 

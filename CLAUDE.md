@@ -15,9 +15,10 @@ cargo test --offline --locked --workspace -j 1 -- --test-threads=1
 python3 -B -m unittest discover -s scripts
 python3 -B scripts/check_blocked_sources.py
 node scripts/check_snapshot_schema.cjs
+cargo run --offline --locked -q -j 1 -p t3th3r-proto --example schema_v2 | node scripts/check_snapshot_v2_schema.cjs
 ```
 
-The schema check runs the debug binary, so build first. The [CI workflow](.github/workflows/ci.yml) runs the same checks, most of them on macOS, Windows and Linux, and adds a few that need Windows.
+The first schema check runs the debug binary, so build first. The second one checks snapshot format 2. The [CI workflow](.github/workflows/ci.yml) runs the same checks, most of them on macOS, Windows and Linux, and adds a few that need Windows.
 
 ## Fixed rules
 
