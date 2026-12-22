@@ -4,11 +4,16 @@ use std::process::ExitCode;
 use std::time::Instant;
 use t3th3r_proto::v2::{Collector, schema};
 
+#[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
+mod background;
 mod sampling;
 
 const MAX_SAMPLES: u16 = 3600;
 const USAGE: &str = "Usage: t3th3r agent --once --json
        t3th3r agent --count N --json  (1 to 3600 samples)
+       t3th3r agent run
+       t3th3r agent install
+       t3th3r agent uninstall
        t3th3r schema";
 #[cfg(windows)]
 const MARK_USAGE: &str =
@@ -55,9 +60,21 @@ fn print_samples(
     ready: impl FnOnce(),
 ) -> Result<(), &'static str> {
     let mut out = io::stdout().lock();
-    let print = |snapshot| write_json(&mut out, &snapshot);
+    let print = |event: sampling::Event| match event {
+        sampling::Event::Sample(snapshot) => write_json(&mut out, &snapshot),
+        _ => Ok(()),
+    };
+    let numbers = 1..=count.into();
     let wait = std::thread::sleep;
-    sampling::run(collector, count, ready, Instant::now, wait, print)
+    sampling::run(
+        collector,
+        numbers,
+        ready,
+        Instant::now,
+        wait,
+        || false,
+        print,
+    )
 }
 
 fn usage_error() -> ExitCode {
@@ -117,6 +134,35 @@ fn main() -> ExitCode {
                     std::process::exit(1);
                 }
             })
+        }
+        [mode, command]
+            if mode == "agent"
+                && ["run", "install", "uninstall"]
+                    .iter()
+                    .any(|name| command == name) =>
+        {
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            if command == "run" {
+                background::run(background::AGENT, &mut NativeCollector::default())
+            } else {
+                let done = if command == "install" {
+                    background::install::install(background::AGENT)
+                } else {
+                    background::install::uninstall(background::AGENT)
+                };
+                match done {
+                    Ok(text) => writeln!(io::stdout().lock(), "{text}").map_err(|_| NO_OUTPUT),
+                    Err(problem) => {
+                        eprintln!("{problem}");
+                        return ExitCode::FAILURE;
+                    }
+                }
+            }
+            #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+            {
+                eprintln!("This command works only on macOS and Windows so far.");
+                return ExitCode::from(2);
+            }
         }
         [mode, options @ ..] if mode == "agent" => {
             let Some(count) = sample_count(options) else {

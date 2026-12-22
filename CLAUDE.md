@@ -17,7 +17,7 @@ python3 -B scripts/check_blocked_sources.py
 node scripts/check_snapshot_schema.cjs
 ```
 
-The schema check runs the debug binary, so build first. The [CI workflow](.github/workflows/ci.yml) runs the same checks, most of them on macOS, Windows and Linux, and adds a few that need Windows.
+The schema check runs the debug binary, so build first. The [CI workflow](.github/workflows/ci.yml) runs the same checks, most of them on macOS, Windows and Linux. It adds a few that need Windows, and a real install of the background agent on macOS and Windows.
 
 ## Fixed rules
 
