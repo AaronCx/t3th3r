@@ -1,19 +1,23 @@
 //! Where each role keeps its files.
 
-use std::fs::{DirBuilder, OpenOptions};
-use std::io;
+use std::fs::{self, DirBuilder, File, OpenOptions};
+use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
 /// Every name contains the role, so that one role can be replaced or removed without the other.
 pub struct Files {
     pub program: PathBuf,
-    /// The folder of the next three.
+    /// The folder of the next five.
     pub data: PathBuf,
     pub lock: PathBuf,
     /// Only the hub has one.
     pub database: PathBuf,
     /// The agent takes no samples while this file exists.
     pub pause: PathBuf,
+    /// Only a paired agent has this and the next one. This is the ID that the hub knows it by.
+    pub node: PathBuf,
+    /// Where the hub is, and the token for it.
+    pub token: PathBuf,
     pub log: PathBuf,
     /// The name of the job: its label on a Mac, its task on Windows.
     pub job: String,
@@ -44,6 +48,8 @@ impl Files {
             lock: data.join(format!("{role}.lock")),
             database: data.join(format!("{role}.db")),
             pause: data.join(format!("{role}.pause")),
+            node: data.join(format!("{role}.node")),
+            token: data.join(format!("{role}.token")),
             log: logs.join(format!("{role}.log")),
             data,
             job,
@@ -82,19 +88,59 @@ pub fn private_file() -> OpenOptions {
     options
 }
 
+/// A new file beside another one, whose place it takes in one step. So nobody ever reads half of
+/// it, and only this user can read it. If it does not get that far, it goes away.
+pub struct Replacement {
+    file: PathBuf,
+    new: PathBuf,
+    open: File,
+}
+
+impl Replacement {
+    /// The folder must be there. Only one process at a time may do this.
+    pub fn new(file: &Path) -> io::Result<Self> {
+        let new = file.with_added_extension("new");
+        // A command that was killed can have left one. It could have other rights or be a link.
+        match fs::remove_file(&new) {
+            Err(error) if error.kind() != ErrorKind::NotFound => return Err(error),
+            _ => {}
+        }
+        let open = private_file().write(true).create_new(true).open(&new)?;
+        let file = file.into();
+        Ok(Self { file, new, open })
+    }
+
+    pub fn finish(mut self, text: &str) -> io::Result<()> {
+        self.open.write_all(text.as_bytes())?;
+        self.open.sync_all()?;
+        fs::rename(&self.new, &self.file)
+    }
+}
+
+impl Drop for Replacement {
+    fn drop(&mut self) {
+        // After a good end it is not there any more.
+        let _ = fs::remove_file(&self.new);
+    }
+}
+
 #[cfg(test)]
 pub mod tests {
     use super::super::{AGENT, HUB};
     use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 
     /// A folder for one test, with a name that is hard to quote. It goes away at the end.
     pub struct TestHome(pub PathBuf);
 
     impl TestHome {
         pub fn new(test: &str) -> Self {
-            let name = format!("t3th3r & {test} {}", std::process::id());
+            // Two tests with the same name can run at the same time.
+            static HOMES: AtomicUsize = AtomicUsize::new(0);
+            let number = HOMES.fetch_add(1, SeqCst);
+            let name = format!("t3th3r & {test} {} {number}", std::process::id());
             let home = Self(std::env::temp_dir().join(name));
-            std::fs::create_dir_all(&home.0).unwrap();
+            fs::create_dir_all(&home.0).unwrap();
             home
         }
 
@@ -105,8 +151,46 @@ pub mod tests {
 
     impl Drop for TestHome {
         fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
+            let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn a_replacement_is_a_new_private_file_and_nothing_stays_of_it() {
+        let home = TestHome::new("replacement");
+        let [file, new, other] = ["one", "one.new", "other"].map(|name| home.0.join(name));
+        fs::write(&other, "other").unwrap();
+        let replace = |text: &str| {
+            Replacement::new(&file).unwrap().finish(text).unwrap();
+            assert_eq!(fs::read_to_string(&file).unwrap(), text);
+            assert!(!new.exists());
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let found = fs::symlink_metadata(&file).unwrap();
+                assert!(found.is_file(), "{text}");
+                assert_eq!(found.permissions().mode() & 0o777, 0o600, "{text}");
+            }
+        };
+        replace("the first");
+        // What a killed command or somebody else can have left.
+        fs::write(&new, "a longer text that everybody can read").unwrap();
+        replace("after a file");
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&other, &new).unwrap();
+            replace("after a link");
+        }
+        assert_eq!(fs::read_to_string(&other).unwrap(), "other");
+
+        let before = fs::read_to_string(&file).unwrap();
+        drop(Replacement::new(&file).unwrap());
+        assert_eq!(fs::read_to_string(&file).unwrap(), before);
+        // A file cannot take the place of a folder.
+        fs::remove_file(&file).unwrap();
+        fs::create_dir_all(file.join("full")).unwrap();
+        assert!(Replacement::new(&file).unwrap().finish("new").is_err());
+        assert!(!new.exists());
     }
 
     #[test]
@@ -120,6 +204,8 @@ pub mod tests {
                 &files.lock,
                 &files.database,
                 &files.pause,
+                &files.node,
+                &files.token,
                 &files.log,
                 &files.job_file,
             ];
@@ -132,6 +218,8 @@ pub mod tests {
                         "T3TH3R/ROLE.lock",
                         "T3TH3R/ROLE.db",
                         "T3TH3R/ROLE.pause",
+                        "T3TH3R/ROLE.node",
+                        "T3TH3R/ROLE.token",
                         "T3TH3R/logs/ROLE.log",
                         "T3TH3R/ROLE.xml",
                     ],
@@ -145,6 +233,8 @@ pub mod tests {
                         "Library/Application Support/T3TH3R/ROLE.lock",
                         "Library/Application Support/T3TH3R/ROLE.db",
                         "Library/Application Support/T3TH3R/ROLE.pause",
+                        "Library/Application Support/T3TH3R/ROLE.node",
+                        "Library/Application Support/T3TH3R/ROLE.token",
                         "Library/Logs/T3TH3R/ROLE.log",
                         "Library/LaunchAgents/t3th3r.ROLE.plist",
                     ],

@@ -6,7 +6,7 @@ use t3th3r_proto::v2::{Clocks, Snapshot};
 /// The time awake, without pauses, that the first line of a run covers, and every later line.
 const LENGTHS_MS: [u64; 2] = [60_000, 600_000];
 /// A step with more sleep than this says nothing about the spacing.
-const SLEEP_MS: u64 = 1_000;
+pub const SLEEP_MS: u64 = 1_000;
 
 /// Counts from one line to the next. The first sample of a run only begins the first line.
 pub struct Timing {
