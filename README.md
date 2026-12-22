@@ -2,13 +2,18 @@
 
 T3TH3R is an [MIT-licensed](LICENSE), local-first fleet monitor for people running models on their own machines. **The current M1 build is a read-only Rust agent for one machine.** It prints hardware readings as JSON on macOS and Windows. The agent runs in the foreground without a hub, network access or elevated privileges.
 
-| Platform | What the agent can report today |
-| --- | --- |
-| macOS | CPU busy percentage, logical core count, physical RAM, estimated RAM used, memory pressure, swap used, uptime and thermal state. On native Apple Silicon, GPU non-OFF residency, estimated GPU watts, the configured GPU wired limit, power drawn by the whole Mac and system fan speed. On base M1 to M4 chips, the hottest CPU or GPU die sensor and, with macOS 27, estimated watts of the CPU, the Neural Engine and the whole chip |
-| Windows | CPU busy percentage, logical processor count, usable physical RAM, RAM used, uptime and, on supported WDDM hardware, busiest GPU engine utilization, dedicated memory used and capacity, main GPU temperature and main GPU fan speed. Page file use. With a current NVIDIA driver, the power of all NVIDIA GPUs in watts. Where Windows offers the counters, estimated watts of the processor package and of its cores |
-| Linux | The CLI and v1 schema work. All metric slots report `unsupported`. |
+| Reading | macOS | Windows |
+| --- | --- | --- |
+| CPU | Busy percentage, logical cores | Busy percentage, logical processors |
+| Memory | Physical, used (estimated), pressure, swap | Usable physical, used, page file use |
+| GPU | Non-OFF residency and the configured wired limit, on Apple Silicon | Busiest engine, dedicated memory used and capacity, on supported WDDM hardware |
+| Power in watts | The whole Mac and the GPU (estimated), on Apple Silicon. CPU, Neural Engine and the whole chip (all estimated), on base M1 to M4 with macOS 27 | All NVIDIA GPUs, with a current driver. Processor package and its cores (both estimated), where Windows offers the counters |
+| Heat and fans | Thermal state. System fan speed, on Apple Silicon. Hottest CPU or GPU die sensor, on base M1 to M4 | Main GPU temperature and main GPU fan speed, on supported WDDM hardware |
+| Uptime | Yes | Yes |
 
-Linux metrics, inference-server adapters, the fleet dashboard and optional local routing are planned. **M1 accuracy is still open.** It requires independent comparisons with Activity Monitor and Task Manager.
+On Linux the CLI and the v1 schema work, and every reading is `unsupported`.
+
+Linux metrics, inference-server adapters, the fleet dashboard and optional local routing are planned. In the [M1 accuracy check](#m1-accuracy) the averages were within 5% of Activity Monitor and Task Manager, or within half of the last digit shown. Single CPU and GPU readings were not always.
 
 ## Goals
 
@@ -188,17 +193,37 @@ node scripts/check_snapshot_schema.cjs
 
 The Python tests cover the observer and offline comparison tools using synthetic captures. The blocked-source check reads every file Git tracks, and every new file it does not ignore, and looks for known private-backend, stored-credential, browser-session and terminal-scraping references. It leaves out only itself and its own test. The schema check validates a native snapshot and synthetic examples. On the hosted Mac it also requires measured CPU usage, physical RAM and swap, and a reading for RAM used. Windows CI also checks GDI32 declarations against the installed x64 Windows SDK, runs WDDM enumeration and [checks live PDH timestamps](docs/m1-accuracy.md#windows-pdh-timestamps) against the CLI process lifetime. That timing test requires measured CPU usage and checks GPU readings when available. Enumeration can succeed without exposing an eligible GPU.
 
-## What’s next
+## M1 accuracy
 
-The next gate is **within 5% of the corresponding UI readings, plus half of the last digit the UI shows,** on both macOS and Windows. The average difference in each scenario must also be within 5% or half of that digit, whichever is larger. For Windows RAM used and GPU memory a whole digit counts instead of half, because two rounded numbers can be behind one reading. The report shows the average with its sign. The [M1 accuracy procedure](docs/m1-accuracy.md) covers the one-terminal observer, aligned idle and steady samples, equivalent UI definitions and offline replay. Synthetic fixtures, CI and resource checks cannot establish physical accuracy.
+The goal is **within 5% of the corresponding UI readings, plus half of the last digit the UI shows,** on both macOS and Windows. The average difference in each scenario must also be within 5% or half of that digit, whichever is larger. For Windows RAM used and GPU memory a whole digit counts instead of half, because two rounded numbers can be behind one reading. The report shows the average with its sign. The [M1 accuracy procedure](docs/m1-accuracy.md) covers the one-terminal observer, aligned idle and steady samples, equivalent UI definitions and offline replay. Synthetic fixtures, CI and resource checks cannot establish physical accuracy.
 
-Build the agent and use the matching `scripts/capture_m1_accuracy.py` in a private terminal. On Windows, starting a new process at a Task Manager refresh can use up the entire 250 ms alignment allowance. For **CPU and GPU** the helper now prepares a separate `--once` process and its counters first. Wait for **Ready**, then press Enter at one visible refresh and again at the next. The first mark triggers real collection. Both ends of the measured window must still align within 250 ms. Windows CI [checks the timing path](docs/m1-accuracy.md#windows-observer-timing) using independent clock marks. GPU coverage requires working hardware counters.
+**Result in December 2026: the averages were within the limit in all five recordings. The strict rule for every single reading was not met.** On both systems a script read the numbers from the UI while the agent ran. This was not a run of the checker described below. The table shows the average difference, agent minus UI, over the same moments. For Windows it assumes that Task Manager shows a number half a second late. The averages are within the limit for any delay from 0 to 1 second.
+
+| Reading | Mac with M1, quiet | Mac with M1, busy | Windows PC, quiet (earlier build) | Windows PC, half busy | Windows PC, busy |
+| --- | --- | --- | --- | --- | --- |
+| CPU usage, points | +0.5 | -0.1 | -0.5 | -0.6 | -0.3 |
+| RAM used | under 0.1% | under 0.1% | -0.2% | +0.1% | +0.1% |
+| Swap used | +0.1% | +0.1% | not shown | not shown | not shown |
+| GPU usage, points | not shown | not shown | 0.0 | +0.3 | +0.5 |
+| GPU memory used | not shown | not shown | -1.4% | +0.4% | -0.3% |
+
+The quiet Windows recording is from a build before the last changes. CPU and RAM are calculated the same way today. The GPU calculation is new, and the GPU was nearly idle in the half busy recording. The CPU difference in the quiet recording is close to the limit of 0.6 points. Windows’ own processor counter was also lower than Task Manager there.
+
+Physical RAM agreed on both systems, and logical processors and uptime agreed on Windows. For GPU memory capacity the agent reads 1.9% less than the sum of what Task Manager shows. The likely reason is memory that the hardware reserves.
+
+- **Single CPU and GPU readings can be further apart than 5%,** most of all on a quiet machine. On Windows 89 of 125 single CPU readings were within the limit: 13 of 45 quiet, 36 of 40 half busy and 40 of 40 busy. These counts use the delay that fits each recording best. The programs do not measure the same second. Windows’ own processor counter did about as well against Task Manager, with 82 of 120 within the limit. On the Mac 2 of 9 quiet and 9 of 9 busy CPU readings were within the limit. A second monitor that ran at the same time also missed often on the quiet Mac, with 4 of 8. For the GPU there was no second source.
+- **Windows’ GPU counters can fail for a moment.** This happened once in 140 samples of the current build. Task Manager showed 0% while the card was fully busy, and the agent reported `unavailable`.
+- **Watts and fan speed are not part of this check.** Activity Monitor and Task Manager do not show them.
+
+This is a small sample: one Mac and one PC. To repeat the check by hand, build the agent and use the matching `scripts/capture_m1_accuracy.py` in a private terminal. On Windows, starting a new process at a Task Manager refresh can use up the entire 250 ms alignment allowance. For **CPU and GPU** the helper now prepares a separate `--once` process and its counters first. Wait for **Ready**, then press Enter at one visible refresh and again at the next. The first mark triggers real collection. Both ends of the measured window must still align within 250 ms. Windows CI [checks the timing path](docs/m1-accuracy.md#windows-observer-timing) using independent clock marks. GPU coverage requires working hardware counters.
 
 The Windows Memory and temperature checks and all macOS panes still launch at the first mark. After the second mark, reading the response and waiting for exit share a five-second budget. A response timeout or more than 64 KiB of JSON makes the attempt invalid. The observer keeps readings in memory by default. Its comparison file uses format v3, which includes Windows dedicated GPU capacity. Agent snapshots remain v1.
 
 On Windows, run `py -3.12 -B scripts/capture_m1_accuracy.py --gpu-temperature` separately when Task Manager shows comparable temperatures for the full GPU set. This in-memory check takes three idle and three steady observations. The v3 comparison covers the other UI readings. It cannot certify GPU temperature. Neither Activity Monitor nor Task Manager provides a confirmed equivalent for the corresponding fan reading.
 
-After acceptance, the roadmap includes a hub and dashboard, Linux collectors and adapters for oMLX, LM Studio, llama.cpp, Ollama and vLLM. Other planned work includes optional local inference routing, vendor API spending and electricity cost estimates where measured power and throughput are available. The standalone agent has no provider or account integration. Planned subscription readings would use documented Claude Code and Codex interfaces. A versioned API for optional consumers is planned for M5.
+## What’s next
+
+The next step is a hub with one dashboard for several machines. Linux collectors and adapters for oMLX, LM Studio, llama.cpp, Ollama and vLLM follow. Other planned work includes optional local inference routing, vendor API spending and electricity cost estimates where measured power and throughput are available. The standalone agent has no provider or account integration. Planned subscription readings would use documented Claude Code and Codex interfaces. A versioned API for optional consumers is planned for M5.
 
 ## Prior art
 
