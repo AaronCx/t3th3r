@@ -185,6 +185,9 @@ impl<S: System> Steps<'_, S> {
         let data = files.data.display();
         let logs = files.log.parent().unwrap_or(&files.log).display();
         let mut text = format!("Removed. These folders remain: {data}, {logs}");
+        if files.database.exists() {
+            text += "\nThe history of your machines is in hub.db.";
+        }
         // Windows does not delete a program that runs. This may be the one.
         for file in [&files.program, &old(&files.program)] {
             if file.exists() {
@@ -242,11 +245,11 @@ fn new_file(path: &Path, mode: u32) -> io::Result<File> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::AGENT;
     use super::super::files::create_folder;
     use super::super::files::tests::TestHome;
     use super::super::job::tests::{answer, said};
     use super::super::job::windows_tool;
+    use super::super::{AGENT, HUB};
     use super::*;
     use std::fs::{self, File};
     use std::io;
@@ -756,7 +759,7 @@ mod tests {
             let test = Test::new("remove");
             let mut steps = test.installed(user);
             let mac = is_mac(&steps);
-            let hub = Files::new("hub", &test.home.0);
+            let hub = Files::new(HUB, &test.home.0);
             fs::write(&hub.program, "hub").unwrap();
             fs::create_dir_all(test.files.log.parent().unwrap()).unwrap();
             fs::write(&test.files.log, "a line\n").unwrap();
@@ -794,6 +797,38 @@ mod tests {
             assert_eq!(steps.uninstall(), Ok("Nothing was installed.".into()));
             let asked = if mac { STOP_MAC[1] } else { QUERY };
             assert_eq!(steps.system.calls(), commands(&[asked]));
+        }
+    }
+
+    #[test]
+    fn an_uninstall_of_the_hub_names_its_database() {
+        for user in users() {
+            let mut test = Test::new("history");
+            test.files = Files::new(HUB, &test.home.0);
+            let mut steps = test.steps(user);
+            steps.job.role = HUB;
+            let text = "Installed. The hub is running and starts when you sign in. Log: ";
+            let success = Ok(format!("{text}{}", test.log()));
+            assert_eq!(steps.install(&test.new), success);
+
+            let removed = |text: String| {
+                let lines: Vec<_> = text.lines().skip(1).map(String::from).collect();
+                assert!(
+                    text.starts_with("Removed. These folders remain: "),
+                    "{text}"
+                );
+                lines
+            };
+            // The hub never got as far as its database.
+            assert_eq!(removed(steps.uninstall().unwrap()), [""; 0]);
+            fs::write(&test.files.database, "history").unwrap();
+            assert_eq!(steps.install(&test.new), success);
+            assert_eq!(
+                removed(steps.uninstall().unwrap()),
+                ["The history of your machines is in hub.db."]
+            );
+            assert_eq!(fs::read(&test.files.database).unwrap(), b"history");
+            assert_eq!(steps.uninstall(), Ok("Nothing was installed.".into()));
         }
     }
 
@@ -893,6 +928,54 @@ mod tests {
         fn drop(&mut self) {
             println!("{:?}", self.0.uninstall());
         }
+    }
+
+    /// The hub beside a real agent. A part of the test below.
+    #[cfg(target_os = "macos")]
+    fn the_real_system_runs_a_hub_only_on_this_computer(program: &Path) {
+        use std::io::Read;
+        let files = Files::of_user(HUB).unwrap();
+        let job = Job {
+            role: HUB,
+            files: &files,
+            user: User::read(&mut Shown, false).unwrap(),
+        };
+        assert!(!job.is_known(&mut Shown), "a hub is installed already");
+        assert!(!files.program.exists(), "a hub is installed already");
+        assert!(!files.database.exists(), "a hub was here before");
+        let mut steps = Cleanup(Steps { job, system: Shown });
+        let log = || fs::read_to_string(&files.log).unwrap_or_default();
+        let success = "Installed. The hub is running and starts when you sign in. Log: ";
+        let success = Ok(format!("{success}{}", files.log.display()));
+        assert_eq!(steps.0.install(program), success, "log:\n{}", log());
+
+        let mut stream = std::net::TcpStream::connect("127.0.0.1:7433").unwrap();
+        stream.set_read_timeout(Some(LIMIT)).unwrap();
+        let request = "GET / HTTP/1.1\r\nHost: 127.0.0.1:7433\r\nConnection: close\r\n\r\n";
+        stream.write_all(request.as_bytes()).unwrap();
+        let mut answer = String::new();
+        stream.read_to_string(&mut answer).unwrap();
+        assert!(answer.starts_with("HTTP/1.1 200 "), "{answer}");
+
+        // Each address where the hub listens is in a line that begins with "n". The machines of
+        // GitHub have no Tailscale, so there is only one.
+        let log = log();
+        let started = log.lines().rfind(|line| line.contains(" started "));
+        let (_, pid) = started.unwrap().rsplit_once(" pid=").unwrap();
+        let mut lsof = Command::new("/usr/sbin/lsof");
+        lsof.args(["-nP", "-a", "-iTCP", "-sTCP:LISTEN", "-Fn", "-p", pid]);
+        let listeners = Shown.text(&mut lsof).unwrap();
+        let listeners = listeners.lines().filter(|line| line.starts_with('n'));
+        assert_eq!(listeners.collect::<Vec<_>>(), ["n127.0.0.1:7433"]);
+
+        let removed = steps.0.uninstall().unwrap();
+        let history = "\nThe history of your machines is in hub.db.";
+        assert!(removed.ends_with(history), "{removed}");
+        assert_eq!(removed.lines().count(), 2, "{removed}");
+        assert!(files.database.exists());
+        assert!(!files.program.exists() && !files.job_file.exists());
+        assert!(!steps.0.job.is_known(&mut Shown));
+        assert!(!is_locked(&files).unwrap());
     }
 
     /// Changes the account that runs it, so it is only for the machines that GitHub lends.
@@ -1001,6 +1084,11 @@ mod tests {
         }
         println!("back after {} s", start.elapsed().as_secs());
         assert_ne!(agents().pop().unwrap(), killed);
+
+        // The hub comes and goes, and at the end the same agent still runs.
+        #[cfg(target_os = "macos")]
+        the_real_system_runs_a_hub_only_on_this_computer(&program);
+        assert!(files.program.exists() && is_locked(&files).unwrap());
 
         let removed = steps.0.uninstall().unwrap();
         let expected = "Removed. These folders remain: ";

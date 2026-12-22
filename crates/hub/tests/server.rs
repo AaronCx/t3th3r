@@ -1,0 +1,956 @@
+//! The hub over real connections. Every hub here listens only on this computer.
+
+use rusqlite::Connection;
+use serde_json::{Value, json};
+use std::collections::BTreeSet;
+use std::fs::{self, File};
+use std::io::{self, Read, Write};
+use std::net::{Ipv4Addr, SocketAddrV4, TcpListener, TcpStream};
+use std::path::PathBuf;
+use std::sync::{Arc, Barrier, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+use t3th3r_hub::database::{self, open, open_and_migrate};
+use t3th3r_hub::pairing::{names, new_code, revoke};
+use t3th3r_hub::server::{Listen, StartError, run, serve};
+use t3th3r_proto::v2::unix_ms;
+use tokio::sync::oneshot;
+
+/// Six buckets of one run.
+const EXAMPLE: &str = include_str!("../../proto/tests/fixtures/ingest-v2.json");
+const FIRST: &str = "00000000000000000123456789abcdef";
+const SECOND: &str = "fedcba98765432100000000000000000";
+const WRONG: &str = "BBBB-BBBB";
+const PAIR: &str = "POST /v1/pair\nHost: HOST\nContent-Type: application/json";
+const INGEST: &str = "POST /v1/ingest\nHost: HOST\nContent-Type: application/json";
+
+/// The folder of one test with an empty database. It goes away at the end.
+struct Folder(PathBuf);
+
+impl Folder {
+    fn new(test: &str) -> Self {
+        let name = format!("t3th3r server & {test} {}", std::process::id());
+        let folder = Self(std::env::temp_dir().join(name));
+        fs::create_dir_all(&folder.0).unwrap();
+        File::create(folder.0.join("hub.db")).unwrap();
+        open_and_migrate(&folder.0.join("hub.db")).unwrap();
+        folder
+    }
+
+    /// Another connection, as a command has one.
+    fn db(&self) -> Connection {
+        open(&self.0.join("hub.db")).unwrap()
+    }
+}
+
+impl Drop for Folder {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+struct Hub {
+    port: u16,
+    lines: Arc<Mutex<Vec<String>>>,
+    stop: Option<(oneshot::Sender<()>, JoinHandle<()>)>,
+    folder: Folder,
+}
+
+impl Hub {
+    fn start(test: &str) -> Self {
+        let local = SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0);
+        Self::serve(Folder::new(test), Listen::Only(vec![local]))
+    }
+
+    fn serve(folder: Folder, listen: Listen) -> Self {
+        let db = open_and_migrate(&folder.0.join("hub.db")).unwrap();
+        let lines = Arc::new(Mutex::new(Vec::new()));
+        let log = {
+            let lines = lines.clone();
+            move |line: &str| lines.lock().unwrap().push(line.to_string())
+        };
+        let (stop, stopped) = oneshot::channel();
+        let thread = thread::spawn(move || {
+            let mut runtime = tokio::runtime::Builder::new_current_thread();
+            let runtime = runtime.enable_all().build().unwrap();
+            runtime.spawn(serve(db, listen, log));
+            let _ = runtime.block_on(stopped);
+        });
+        let mut hub = Self {
+            port: 0,
+            lines,
+            stop: Some((stop, thread)),
+            folder,
+        };
+        hub.port = eventually(|| {
+            let lines = hub.lines();
+            let mut ports = lines.iter().filter_map(|line| {
+                let port = line.strip_prefix("listening port=")?;
+                port.split(' ').next().unwrap().parse().ok()
+            });
+            ports.next()
+        });
+        hub
+    }
+
+    fn lines(&self) -> Vec<String> {
+        self.lines.lock().unwrap().clone()
+    }
+
+    /// The first column of a query in the database, as text.
+    fn rows(&self, query: &str) -> Vec<String> {
+        let db = self.folder.db();
+        let mut query = db.prepare(query).unwrap();
+        let rows = query.query_map([], |row| {
+            use rusqlite::types::Value;
+            Ok(match row.get(0)? {
+                Value::Integer(number) => number.to_string(),
+                Value::Text(text) => text,
+                other => format!("{other:?}"),
+            })
+        });
+        rows.unwrap().collect::<Result<_, _>>().unwrap()
+    }
+
+    fn execute(&self, change: &str) {
+        self.folder.db().execute_batch(change).unwrap();
+    }
+
+    fn code(&self) -> String {
+        new_code(&mut self.folder.db(), unix_ms()).unwrap()
+    }
+
+    fn connect(&self) -> Client {
+        Client::connect(Ipv4Addr::LOCALHOST, self.port)
+    }
+
+    /// One request on a connection of its own.
+    fn ask(&self, head: &str, body: &[u8]) -> Reply {
+        let mut client = self.connect();
+        client.send(head, body);
+        client.reply().expect("the hub answers")
+    }
+
+    fn pair(&self, code: &str, node_id: &str, name: &str) -> Reply {
+        self.ask(PAIR, &pair_request(code, node_id, name))
+    }
+
+    /// Pairs with a new code and gives the token.
+    fn token(&self, node_id: &str, name: &str) -> String {
+        let reply = self.pair(&self.code(), node_id, name);
+        assert_eq!(reply.status, 200, "{}", reply.body);
+        reply.text("token")
+    }
+
+    fn ingest(&self, token: &str, body: &str) -> Reply {
+        self.ask(&with_token(token), body.as_bytes())
+    }
+}
+
+impl Drop for Hub {
+    fn drop(&mut self) {
+        // Windows cannot delete a file that is still open.
+        if let Some((stop, thread)) = self.stop.take() {
+            let _ = stop.send(());
+            let _ = thread.join();
+        }
+    }
+}
+
+fn pair_request(code: &str, node_id: &str, name: &str) -> Vec<u8> {
+    let request = json!({"code": code, "node_id": node_id, "name": name});
+    request.to_string().into_bytes()
+}
+
+fn with_token(token: &str) -> String {
+    format!("{INGEST}\nAuthorization: Bearer {token}")
+}
+
+/// The example as another run, so that its buckets are new.
+fn run_number(run: u32) -> String {
+    EXAMPLE.replace(&format!("{:032}", 1), &format!("{run:032}"))
+}
+
+fn eventually<T>(mut look: impl FnMut() -> Option<T>) -> T {
+    let start = Instant::now();
+    loop {
+        if let Some(found) = look() {
+            return found;
+        }
+        assert!(start.elapsed() < Duration::from_secs(20), "it never came");
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// A client that can also send broken requests.
+struct Client {
+    stream: TcpStream,
+    host: String,
+}
+
+struct Reply {
+    status: u16,
+    /// The header lines without the date.
+    head: Vec<String>,
+    body: String,
+}
+
+impl Client {
+    fn connect(address: Ipv4Addr, port: u16) -> Self {
+        let stream = TcpStream::connect((address, port)).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(40)))
+            .unwrap();
+        let host = format!("{address}:{port}");
+        Self { stream, host }
+    }
+
+    /// Sends a head and a body. The hub may close the connection before it has read everything.
+    fn send(&mut self, head: &str, body: &[u8]) {
+        let head = self.head(&format!("{head}\nContent-Length: {}", body.len()));
+        // In one piece, because Windows can lose the answer if the body comes after it.
+        let _ = self.stream.write_all(&[head.as_bytes(), body].concat());
+    }
+
+    /// Sends only a head.
+    fn raw(&mut self, head: &str) -> io::Result<()> {
+        self.stream.write_all(self.head(head).as_bytes())
+    }
+
+    /// The head as a request has it, with the right address in place of HOST.
+    fn head(&self, head: &str) -> String {
+        let port = self.host.split(':').nth(1).unwrap();
+        let head = head.replace("HOST", &self.host).replace("PORT", port);
+        let (line, headers) = head.split_once('\n').unwrap_or((&head, ""));
+        let version = if line.contains(" HTTP/") {
+            ""
+        } else {
+            " HTTP/1.1"
+        };
+        format!("{line}{version}\n{headers}\n\n").replace('\n', "\r\n")
+    }
+
+    /// None if the hub closed the connection.
+    fn reply(&mut self) -> Option<Reply> {
+        let mut head = Vec::new();
+        while !head.ends_with(b"\r\n\r\n") {
+            let mut byte = [0];
+            match self.stream.read(&mut byte) {
+                Ok(1) => head.push(byte[0]),
+                Ok(_) => return None,
+                Err(error) if error.kind() == io::ErrorKind::ConnectionReset => return None,
+                Err(error) if error.kind() == io::ErrorKind::ConnectionAborted => return None,
+                Err(error) => panic!("no answer: {error}"),
+            }
+        }
+        let head = String::from_utf8(head).unwrap();
+        let mut head = head.trim_end().split("\r\n").map(String::from);
+        let status = head.next().unwrap();
+        let status = status.split(' ').nth(1).unwrap().parse().unwrap();
+        let head: Vec<_> = head.filter(|line| !line.starts_with("date:")).collect();
+        let mut lengths = head
+            .iter()
+            .filter_map(|line| line.strip_prefix("content-length: "));
+        let length = lengths.next().map_or(0, |length| length.parse().unwrap());
+        let mut body = vec![0; length];
+        self.stream.read_exact(&mut body).unwrap();
+        let body = String::from_utf8(body).unwrap();
+        Some(Reply { status, head, body })
+    }
+}
+
+impl Reply {
+    fn text(&self, field: &str) -> String {
+        let body: Value = serde_json::from_str(&self.body).unwrap();
+        body[field].as_str().unwrap().to_string()
+    }
+
+    /// The status and the error of a refusal.
+    fn error(&self) -> String {
+        assert!(self.has("content-type: application/json"));
+        format!("{} {}", self.status, self.text("error"))
+    }
+
+    fn has(&self, header: &str) -> bool {
+        self.head.iter().any(|line| line == header)
+    }
+}
+
+#[test]
+fn a_code_gives_a_token_and_the_token_stores_buckets() {
+    let hub = Hub::start("token");
+    let code = hub.code();
+    // People write a code as they like.
+    let written = code.to_lowercase().replace('-', " ");
+    let reply = hub.pair(&written, FIRST, "First");
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    assert_eq!(reply.text("name"), "First");
+    let token = reply.text("token");
+    assert_eq!(token.len(), 64);
+    assert!(token.bytes().all(|digit| digit.is_ascii_hexdigit()));
+
+    let before = unix_ms();
+    let reply = hub.ingest(&token, EXAMPLE);
+    let after = unix_ms();
+    assert_eq!((reply.status, &*reply.body), (200, r#"{"rejected":0}"#));
+    // The last bucket began 7,020 ms before the request, by the boot clock.
+    let first_ms = hub.rows("SELECT first_ms + 7020 FROM buckets WHERE first_seq = 27");
+    let first_ms: u64 = first_ms[0].parse().unwrap();
+    assert!((before..=after).contains(&first_ms));
+
+    // The new token of the same machine replaces the old one, and its history stays the same.
+    let again = hub.token(FIRST, "Renamed");
+    assert_eq!(hub.ingest(&token, EXAMPLE).error(), "401 unauthorized");
+    assert_eq!(hub.ingest(&again, EXAMPLE).status, 200);
+    assert_eq!(hub.rows("SELECT name FROM nodes"), ["Renamed"]);
+    assert_eq!(hub.rows("SELECT count(*) FROM buckets"), ["6"]);
+    assert_eq!(hub.rows("SELECT count(*) FROM credentials"), ["1"]);
+
+    // No file and no line holds a secret, and no line holds a name or an address.
+    for file in fs::read_dir(&hub.folder.0).unwrap() {
+        let bytes = fs::read(file.unwrap().path()).unwrap();
+        let letters = code.replace('-', "");
+        for secret in [&token, &again, &code, &letters] {
+            let found = bytes.windows(secret.len()).any(|w| w == secret.as_bytes());
+            assert!(!found);
+        }
+    }
+    let version = env!("CARGO_PKG_VERSION");
+    let port = hub.port;
+    assert_eq!(
+        hub.lines(),
+        [
+            format!("started version={version} pid={}", std::process::id()),
+            format!("listening port={port} tailscale=no"),
+            "paired".into(),
+            "paired".into(),
+            "refused reason=unauthorized count=1".into(),
+        ]
+    );
+    // A command finds the port.
+    assert_eq!(database::port(&hub.folder.db()), Ok(Some(port)));
+}
+
+#[test]
+fn five_wrong_codes_cancel_a_code() {
+    let hub = Hub::start("wrong codes");
+    // Without any code nobody counts.
+    assert_eq!(hub.pair(WRONG, FIRST, "First").error(), "403 wrong_code");
+    let first = hub.code();
+    for wrong in 1..=4 {
+        assert_eq!(hub.pair(WRONG, FIRST, "First").error(), "403 wrong_code");
+        let count = hub.rows("SELECT wrong FROM pair_codes");
+        assert_eq!(count, [wrong.to_string()]);
+    }
+    let second = hub.code();
+    let wrong = hub.pair(WRONG, FIRST, "First");
+    assert!(hub.lines().contains(&"codes_cancelled".into()));
+    let cancelled = hub.pair(&first, FIRST, "First");
+    // The new code is still good, but only once.
+    assert_eq!(hub.pair(&second, FIRST, "First").status, 200);
+    let used = hub.pair(&second, FIRST, "First");
+    // A code is valid for 10 minutes.
+    let now = unix_ms();
+    let mut db = hub.folder.db();
+    let old = new_code(&mut db, now - 600_000).unwrap();
+    let expired = hub.pair(&old, FIRST, "First");
+    let still_good = new_code(&mut db, now - 580_000).unwrap();
+    assert_eq!(hub.pair(&still_good, FIRST, "First").status, 200);
+
+    // Nobody can see why a code is wrong.
+    for reply in [&cancelled, &used, &expired] {
+        assert_eq!(reply.error(), "403 wrong_code");
+        assert_eq!((&reply.head, &reply.body), (&wrong.head, &wrong.body));
+    }
+    let cancelled = hub
+        .lines()
+        .iter()
+        .filter(|l| *l == "codes_cancelled")
+        .count();
+    assert_eq!(cancelled, 1);
+}
+
+#[test]
+fn one_code_is_good_for_one_of_two_machines_at_once() {
+    let hub = Hub::start("at once");
+    for _ in 0..10 {
+        let code = hub.code();
+        let start = Barrier::new(2);
+        let mut results = thread::scope(|scope| {
+            [FIRST, SECOND]
+                .map(|node| {
+                    let (hub, code, start) = (&hub, &code, &start);
+                    scope.spawn(move || {
+                        let mut client = hub.connect();
+                        start.wait();
+                        client.send(PAIR, &pair_request(code, node, "Name"));
+                        client.reply().unwrap().status
+                    })
+                })
+                .map(|thread| thread.join().unwrap())
+        });
+        results.sort();
+        assert_eq!(results, [200, 403]);
+    }
+}
+
+#[test]
+fn machines_with_one_name_get_different_names() {
+    let hub = Hub::start("names");
+    let name = |node: u32, name: &str| {
+        let reply = hub.pair(&hub.code(), &format!("{node:032x}"), name);
+        assert_eq!(reply.status, 200, "{}", reply.body);
+        reply.text("name")
+    };
+    assert_eq!(name(1, "Studio"), "Studio");
+    assert_eq!(name(2, "Studio"), "Studio (2)");
+    assert_eq!(name(3, "Studio"), "Studio (3)");
+    // Pairing again changes nothing, unless a better name is free now.
+    assert_eq!(name(2, "Studio"), "Studio (2)");
+    assert_eq!(name(1, "Office"), "Office");
+    assert_eq!(name(3, "Studio"), "Studio");
+    // The longest name, with letters of more than one byte.
+    let long = "é".repeat(64);
+    assert_eq!(name(4, &long), long);
+    assert_eq!(name(5, &long), "é".repeat(60) + " (2)");
+    assert_eq!(name(6, &long), "é".repeat(60) + " (3)");
+    let mut all = names(&hub.folder.db()).unwrap();
+    assert_eq!(all.len(), 6);
+    all.dedup();
+    assert_eq!(all.len(), 6);
+}
+
+#[test]
+fn a_request_with_mistakes_is_no_guess() {
+    let hub = Hub::start("no guess");
+    hub.code();
+    let good = pair_request(WRONG, FIRST, "First");
+    let check = |head: &str, body: &[u8], expected: &str| {
+        assert_eq!(hub.ask(head, body).error(), expected, "{head}");
+        assert_eq!(hub.rows("SELECT wrong FROM pair_codes"), ["0"], "{head}");
+    };
+    // Who the caller wants to reach.
+    let json = "Content-Type: application/json";
+    for (host, expected) in [
+        ("X: y", "400 bad_request"),
+        ("Host: HOST\nHost: HOST", "400 bad_request"),
+        ("Host: HOST\nHost: hub.example:PORT", "400 bad_request"),
+        ("Host: ", "421 wrong_host"),
+        ("Host: hub.example:PORT", "421 wrong_host"),
+        ("Host: hub.example", "421 wrong_host"),
+        ("Host: 127.0.0.1", "421 wrong_host"),
+        ("Host: 127.0.0.1:1", "421 wrong_host"),
+        ("Host: localhost", "421 wrong_host"),
+        ("Host: localhost:1", "421 wrong_host"),
+        ("Host: 100.64.0.1:PORT", "421 wrong_host"),
+        // Which page made a browser send it.
+        ("Host: HOST\nOrigin: null", "403 wrong_origin"),
+        (
+            "Host: HOST\nOrigin: http://hub.example:PORT",
+            "403 wrong_origin",
+        ),
+        ("Host: HOST\nOrigin: https://HOST", "403 wrong_origin"),
+        ("Host: HOST\nOrigin: http://127.0.0.1", "403 wrong_origin"),
+        (
+            "Host: HOST\nOrigin: http://localhost:PORT",
+            "403 wrong_origin",
+        ),
+        (
+            "Host: HOST\nOrigin: http://HOST\nOrigin: null",
+            "403 wrong_origin",
+        ),
+    ] {
+        check(&format!("POST /v1/pair\n{host}\n{json}"), &good, expected);
+        // All this comes before the path.
+        check(&format!("GET /other\n{host}"), b"", expected);
+    }
+    check("POST /v1/pair HTTP/1.0\nX: y", &good, "400 bad_request");
+    for (line, expected) in [
+        ("GET /v1/pair", "405 wrong_method"),
+        ("PUT /v1/pair", "405 wrong_method"),
+        ("GET /v1/ingest", "405 wrong_method"),
+        ("POST /", "405 wrong_method"),
+        ("OPTIONS /v1/ingest", "405 wrong_method"),
+        ("OPTIONS *", "404 not_found"),
+        ("GET /favicon.ico", "404 not_found"),
+        ("POST /v1/pair/", "404 not_found"),
+        ("POST /V1/PAIR", "404 not_found"),
+        ("POST //v1/pair", "404 not_found"),
+        ("POST /v1/%70air", "404 not_found"),
+    ] {
+        check(&format!("{line}\nHost: HOST\n{json}"), &good, expected);
+    }
+    // A page can send these types to another address without a question. JSON it cannot.
+    for kind in [
+        "X: y",
+        "Content-Type: text/plain",
+        "Content-Type: multipart/form-data",
+        "Content-Type: text/plain; a=application/json",
+    ] {
+        let head = format!("POST /v1/pair\nHost: HOST\n{kind}");
+        check(&head, &good, "415 not_json");
+        // This comes before the token.
+        let head = format!("POST /v1/ingest\nHost: HOST\n{kind}");
+        check(&head, b"{", "415 not_json");
+    }
+    for (code, node, name) in [
+        (WRONG, "", "First"),
+        (WRONG, &FIRST[1..], "First"),
+        (WRONG, &format!("{FIRST}0"), "First"),
+        (WRONG, &FIRST.replace('0', "g"), "First"),
+        (WRONG, &FIRST.to_uppercase(), "First"),
+        (WRONG, FIRST, ""),
+        (WRONG, FIRST, "two\nlines"),
+        (WRONG, FIRST, "\u{1b}[31mred"),
+        (WRONG, FIRST, &"é".repeat(65)),
+    ] {
+        check(PAIR, &pair_request(code, node, name), "400 bad_request");
+    }
+    for body in ["", "{", "[]", r#"{"code": "BBBB-BBBB"}"#, "\u{0}"] {
+        check(PAIR, body.as_bytes(), "400 bad_request");
+    }
+
+    // The same request without a mistake is a guess.
+    for host in ["Host: HOST", "Host: localhost:PORT"] {
+        for origin in ["X: y", "Origin: http://"] {
+            let origin = origin.replace("//", &format!("//{}", &host[6..]));
+            let head = format!("POST /v1/pair\n{host}\n{origin}\n{json}");
+            assert_eq!(hub.ask(&head, &good).error(), "403 wrong_code", "{head}");
+        }
+    }
+    assert_eq!(hub.rows("SELECT wrong FROM pair_codes"), ["4"]);
+}
+
+#[test]
+fn every_bad_token_gets_the_same_answer() {
+    let hub = Hub::start("tokens");
+    let token = hub.token(FIRST, "First");
+    let missing = hub.ask(INGEST, b"{");
+    assert_eq!(missing.error(), "401 unauthorized");
+    assert!(missing.has("www-authenticate: Bearer"));
+    let check = |what: &str, authorization: &str| {
+        // The body is broken, but the token comes first.
+        let reply = hub.ask(&format!("{INGEST}\n{authorization}"), b"{");
+        assert_eq!(reply.status, 401, "{what}");
+        assert_eq!((&reply.head, &reply.body), (&missing.head, &missing.body));
+    };
+    let right = format!("Authorization: Bearer {token}");
+    check("empty", "Authorization: Bearer ");
+    check(
+        "unknown",
+        &format!("Authorization: Bearer {}", "0".repeat(64)),
+    );
+    check("other scheme", &format!("Authorization: Basic {token}"));
+    check("too long", &format!("{right}0"));
+    check("twice", &format!("{right}\n{right}"));
+    check("other header", &format!("X-Token: {token}"));
+    let reply = hub.ask(&format!("{INGEST}\n{right}"), b"{");
+    assert_eq!(reply.error(), "400 bad_request");
+    // The answer does not wait for the body, which never comes here.
+    let mut client = hub.connect();
+    let head = format!("{}\nContent-Length: 2097152", with_token(WRONG));
+    client.raw(&head).unwrap();
+    assert_eq!(client.reply().unwrap().error(), "401 unauthorized");
+
+    hub.execute("UPDATE credentials SET address = '100.64.0.9'");
+    check("from another address", &right);
+    hub.execute("UPDATE credentials SET address = '127.0.0.1', role = 'viewer'");
+    check("of a viewer", &right);
+    hub.execute("UPDATE credentials SET role = 'machine'");
+
+    // A revoked token stops at once, also on an open connection and in the middle of a body.
+    let second = hub.token(SECOND, "Second");
+    let mut client = hub.connect();
+    client.send(&with_token(&token), run_number(2).as_bytes());
+    assert_eq!(client.reply().unwrap().status, 200);
+    // Reading a body can take longer than a command needs. So the hub reads it before it looks at
+    // the token again, and a broken one gets the answer for that.
+    let broken = run_number(4).replace("\"live\"", "\"life\"");
+    let halves = [
+        (run_number(4), "401 unauthorized"),
+        (broken, "400 bad_request"),
+    ];
+    let halves = halves.map(|(body, expected)| {
+        let mut half = hub.connect();
+        let head = format!("{}\nContent-Length: {}", with_token(&token), body.len());
+        half.raw(&head).unwrap();
+        half.stream.write_all(&body.as_bytes()[..50]).unwrap();
+        (half, body, expected)
+    });
+    // The hub has looked at the token by then.
+    thread::sleep(Duration::from_millis(500));
+    let db = hub.folder.db();
+    assert_eq!(revoke(&db, "Third"), Ok(false));
+    assert_eq!(names(&db).unwrap(), ["First", "Second"]);
+    assert_eq!(revoke(&db, "First"), Ok(true));
+    client.send(&with_token(&token), run_number(3).as_bytes());
+    assert_eq!(client.reply().unwrap().error(), "401 unauthorized");
+    for (mut half, body, expected) in halves {
+        half.stream.write_all(&body.as_bytes()[50..]).unwrap();
+        assert_eq!(half.reply().unwrap().error(), expected);
+    }
+    check("revoked", &right);
+    // The history and the other machine stay.
+    assert_eq!(hub.rows("SELECT count(*) FROM buckets"), ["6"]);
+    assert_eq!(hub.ingest(&second, EXAMPLE).status, 200);
+    assert_eq!(revoke(&db, "First"), Ok(true));
+}
+
+#[test]
+fn a_body_has_a_limit() {
+    let hub = Hub::start("limits");
+    let token = hub.token(FIRST, "First");
+    // A connection that breaks is not a long body.
+    let mut client = hub.connect();
+    client.raw(&format!("{PAIR}\nContent-Length: 9")).unwrap();
+    client.stream.write_all(b"{").unwrap();
+    drop(client);
+    eventually(|| hub.lines().get(3).cloned());
+    assert_eq!(hub.lines()[3], "refused reason=bad_request count=1");
+
+    hub.code();
+    let mut request = pair_request(WRONG, FIRST, "First");
+    request.resize(4 * 1024 + 1, b' ');
+    assert_eq!(hub.ask(PAIR, &request).error(), "413 too_large");
+    assert_eq!(hub.rows("SELECT wrong FROM pair_codes"), ["0"]);
+    request.pop();
+    assert_eq!(hub.ask(PAIR, &request).error(), "403 wrong_code");
+
+    let head = with_token(&token);
+    let mut request = EXAMPLE.as_bytes().to_vec();
+    request.resize(2 * 1024 * 1024 + 1, b' ');
+    assert_eq!(hub.ask(&head, &request).error(), "413 too_large");
+    assert_eq!(hub.rows("SELECT count(*) FROM buckets"), ["0"]);
+    // Also if the caller does not say how long it is.
+    let mut client = hub.connect();
+    client
+        .raw(&format!("{head}\nTransfer-Encoding: chunked"))
+        .unwrap();
+    let _ = write!(client.stream, "{:x}\r\n", request.len());
+    let _ = client.stream.write_all(&request);
+    assert_eq!(client.reply().unwrap().error(), "413 too_large");
+    request.pop();
+    assert_eq!(hub.ask(&head, &request).status, 200);
+    assert_eq!(hub.rows("SELECT count(*) FROM buckets"), ["6"]);
+
+    // A long header gets an answer without a body.
+    let head = format!("{PAIR}\nX: {}", "y".repeat(8 * 1024));
+    assert_eq!(hub.ask(&head, b"{}").status, 431);
+}
+
+#[test]
+fn the_answer_tells_what_was_wrong_with_the_buckets() {
+    let hub = Hub::start("buckets");
+    let token = hub.token(FIRST, "First");
+    let other = EXAMPLE.replace("\"version\": 2", "\"version\": 3");
+    let reply = hub.ingest(&token, &other);
+    assert_eq!(reply.error(), "400 unsupported_version");
+    let reply = hub.ingest(&token, r#"{"live": {"version": 1}}"#);
+    assert_eq!(reply.error(), "400 unsupported_version");
+    let reply = hub.ingest(&token, &EXAMPLE.replace("\"buckets\"", "\"bucket\""));
+    assert_eq!(reply.error(), "400 bad_request");
+
+    // One bucket that nobody can read, one that breaks a rule, and two unknown series.
+    let text = EXAMPLE
+        .replace("\"first_seq\": 4,", "\"first_seq\": \"4\",")
+        .replace("\"first_seq\": 14,", "\"first_seq\": 13,")
+        .replacen("\"memory_used\"", "\"future_metric\"", 1)
+        .replacen("\"core_power\"", "\"future_power\"", 1);
+    let reply = hub.ingest(&token, &text);
+    assert_eq!((reply.status, &*reply.body), (200, r#"{"rejected":2}"#));
+    assert_eq!(
+        hub.rows("SELECT first_seq FROM buckets ORDER BY first_seq"),
+        ["1", "16", "24", "27"]
+    );
+    // A second line of each kind comes a minute later at the earliest.
+    let reply = hub.ingest(&token, &text);
+    assert_eq!((reply.status, &*reply.body), (200, r#"{"rejected":2}"#));
+    assert_eq!(
+        hub.lines()[2..],
+        [
+            "paired",
+            "refused reason=unsupported_version count=1",
+            "refused reason=bad_request count=1",
+            "rejected buckets=2",
+            "dropped series=2",
+        ]
+    );
+}
+
+#[test]
+fn an_error_of_the_database_stores_nothing() {
+    let hub = Hub::start("error");
+    let token = hub.token(FIRST, "First");
+    hub.execute("CREATE TRIGGER fail BEFORE INSERT ON p300 BEGIN SELECT RAISE(ABORT, 'full'); END");
+    for _ in 0..2 {
+        assert_eq!(hub.ingest(&token, EXAMPLE).error(), "500 failed");
+    }
+    assert_eq!(hub.rows("SELECT count(*) FROM buckets"), ["0"]);
+    hub.execute("DROP TRIGGER fail");
+    assert_eq!(hub.ingest(&token, EXAMPLE).status, 200);
+    assert_eq!(hub.rows("SELECT count(*) FROM buckets"), ["6"]);
+    let error = "error Could not write to the database.";
+    assert_eq!(hub.lines()[2..], ["paired", error]);
+}
+
+#[test]
+fn a_busy_database_stops_nobody_else() {
+    let hub = Hub::start("busy");
+    let token = hub.token(FIRST, "First");
+    let db = hub.folder.db();
+    db.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let mut agent = hub.connect();
+    agent.send(&with_token(&token), EXAMPLE.as_bytes());
+    for _ in 0..10 {
+        assert_eq!(hub.ask("GET /\nHost: HOST", b"").status, 200);
+        thread::sleep(Duration::from_millis(20));
+    }
+    // The hub waits 5 seconds for the database, so the answers above came during that time.
+    db.execute_batch("ROLLBACK").unwrap();
+    assert_eq!(agent.reply().unwrap().status, 200);
+}
+
+#[test]
+fn a_command_works_while_the_hub_stores() {
+    let hub = Hub::start("command");
+    let token = hub.token(FIRST, "First");
+    thread::scope(|scope| {
+        let agent = scope.spawn(|| {
+            let mut client = hub.connect();
+            for run in 1..=40 {
+                client.send(&with_token(&token), run_number(run).as_bytes());
+                assert_eq!(client.reply().unwrap().status, 200);
+            }
+        });
+        for node in 2..12 {
+            hub.token(&format!("{node:032x}"), "Name");
+        }
+        agent.join().unwrap();
+    });
+    assert_eq!(hub.rows("SELECT count(*) FROM buckets"), ["240"]);
+    assert_eq!(hub.rows("SELECT count(*) FROM nodes"), ["11"]);
+}
+
+#[test]
+fn the_page_holds_no_data_and_cannot_load_anything() {
+    let hub = Hub::start("page");
+    for host in ["HOST", "localhost:PORT"] {
+        let reply = hub.ask(&format!("GET /\nHost: {host}"), b"");
+        assert_eq!(reply.status, 200);
+        for header in [
+            "content-type: text/html; charset=utf-8",
+            "content-security-policy: default-src 'none'; base-uri 'none'; form-action 'none'; \
+             frame-ancestors 'none'",
+            "x-content-type-options: nosniff",
+            "referrer-policy: no-referrer",
+            "cache-control: no-store",
+        ] {
+            assert!(reply.has(header), "{header} is not in {:?}", reply.head);
+        }
+        assert!(reply.body.starts_with("<!doctype html>"));
+    }
+}
+
+#[test]
+fn one_caller_has_16_connections_at_most() {
+    let hub = Hub::start("places");
+    let page = |client: &mut Client| {
+        client.send("GET /\nHost: HOST", b"");
+        client.reply().map(|reply| reply.status)
+    };
+    let mut clients: Vec<_> = (0..16).map(|_| hub.connect()).collect();
+    for client in &mut clients {
+        assert_eq!(page(client), Some(200));
+    }
+    for _ in 0..3 {
+        assert_eq!(page(&mut hub.connect()), None);
+    }
+    // The others still work, and a closed connection gives its place back.
+    assert_eq!(page(&mut clients[0]), Some(200));
+    clients.pop();
+    eventually(|| page(&mut hub.connect()));
+    let line = "refused reason=too_many_connections count=1";
+    assert_eq!(hub.lines()[2..], [line]);
+}
+
+/// Takes 30 seconds.
+#[test]
+fn a_slow_or_silent_caller_is_cut_off() {
+    let hub = Hub::start("slow");
+    let token = hub.token(FIRST, "First");
+    let start = Instant::now();
+    let took = |seconds: u64| {
+        let took = start.elapsed();
+        assert!(took >= Duration::from_secs(seconds), "{took:?}");
+        assert!(took < Duration::from_secs(seconds + 8), "{took:?}");
+    };
+    thread::scope(|scope| {
+        scope.spawn(|| {
+            assert!(hub.connect().reply().is_none());
+            took(30);
+        });
+        scope.spawn(|| {
+            let mut client = hub.connect();
+            // A header that never ends, one letter at a time.
+            write!(client.stream, "GET / HTTP/1.1\r\nX: ").unwrap();
+            for _ in 0..20 {
+                thread::sleep(Duration::from_secs(1));
+                write!(client.stream, "y").unwrap();
+            }
+            assert!(client.reply().is_none());
+            took(30);
+        });
+        scope.spawn(|| {
+            // Nothing more after a good request.
+            let mut client = hub.connect();
+            client.send("GET /\nHost: HOST", b"");
+            assert_eq!(client.reply().unwrap().status, 200);
+            assert!(client.reply().is_none());
+            took(30);
+        });
+        scope.spawn(|| {
+            // Half of a body.
+            let mut client = hub.connect();
+            let length = EXAMPLE.len();
+            let head = format!("{}\nContent-Length: {length}", with_token(&token));
+            client.raw(&head).unwrap();
+            client
+                .stream
+                .write_all(&EXAMPLE.as_bytes()[..length / 2])
+                .unwrap();
+            assert_eq!(client.reply().unwrap().error(), "408 too_slow");
+            assert!(client.reply().is_none());
+            took(20);
+        });
+        scope.spawn(|| {
+            // A slow body does not make its buckets late. The time of the header counts.
+            let mut client = hub.connect();
+            let body = run_number(11);
+            let length = body.len();
+            let head = format!("{}\nContent-Length: {length}", with_token(&token));
+            let before = unix_ms();
+            client.raw(&head).unwrap();
+            thread::sleep(Duration::from_secs(5));
+            let after = unix_ms();
+            client.stream.write_all(body.as_bytes()).unwrap();
+            assert_eq!(client.reply().unwrap().status, 200);
+            let query = "SELECT first_ms + 7020 FROM buckets WHERE first_seq = 27
+                         AND run_id LIKE '%11'";
+            let arrived: u64 = hub.rows(query)[0].parse().unwrap();
+            assert!((before..after).contains(&arrived));
+        });
+        // Meanwhile the others get their answers.
+        for run in 1..=10 {
+            thread::sleep(Duration::from_millis(500));
+            let sent = Instant::now();
+            assert_eq!(hub.ingest(&token, &run_number(run)).status, 200);
+            assert!(sent.elapsed() < Duration::from_secs(5));
+        }
+    });
+    assert_eq!(
+        hub.lines()[2..],
+        ["paired", "refused reason=too_slow count=1"]
+    );
+}
+
+#[test]
+fn an_address_that_nobody_can_use_ends_the_start() {
+    let taken = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = taken.local_addr().unwrap().port();
+    let folder = Folder::new("start");
+    let run = |listen| {
+        let db = open_and_migrate(&folder.0.join("hub.db")).unwrap();
+        run(db, listen, |line| panic!("{line}"))
+    };
+    let taken = SocketAddrV4::new(Ipv4Addr::LOCALHOST, port);
+    let tailscale = Box::new(Vec::new);
+    for listen in [
+        Listen::Standard { port, tailscale },
+        Listen::Only(vec![taken]),
+        // Every address must work, not only the first one.
+        Listen::Only(vec![SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0), taken]),
+    ] {
+        let Err(StartError::Listen(address, error)) = run(listen) else {
+            panic!("the hub needs its address");
+        };
+        assert_eq!(address, taken);
+        assert_eq!(error.kind(), io::ErrorKind::AddrInUse);
+    }
+    // This one is for examples, so no computer has it.
+    let missing = SocketAddrV4::new(Ipv4Addr::new(192, 0, 2, 1), 0);
+    let Err(StartError::Listen(address, _)) = run(Listen::Only(vec![missing])) else {
+        panic!("the hub cannot have this address");
+    };
+    assert_eq!(address, missing);
+    assert_eq!(database::port(&folder.db()), Ok(None));
+}
+
+#[test]
+fn old_rows_go_away_at_the_start() {
+    let folder = Folder::new("retention");
+    let now = unix_ms() / 1_000;
+    let (old, new) = (now - 8 * 86_400, now - 60);
+    let insert = format!("INSERT INTO p10 VALUES ({old}, 1, 1, 1, 1, 1), ({new}, 1, 1, 1, 1, 1)");
+    folder.db().execute_batch(&insert).unwrap();
+    let local = SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0);
+    let hub = Hub::serve(folder, Listen::Only(vec![local]));
+    eventually(|| (hub.rows("SELECT t FROM p10") == [new.to_string()]).then_some(()));
+}
+
+#[test]
+fn the_hub_follows_the_addresses_of_tailscale() {
+    // Not every system has a second address of its own. A Mac has only 127.0.0.1.
+    let second = Ipv4Addr::new(127, 0, 0, 2);
+    let has_second = TcpListener::bind((second, 0)).is_ok();
+    // No computer has this address, so it never opens.
+    let missing = Ipv4Addr::new(192, 0, 2, 1);
+    let addresses = Arc::new(Mutex::new(vec![missing]));
+    let tailscale = {
+        let addresses = addresses.clone();
+        Box::new(move || addresses.lock().unwrap().clone())
+    };
+    let listen = Listen::Standard { port: 0, tailscale };
+    let hub = Hub::serve(Folder::new("addresses"), listen);
+    let port = hub.port;
+    let line = |tailscale: &str| format!("listening port={port} tailscale={tailscale}");
+    let mut expected = vec![line("no")];
+    if has_second {
+        for _ in 0..2 {
+            addresses.lock().unwrap().push(second);
+            eventually(|| TcpStream::connect((second, port)).ok());
+            let mut client = Client::connect(second, port);
+            client.send("GET /\nHost: HOST", b"");
+            assert_eq!(client.reply().unwrap().status, 200);
+            // Its other address is not the one of this connection.
+            client.send("GET /\nHost: 127.0.0.1:PORT", b"");
+            assert_eq!(client.reply().unwrap().error(), "421 wrong_host");
+            addresses.lock().unwrap().pop();
+            eventually(|| TcpStream::connect((second, port)).err());
+            expected.extend([line("yes"), line("no")]);
+        }
+    }
+    let reply = hub.ask("GET /\nHost: HOST", b"");
+    assert_eq!(reply.status, 200);
+    // The last line can come a moment later.
+    eventually(|| (hub.lines().len() > expected.len()).then_some(()));
+    let mut lines = hub.lines();
+    lines.retain(|line| line.starts_with("listening"));
+    assert_eq!(lines, expected);
+}
+
+#[test]
+fn codes_look_the_same_for_everybody() {
+    let hub = Hub::start("codes");
+    let codes: BTreeSet<_> = (0..50).map(|_| hub.code()).collect();
+    assert_eq!(codes.len(), 50);
+    for code in codes {
+        let (left, right) = code.split_once('-').unwrap();
+        assert_eq!((left.len(), right.len()), (4, 4));
+        let letters = "BCDFGHJKLMNPQRSTVWXZ";
+        assert!(
+            (left.to_string() + right)
+                .chars()
+                .all(|c| letters.contains(c))
+        );
+    }
+}

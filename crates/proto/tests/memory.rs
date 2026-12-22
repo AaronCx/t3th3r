@@ -1,0 +1,121 @@
+//! How much memory a request can need. The count is for the whole process, so this test is alone.
+
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+use t3th3r_proto::v2::{Ingest, ReadError};
+
+const EXAMPLE: &str = include_str!("fixtures/ingest-v2.json");
+
+static NOW: AtomicUsize = AtomicUsize::new(0);
+static PEAK: AtomicUsize = AtomicUsize::new(0);
+
+struct Counting;
+
+unsafe impl GlobalAlloc for Counting {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        let now = NOW.fetch_add(layout.size(), SeqCst) + layout.size();
+        PEAK.fetch_max(now, SeqCst);
+        unsafe { System.alloc(layout) }
+    }
+
+    unsafe fn dealloc(&self, memory: *mut u8, layout: Layout) {
+        NOW.fetch_sub(layout.size(), SeqCst);
+        unsafe { System.dealloc(memory, layout) }
+    }
+}
+
+#[global_allocator]
+static COUNTING: Counting = Counting;
+
+const LITTLE: usize = 64 * 1024;
+const BODY: usize = 2_000_000;
+
+/// The number of good buckets, all without a series, and of broken ones.
+type Read = Result<(usize, u64), ReadError>;
+
+fn check(what: &str, body: &str, expected: Read, limit: usize) {
+    let before = NOW.load(SeqCst);
+    PEAK.store(before, SeqCst);
+    let read = Ingest::read(body.as_bytes());
+    let used = PEAK.load(SeqCst) - before;
+    let read = read.map(|(ingest, broken)| {
+        assert!(ingest.buckets.iter().all(|bucket| bucket.series.is_empty()));
+        (ingest.buckets.len(), broken)
+    });
+    assert_eq!(read, expected, "{what}");
+    assert!(used < limit, "{used} bytes for {what}");
+}
+
+/// A list of so many bytes, and the number of its items.
+fn list(item: &str, bytes: usize) -> (String, u64) {
+    let count = bytes / (item.len() + 1);
+    (format!("[{}]", vec![item; count].join(",")), count as u64)
+}
+
+#[test]
+fn a_hostile_body_needs_little_memory() {
+    let (head, buckets) = EXAMPLE.split_once("\"buckets\": ").unwrap();
+    let (first, _) = buckets.split_once("\"series\": ").unwrap();
+    let bucket = format!("{}\"series\": []}}", first.strip_prefix('[').unwrap());
+    let example = format!("{head}\"buckets\": [{bucket}]}}");
+    check("the example", &example, Ok((1, 0)), LITTLE);
+    // The first field with this name gets another value.
+    let with = |field: &str, value: &str| {
+        let changed = format!("\"{field}\": {value}, \"old\": ");
+        example.replacen(&format!("\"{field}\": "), &changed, 1)
+    };
+
+    // The errors of serde repeat a text in a wrong place, and each of these letters as `\u{7f}`.
+    let text = format!("\"{}\"", "\u{7f}".repeat(BODY));
+    check("a text", &text, Err(ReadError::Invalid), LITTLE);
+    let fields = "sent_at_unix_ms sent_boot_ms live version agent_version platform run_id seq \
+        taken_at_unix_ms boot_ms awake_ms device os_version metrics gpus buckets";
+    for field in fields.split_whitespace() {
+        check(field, &with(field, &text), Err(ReadError::Invalid), LITTLE);
+    }
+    let fields = "first_seq last_seq n first_boot_ms last_boot_ms first_awake_ms last_awake_ms \
+        max_step_ms max_wake_step_ms paused_ms series";
+    for field in fields.split_whitespace() {
+        check(field, &with(field, &text), Ok((0, 1)), LITTLE);
+    }
+    check(
+        "one bucket",
+        &with("buckets", &format!("[{text}]")),
+        Ok((0, 1)),
+        LITTLE,
+    );
+
+    // serde also reads the values of an object without their names. So the last bucket and the last
+    // series would be good ones in a few bytes.
+    for item in ["0", "{}", "[1,1,1,1,1,1,1,0,0,0,[]]"] {
+        let (list, count) = list(item, BODY);
+        check(item, &with("buckets", &list), Ok((0, count)), LITTLE);
+    }
+    for item in ["0", "{}", r#"["a","b","c","rpm","measured",1,0,0,0]"#] {
+        let series = |bytes| with("series", &list(item, bytes).0);
+        check(item, &series(200_000), Ok((1, 0)), LITTLE);
+        // This bucket is too long to look at.
+        check(item, &series(BODY), Ok((0, 1)), LITTLE);
+    }
+
+    // With the names, not enough good ones fit in.
+    let short: String = bucket.split_whitespace().collect();
+    let (list_of_good, count) = list(&short, BODY);
+    let expected = Ok((count as usize, 0));
+    check(
+        "good buckets",
+        &with("buckets", &list_of_good),
+        expected,
+        2 * BODY,
+    );
+    // The largest need of all.
+    let deep = list(&format!("{}{}", "[".repeat(100), "]".repeat(100)), 260_000).0;
+    let metrics = format!(r#"{{"cpu_usage": {{"status": "measured", "future": {deep}}}}}"#);
+    let body = with("metrics", &metrics);
+    check(
+        "an unknown field",
+        &body,
+        Err(ReadError::Invalid),
+        70 * deep.len(),
+    );
+}

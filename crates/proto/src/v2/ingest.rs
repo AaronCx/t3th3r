@@ -1,6 +1,7 @@
 //! What an agent sends to the hub, and what the hub answers.
 
-use super::{ReadError, Snapshot, Source, Unit};
+use super::{ReadError, Snapshot, Source, Unit, read_number, read_object, read_short_object};
+use serde::de::{Error, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::value::RawValue;
 use std::fmt;
@@ -107,35 +108,69 @@ impl Ingest {
             live: &'a RawValue,
         }
         #[derive(Deserialize)]
-        struct Envelope<'a> {
+        struct Envelope {
+            #[serde(deserialize_with = "read_number")]
             sent_at_unix_ms: u64,
+            #[serde(deserialize_with = "read_number")]
             sent_boot_ms: u64,
-            #[serde(borrow)]
-            buckets: Vec<&'a RawValue>,
+            buckets: Readable<Bucket>,
         }
         // Another version can have any other shape, so the snapshot checks its version first.
-        let header: Header = serde_json::from_slice(json).map_err(|_| ReadError::Invalid)?;
+        let header: Header = read_object(json)?;
         let live = Snapshot::read(header.live.get().as_bytes())?;
-        let envelope: Envelope = serde_json::from_slice(json).map_err(|_| ReadError::Invalid)?;
-        let buckets: Vec<Bucket> = readable(&envelope.buckets);
-        let broken = (envelope.buckets.len() - buckets.len()) as u64;
+        let envelope: Envelope = read_object(json)?;
         let ingest = Self {
             sent_at_unix_ms: envelope.sent_at_unix_ms,
             sent_boot_ms: envelope.sent_boot_ms,
             live,
-            buckets,
+            buckets: envelope.buckets.items,
         };
-        Ok((ingest, broken))
+        Ok((ingest, envelope.buckets.broken))
     }
 }
 
 /// Leaves out the series that it cannot read, such as one with a newer unit.
 fn read_series<'de, D: Deserializer<'de>>(json: D) -> Result<Vec<Agg>, D::Error> {
-    Vec::deserialize(json).map(|series: Vec<&RawValue>| readable(&series))
+    Readable::deserialize(json).map(|series| series.items)
 }
 
-/// The items that have the right shape.
-fn readable<'de, T: Deserialize<'de>>(items: &[&'de RawValue]) -> Vec<T> {
-    let items = items.iter().map(|item| serde_json::from_str(item.get()));
-    items.filter_map(Result::ok).collect()
+/// The objects of a list that have the right shape. It forgets the other items at once, so that a
+/// list with a million of them cannot fill the memory of the reader. The good ones have the names of
+/// their fields, so there cannot be very many.
+struct Readable<T> {
+    items: Vec<T>,
+    broken: u64,
+}
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for Readable<T> {
+    fn deserialize<D: Deserializer<'de>>(json: D) -> Result<Self, D::Error> {
+        // Not `deserialize_seq`, which never calls `visit_str`.
+        json.deserialize_any(Self {
+            items: Vec::new(),
+            broken: 0,
+        })
+    }
+}
+
+impl<'de, T: Deserialize<'de>> Visitor<'de> for Readable<T> {
+    type Value = Self;
+
+    fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str("a list")
+    }
+
+    /// Without this the error would repeat the text.
+    fn visit_str<E: Error>(self, _: &str) -> Result<Self, E> {
+        Err(E::custom("a text instead of a list"))
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(mut self, mut list: A) -> Result<Self, A::Error> {
+        while let Some(item) = list.next_element::<&RawValue>()? {
+            match read_short_object(item.get().as_bytes()) {
+                Ok(item) => self.items.push(item),
+                Err(_) => self.broken += 1,
+            }
+        }
+        Ok(self)
+    }
 }

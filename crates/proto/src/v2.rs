@@ -8,6 +8,7 @@
 
 use serde::de::{Error, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::value::RawValue;
 use serde_json::{Value, json};
 use std::borrow::Cow;
 use std::fmt;
@@ -26,6 +27,11 @@ pub const VERSION: u32 = 2;
 
 /// A collector that finds more reports only these and gives `gpu_count` as `incomplete`.
 pub const MAX_GPUS: usize = 64;
+
+/// The largest one so far needs less than half of this. A list in an unknown field can take up to
+/// about 70 times its own size while a reader looks at it, so no reader takes more. A bucket has the
+/// same limit.
+pub const MAX_SNAPSHOT_BYTES: usize = 256 * 1024;
 
 /// One sample of one machine. Readers ignore fields that they do not know. Whole numbers end at
 /// 2^53 - 1, because a browser cannot hold more.
@@ -371,18 +377,50 @@ impl fmt::Display for ReadError {
 
 impl std::error::Error for ReadError {}
 
+// Two habits of serde could fill the memory of a reader. It also takes an object without its names,
+// as a list of values, so a short message can hold very many good items. And its error repeats a
+// text that stands in the wrong place, up to six times as long. So a snapshot and an ingest are only
+// read with these functions.
+
+/// Reads an object only with the names of its fields. The object can be long, so a field for a
+/// number needs `read_number`.
+fn read_object<'a, T: Deserialize<'a>>(json: &'a [u8]) -> Result<T, ReadError> {
+    if !json.trim_ascii_start().starts_with(b"{") {
+        return Err(ReadError::Invalid);
+    }
+    serde_json::from_slice(json).map_err(|_| ReadError::Invalid)
+}
+
+/// The same with a limit, so that no error can get long.
+fn read_short_object<'a, T: Deserialize<'a>>(json: &'a [u8]) -> Result<T, ReadError> {
+    if json.len() > MAX_SNAPSHOT_BYTES {
+        return Err(ReadError::Invalid);
+    }
+    read_object(json)
+}
+
+fn read_number<'de, D: Deserializer<'de>, T: Deserialize<'de>>(json: D) -> Result<T, D::Error> {
+    let number = <&RawValue>::deserialize(json)?.get();
+    // No u64 has more digits.
+    if number.len() > 20 {
+        return Err(D::Error::custom("too long for a number"));
+    }
+    serde_json::from_str(number).map_err(D::Error::custom)
+}
+
 impl Snapshot {
     pub fn read(json: &[u8]) -> Result<Self, ReadError> {
         #[derive(Deserialize)]
         struct Header {
+            #[serde(deserialize_with = "read_number")]
             version: u32,
         }
         // Another version can have any other shape, so look at nothing else first.
-        let header: Header = serde_json::from_slice(json).map_err(|_| ReadError::Invalid)?;
+        let header: Header = read_object(json)?;
         if header.version != VERSION {
             return Err(ReadError::UnsupportedVersion(header.version));
         }
-        serde_json::from_slice(json).map_err(|_| ReadError::Invalid)
+        read_short_object(json)
     }
 }
 

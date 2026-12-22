@@ -1,4 +1,4 @@
-//! Where one role keeps its files: the agent now, the hub later.
+//! Where each role keeps its files.
 
 use std::fs::{DirBuilder, OpenOptions};
 use std::io;
@@ -7,10 +7,12 @@ use std::path::{Path, PathBuf};
 /// Every name contains the role, so that one role can be replaced or removed without the other.
 pub struct Files {
     pub program: PathBuf,
-    /// The folder of the lock and the pause file.
+    /// The folder of the next three.
     pub data: PathBuf,
     pub lock: PathBuf,
-    /// There are no samples while this file exists.
+    /// Only the hub has one.
+    pub database: PathBuf,
+    /// The agent takes no samples while this file exists.
     pub pause: PathBuf,
     pub log: PathBuf,
     /// The name of the job: its label on a Mac, its task on Windows.
@@ -40,6 +42,7 @@ impl Files {
         Self {
             program,
             lock: data.join(format!("{role}.lock")),
+            database: data.join(format!("{role}.db")),
             pause: data.join(format!("{role}.pause")),
             log: logs.join(format!("{role}.log")),
             data,
@@ -81,7 +84,7 @@ pub fn private_file() -> OpenOptions {
 
 #[cfg(test)]
 pub mod tests {
-    use super::super::AGENT;
+    use super::super::{AGENT, HUB};
     use super::*;
 
     /// A folder for one test, with a name that is hard to quote. It goes away at the end.
@@ -109,12 +112,13 @@ pub mod tests {
     #[test]
     fn the_files_of_each_role_have_their_own_names() {
         let home = Path::new("home");
-        for role in [AGENT, "hub"] {
+        for role in [AGENT, HUB] {
             let files = Files::new(role, home);
             let paths = [
                 &files.program,
                 &files.data,
                 &files.lock,
+                &files.database,
                 &files.pause,
                 &files.log,
                 &files.job_file,
@@ -126,6 +130,7 @@ pub mod tests {
                         "Programs/T3TH3R/t3th3r-ROLE.exe",
                         "T3TH3R",
                         "T3TH3R/ROLE.lock",
+                        "T3TH3R/ROLE.db",
                         "T3TH3R/ROLE.pause",
                         "T3TH3R/logs/ROLE.log",
                         "T3TH3R/ROLE.xml",
@@ -138,6 +143,7 @@ pub mod tests {
                         "Library/Application Support/T3TH3R/bin/t3th3r-ROLE",
                         "Library/Application Support/T3TH3R",
                         "Library/Application Support/T3TH3R/ROLE.lock",
+                        "Library/Application Support/T3TH3R/ROLE.db",
                         "Library/Application Support/T3TH3R/ROLE.pause",
                         "Library/Logs/T3TH3R/ROLE.log",
                         "Library/LaunchAgents/t3th3r.ROLE.plist",

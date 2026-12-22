@@ -1,6 +1,7 @@
 //! The file with the history of all machines. The functions block, and none of them reads a clock.
 
-use rusqlite::{Connection, OpenFlags, TransactionBehavior};
+pub use rusqlite::Connection;
+use rusqlite::{OpenFlags, OptionalExtension, TransactionBehavior};
 use std::path::Path;
 use std::time::Duration;
 
@@ -10,6 +11,8 @@ const STEPS: [&str; 1] = [include_str!("schema-1.sql")];
 
 #[derive(Debug)]
 pub enum OpenError {
+    /// The hub has not run yet. The file is missing or still empty.
+    NotYet,
     /// The file belongs to another version of the hub.
     OtherVersion,
     /// The place of the file does not allow the log that lets others read while the hub writes.
@@ -39,11 +42,16 @@ pub fn open_and_migrate(file: &Path) -> Result<Connection, OpenError> {
 
 /// Opens the database for a command beside the hub. The hub can run at the same time.
 pub fn open(file: &Path) -> Result<Connection, OpenError> {
-    let db = connect(file)?;
-    if version(&db)? as usize != STEPS.len() {
-        return Err(OpenError::OtherVersion);
+    if !file.exists() {
+        return Err(OpenError::NotYet);
     }
-    Ok(db)
+    let db = connect(file)?;
+    match version(&db)? as usize {
+        // The first start of the hub ended between the new file and its tables.
+        0 => Err(OpenError::NotYet),
+        version if version == STEPS.len() => Ok(db),
+        _ => Err(OpenError::OtherVersion),
+    }
 }
 
 fn connect(file: &Path) -> rusqlite::Result<Connection> {
@@ -71,6 +79,17 @@ fn migrate(db: &mut Connection, steps: &[&str]) -> Result<(), OpenError> {
     }
     change.pragma_update(None, "user_version", steps.len() as u32)?;
     Ok(change.commit()?)
+}
+
+/// The port on which the hub listened last. None if it never did.
+pub fn port(db: &Connection) -> rusqlite::Result<Option<u16>> {
+    let query = "SELECT CAST(value AS INTEGER) FROM settings WHERE name = 'port'";
+    db.query_row(query, [], |row| row.get(0)).optional()
+}
+
+pub(crate) fn set_port(db: &Connection, port: u16) -> rusqlite::Result<()> {
+    let insert = "INSERT OR REPLACE INTO settings(name, value) VALUES ('port', ?1)";
+    db.execute(insert, [port]).map(|_| ())
 }
 
 /// Deletes what is too old. The hub does this at its start and every hour. One pass takes at most

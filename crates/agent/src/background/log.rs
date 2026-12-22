@@ -5,10 +5,15 @@ use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::panic;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 use t3th3r_proto::v2::unix_ms;
 
 /// The most bytes in the log. Before it grows longer, it becomes the old log.
 const LIMIT: u64 = 1_000_000;
+
+/// A thread holds this while it writes. Otherwise two of them could begin a new log at once, and
+/// the old one would be lost.
+static WRITING: Mutex<()> = Mutex::new(());
 
 #[derive(Clone)]
 pub struct Log(PathBuf);
@@ -25,6 +30,7 @@ impl Log {
     }
 
     fn append(&self, line: &[u8]) -> io::Result<()> {
+        let _writing = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(folder) = self.0.parent() {
             create_folder(folder)?;
         }
@@ -82,6 +88,8 @@ fn utc(unix_ms: u64) -> String {
 mod tests {
     use super::super::files::tests::TestHome;
     use super::*;
+    use std::sync::Barrier;
+    use std::thread;
 
     fn read(file: &Path) -> String {
         fs::read_to_string(file).unwrap()
@@ -157,6 +165,30 @@ mod tests {
         fs::write(&files.log, format!("{full}y")).unwrap();
         log.write("paused");
         assert_eq!(read(&files.log).len(), line);
+    }
+
+    #[test]
+    fn threads_that_meet_at_the_limit_lose_nothing() {
+        let home = TestHome::new("threads");
+        let files = home.files();
+        let log = Log::new(&files.log);
+        log.write("paused");
+        let full = "x".repeat(LIMIT as usize);
+        for _ in 0..20 {
+            fs::write(&files.log, &full).unwrap();
+            let start = Barrier::new(8);
+            thread::scope(|scope| {
+                for _ in 0..8 {
+                    scope.spawn(|| {
+                        start.wait();
+                        log.write("paused");
+                    });
+                }
+            });
+            assert_eq!(read(&files.log).lines().count(), 8);
+            // Only one of them began a new log. A second one would replace the old log.
+            assert!(read(&files.log.with_extension("old.log")) == full);
+        }
     }
 
     #[test]

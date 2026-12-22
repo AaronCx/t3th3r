@@ -1,5 +1,6 @@
-//! The hub, which stores what the agents of several machines measure. So far this is only its
-//! database, and no program uses it yet.
+//! The hub, which stores what the agents of several machines measure.
 
 pub mod database;
 pub mod ingest;
+pub mod pairing;
+pub mod server;

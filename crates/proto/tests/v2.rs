@@ -3,8 +3,8 @@ use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::time::Duration;
 use t3th3r_proto::v2::{
-    Clocks, FormFactor, MAX_GPUS, Metric, Moment, ReadError, Reason, SampleWindow, Snapshot,
-    Source, Unit, schema, violations,
+    Clocks, FormFactor, GpuMetrics, MAX_GPUS, MAX_SNAPSHOT_BYTES, Metric, Metrics, Moment,
+    ReadError, Reason, SampleWindow, Snapshot, Source, Unit, schema, violations,
 };
 
 const MACOS: &str = include_str!("fixtures/snapshot-v2-macos.json");
@@ -141,6 +141,36 @@ fn a_snapshot_has_at_most_64_gpus() {
     snapshot.gpus.push(extra);
     assert_eq!(violations(&snapshot), ["gpus: more than 64"]);
     assert_eq!(schema()["properties"]["gpus"]["maxItems"], 64);
+}
+
+#[test]
+fn a_snapshot_has_at_most_256_kb() {
+    let reading = json!({"status": "estimated", "value": MAX_WHOLE, "unit": "percent",
+        "source": "a_long_name_of_a_source_with_40_letters_", "observed_at_unix_ms": MAX_WHOLE,
+        "window_start_unix_ms": MAX_WHOLE});
+    let all = |names: &[&str]| -> Value {
+        let fields = names.iter().map(|name| (name.to_string(), reading.clone()));
+        Value::Object(fields.collect())
+    };
+    let mut largest = fixture(WINDOWS);
+    largest["metrics"] = all(Metrics::NAMES);
+    let gpu =
+        |n| json!({"key": format!("{n:040}"), "name": null, "metrics": all(GpuMetrics::NAMES)});
+    largest["gpus"] = (0..MAX_GPUS).map(gpu).collect();
+    let mut text = largest.to_string();
+    // Half of it is free for later fields.
+    assert_eq!(MAX_SNAPSHOT_BYTES, 256 * 1024);
+    assert!(text.len() < MAX_SNAPSHOT_BYTES / 2, "{}", text.len());
+    text += &" ".repeat(MAX_SNAPSHOT_BYTES - text.len());
+    let snapshot = Snapshot::read(text.as_bytes()).unwrap();
+    assert_eq!(snapshot.gpus.len(), MAX_GPUS);
+    text += " ";
+    assert!(Snapshot::read(text.as_bytes()) == Err(ReadError::Invalid));
+
+    // The version still comes first.
+    text = text.replace("\"version\":2", "\"version\":3");
+    let error = Snapshot::read(text.as_bytes()).unwrap_err();
+    assert_eq!(error, ReadError::UnsupportedVersion(3));
 }
 
 #[test]

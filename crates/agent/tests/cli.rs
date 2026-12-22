@@ -400,9 +400,20 @@ fn rejected_arguments_emit_only_usage() {
 
 #[cfg(target_os = "linux")]
 #[test]
-fn there_is_no_background_agent_on_linux() {
-    for command in ["run", "install", "uninstall"] {
-        let output = run(&["agent", command]);
+fn there_is_no_background_agent_and_no_hub_on_linux() {
+    let commands: &[&[&str]] = &[
+        &["agent", "run"],
+        &["agent", "install"],
+        &["agent", "uninstall"],
+        &["hub", "run"],
+        &["hub", "run", "--listen", "127.0.0.1:0"],
+        &["hub", "install"],
+        &["hub", "uninstall"],
+        &["hub", "pair"],
+        &["hub", "revoke", "synthetic-sensitive-input"],
+    ];
+    for command in commands {
+        let output = run(command);
         assert_eq!(output.status.code(), Some(2));
         assert!(output.stdout.is_empty());
         assert_eq!(
@@ -579,15 +590,4 @@ mod background {
         assert_eq!(second.kill().trim_end(), WAITING);
         assert_eq!(fs::metadata(pause.with_extension("lock")).unwrap().len(), 0);
     }
-}
-
-#[test]
-fn hub_starts_no_services() {
-    let output = run(&["hub"]);
-    assert_eq!(output.status.code(), Some(2));
-    assert!(output.stdout.is_empty());
-    assert_eq!(
-        String::from_utf8_lossy(&output.stderr).trim(),
-        "Hub mode is planned for M2."
-    );
 }

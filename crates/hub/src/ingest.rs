@@ -13,24 +13,34 @@ const MAX_SERIES: usize = 200;
 /// No reading is this large. Below it, not even all buckets of a machine add up to infinity.
 const MAX_NUMBER: f64 = 1e300;
 
-/// Stores the buckets of one request and gives the number of those that broke a rule. A bucket that
-/// is already there counts as stored. `node` is the row of the machine, and `arrived_unix_ms` is
-/// the clock of the hub when the header of the request arrived. After an error nothing is stored.
+/// What one request had and the hub did not store.
+#[derive(Debug, Default, PartialEq)]
+pub struct Lost {
+    /// Whole buckets that broke a rule.
+    pub buckets: u64,
+    /// Series of the other buckets. A machine with too many series would lose them silently.
+    pub series: u64,
+}
+
+/// Stores the buckets of one request. A bucket that is already there counts as stored. `node` is
+/// the row of the machine, and `arrived_unix_ms` is the clock of the hub when the header of the
+/// request arrived. After an error nothing is stored.
 pub fn store(
     db: &mut Connection,
     node: i64,
     arrived_unix_ms: u64,
     ingest: &Ingest,
-) -> rusqlite::Result<u64> {
+) -> rusqlite::Result<Lost> {
     let placed = |bucket| Some((bucket, place(bucket, ingest, arrived_unix_ms as i64)?));
     let good: Vec<_> = ingest.buckets.iter().filter_map(placed).collect();
-    let mut rejected = ingest.buckets.len() - good.len();
+    let mut lost = Lost::default();
     if !good.is_empty() {
         let change = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        rejected += add(&change, node, &ingest.live.run_id, &good)?;
+        lost = add(&change, node, &ingest.live.run_id, &good)?;
         change.commit()?;
     }
-    Ok(rejected as u64)
+    lost.buckets += (ingest.buckets.len() - good.len()) as u64;
+    Ok(lost)
 }
 
 /// Where a bucket belongs by the clock of the hub.
@@ -88,17 +98,18 @@ fn place(bucket: &Bucket, ingest: &Ingest, arrived: i64) -> Option<Place> {
     })
 }
 
+/// Never looks at more than 65 letters, because `place` asks for each bucket about the same text.
 fn is_text(text: &str) -> bool {
-    (1..=64).contains(&text.chars().count())
+    (1..=64).contains(&text.chars().take(65).count())
 }
 
-/// Gives the number of buckets above the limit of the machine.
+/// Gives the number of buckets above the limit of the machine, and of series that it left out.
 fn add(
     db: &Connection,
     node: i64,
     run_id: &str,
     buckets: &[(&Bucket, Place)],
-) -> rusqlite::Result<usize> {
+) -> rusqlite::Result<Lost> {
     let count = "SELECT count(*) FROM buckets WHERE node = ?1";
     let mut stored: i64 = db.query_row(count, [node], |row| row.get(0))?;
     let mut series = Series::read(db, node)?;
@@ -114,10 +125,10 @@ fn add(
         ))
     };
     let (mut p10, mut p300) = (merge("p10")?, merge("p300")?);
-    let mut rejected = 0;
+    let mut lost = Lost::default();
     for (bucket, Place { t, first_ms }) in buckets {
         if stored >= MAX_BUCKETS {
-            rejected += 1;
+            lost.buckets += 1;
             continue;
         }
         let new = insert.execute(params![
@@ -140,12 +151,14 @@ fn add(
             continue;
         }
         stored += 1;
-        for (id, agg) in series.find(bucket)? {
+        let found = series.find(bucket)?;
+        lost.series += (bucket.series.len() - found.len()) as u64;
+        for (id, agg) in found {
             p10.execute(params![t, id, agg.n, agg.sum, agg.min, agg.max])?;
             p300.execute(params![t / 300 * 300, id, agg.n, agg.sum, agg.min, agg.max])?;
         }
     }
-    Ok(rejected)
+    Ok(lost)
 }
 
 /// What makes a series: metric, GPU, source, unit and status. The GPU is empty for a metric of the

@@ -11,7 +11,12 @@ serde.workspace = true
 serde_json.workspace = true
 t3th3r-proto.workspace = true
 
+# The hub is not for Linux yet, so there is no need to compile SQLite into that program.
+[target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
+t3th3r-hub = { path = "../hub" }
+
 [target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2.186"
 t3th3r-collect-macos = { path = "../collect-macos" }
 
 [target.'cfg(target_os = "windows")'.dependencies]

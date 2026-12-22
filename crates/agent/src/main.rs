@@ -1,11 +1,14 @@
 use std::ffi::OsString;
 use std::io::{self, Write};
+use std::net::SocketAddrV4;
 use std::process::ExitCode;
 use std::time::Instant;
 use t3th3r_proto::v2::{Collector, schema};
 
 #[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
 mod background;
+#[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
+mod net;
 mod sampling;
 
 const MAX_SAMPLES: u16 = 3600;
@@ -14,11 +17,18 @@ const USAGE: &str = "Usage: t3th3r agent --once --json
        t3th3r agent run
        t3th3r agent install
        t3th3r agent uninstall
+       t3th3r hub run [--listen IP:PORT]...  (at most 3)
+       t3th3r hub install
+       t3th3r hub uninstall
+       t3th3r hub pair
+       t3th3r hub revoke NAME
        t3th3r schema";
 #[cfg(windows)]
 const MARK_USAGE: &str =
     "       t3th3r agent --once --json --on-mark  (Windows observer pipes only)";
 const NO_OUTPUT: &str = "Could not write output.";
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+const NOT_HERE: &str = "This command works only on macOS and Windows so far.";
 
 #[cfg(target_os = "linux")]
 use t3th3r_collect_linux::LinuxCollector as NativeCollector;
@@ -43,6 +53,68 @@ fn sample_count(options: &[OsString]) -> Option<u16> {
         .parse()
         .ok()
         .filter(|n| (1..=MAX_SAMPLES).contains(n))
+}
+
+/// What can follow `hub`.
+#[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
+#[derive(Debug, PartialEq)]
+enum HubCommand {
+    /// With the addresses to listen on, or none for the normal ones.
+    Run(Vec<SocketAddrV4>),
+    Install,
+    Uninstall,
+    Pair,
+    /// With the name of a machine.
+    Revoke(String),
+}
+
+fn hub_command(words: &[OsString]) -> Option<HubCommand> {
+    let (command, options) = words.split_first()?;
+    match (command.to_str()?, options) {
+        // At most three addresses, each after its flag.
+        ("run", options) if options.len() <= 6 => {
+            let address = |option: &[OsString]| match option {
+                [flag, address] if flag == "--listen" => address.to_str()?.parse().ok(),
+                _ => None,
+            };
+            let addresses: Option<_> = options.chunks(2).map(address).collect();
+            addresses.map(HubCommand::Run)
+        }
+        ("install", []) => Some(HubCommand::Install),
+        ("uninstall", []) => Some(HubCommand::Uninstall),
+        ("pair", []) => Some(HubCommand::Pair),
+        ("revoke", [name]) => Some(HubCommand::Revoke(name.to_str()?.into())),
+        _ => None,
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+fn run_hub(command: HubCommand) -> ExitCode {
+    use background::{HUB, hub, install};
+    report(match command {
+        HubCommand::Run(listen) => hub::run(listen).map(|never| match never {}),
+        HubCommand::Install if cfg!(windows) => {
+            eprintln!("The hub runs in the background only on a Mac so far. Use: t3th3r hub run");
+            return ExitCode::from(2);
+        }
+        HubCommand::Install => install::install(HUB),
+        HubCommand::Uninstall => install::uninstall(HUB),
+        HubCommand::Pair => hub::pair(),
+        HubCommand::Revoke(name) => hub::revoke(&name),
+    })
+}
+
+/// Prints what a command says, or its problem.
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+fn report(done: Result<String, String>) -> ExitCode {
+    let print = |text| writeln!(io::stdout().lock(), "{text}").map_err(|_| NO_OUTPUT.into());
+    match done.and_then(print) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(problem) => {
+            eprintln!("{problem}");
+            ExitCode::FAILURE
+        }
+    }
 }
 
 fn write_json(mut out: impl Write, value: &impl serde::Serialize) -> Result<(), &'static str> {
@@ -114,9 +186,9 @@ fn wait_for_mark(
 }
 
 fn main() -> ExitCode {
-    // Four arguments are supported. Keep one extra to reject trailing input
+    // Eight arguments are supported. Keep one extra to reject trailing input
     // without echoing arbitrary arguments or interpreting them as paths.
-    let args: Vec<_> = std::env::args_os().skip(1).take(5).collect();
+    let args: Vec<_> = std::env::args_os().skip(1).take(9).collect();
     let result = match args.as_slice() {
         #[cfg(windows)]
         [mode, once, json, mark]
@@ -145,22 +217,15 @@ fn main() -> ExitCode {
             if command == "run" {
                 background::run(background::AGENT, &mut NativeCollector::default())
             } else {
-                let done = if command == "install" {
+                return report(if command == "install" {
                     background::install::install(background::AGENT)
                 } else {
                     background::install::uninstall(background::AGENT)
-                };
-                match done {
-                    Ok(text) => writeln!(io::stdout().lock(), "{text}").map_err(|_| NO_OUTPUT),
-                    Err(problem) => {
-                        eprintln!("{problem}");
-                        return ExitCode::FAILURE;
-                    }
-                }
+                });
             }
             #[cfg(not(any(target_os = "macos", target_os = "windows")))]
             {
-                eprintln!("This command works only on macOS and Windows so far.");
+                eprintln!("{NOT_HERE}");
                 return ExitCode::from(2);
             }
         }
@@ -190,9 +255,18 @@ fn main() -> ExitCode {
             let usage = USAGE;
             writeln!(io::stdout().lock(), "{usage}").map_err(|_| NO_OUTPUT)
         }
-        [mode] if mode == "hub" => {
-            eprintln!("Hub mode is planned for M2.");
-            return ExitCode::from(2);
+        [mode, words @ ..] if mode == "hub" => {
+            let Some(command) = hub_command(words) else {
+                return usage_error();
+            };
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            return run_hub(command);
+            #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+            {
+                drop(command);
+                eprintln!("{NOT_HERE}");
+                return ExitCode::from(2);
+            }
         }
         _ => return usage_error(),
     };
@@ -260,6 +334,55 @@ mod tests {
             sample_count(&["--once".into(), "--count".into(), "2".into()]),
             None
         );
+    }
+
+    #[test]
+    fn the_hub_takes_only_its_own_words() {
+        let parse = |words: &str| {
+            let words: Vec<_> = words.split_whitespace().map(OsString::from).collect();
+            hub_command(&words)
+        };
+        let run = |addresses: &[&str]| {
+            let addresses = addresses.iter().map(|text| text.parse().unwrap());
+            Some(HubCommand::Run(addresses.collect()))
+        };
+        let (one, two, three) = ("127.0.0.1:0", "192.0.2.1:7433", "0.0.0.0:65535");
+        assert_eq!(parse("run"), run(&[]));
+        assert_eq!(parse(&format!("run --listen {one}")), run(&[one]));
+        assert_eq!(
+            parse(&format!(
+                "run --listen {one} --listen {two} --listen {three}"
+            )),
+            run(&[one, two, three])
+        );
+        assert_eq!(parse("install"), Some(HubCommand::Install));
+        assert_eq!(parse("uninstall"), Some(HubCommand::Uninstall));
+        assert_eq!(parse("pair"), Some(HubCommand::Pair));
+        let name = ["revoke".into(), "A Mac (2)".into()];
+        assert_eq!(
+            hub_command(&name),
+            Some(HubCommand::Revoke("A Mac (2)".into()))
+        );
+        for invalid in [
+            "",
+            "synthetic",
+            "run --listen",
+            "run 127.0.0.1:0",
+            "run --listen 127.0.0.1",
+            "run --listen 127.0.0.1:65536",
+            "run --listen localhost:7433",
+            "run --listen [::1]:7433",
+            "run --listen 127.0.0.1:0 --listen",
+            "run --port 127.0.0.1:0",
+            &format!("run {}", "--listen 127.0.0.1:0 ".repeat(4)),
+            "install --listen 127.0.0.1:0",
+            "uninstall uninstall",
+            "pair synthetic",
+            "revoke",
+            "revoke A Mac",
+        ] {
+            assert_eq!(parse(invalid), None, "{invalid}");
+        }
     }
 
     #[test]

@@ -32,7 +32,7 @@ jobs:
       - run: cargo +stable build --locked --workspace
       - run: cargo +stable clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo +stable test --locked --workspace
-      - name: Verify Windows SDK GPU query ABI
+      - name: Verify the Windows SDK ABI of all calls
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
@@ -83,7 +83,7 @@ jobs:
           [ "$code" -eq 1 ]
           grep -qF 'Run this command in a normal terminal, not as administrator.' <<< "$text"
           [ ! -e "$LOCALAPPDATA/Programs/T3TH3R" ]
-      - name: Install, replace, kill and remove the real background agent
+      - name: Install, replace, kill and remove the real background agent, and the hub on a Mac
         if: runner.os != 'Linux'
         shell: bash
         run: |
