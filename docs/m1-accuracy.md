@@ -57,7 +57,7 @@ If the second prompt remains unanswered for 6.5 seconds, the helper stops any st
 
 ### Supplemental macOS checks
 
-Keep uptime, thermal state, logical core count, memory pressure, the GPU wired limit, GPU non-OFF residency, estimated GPU power, system fan speed and die temperature outside the Activity Monitor score. These slots lack an established equivalent numeric reading in that UI. The observer omits them from comparison files. Unsupported slots have no value to compare.
+Keep uptime, thermal state, logical core count, memory pressure, the GPU wired limit, GPU non-OFF residency, estimated GPU power, whole-Mac power, system fan speed and die temperature outside the Activity Monitor score. These slots lack an established equivalent numeric reading in that UI. The observer omits them from comparison files. Unsupported slots have no value to compare.
 
 Use `node scripts/check_snapshot_schema.cjs` after the build and dependency setup in the [README](../README.md). It checks the v1 contract and reports supplemental availability separately. For an optional local cross-check, compare the same revision's `agent --once --json` privately against read-only queries immediately before and after the run. If a signal changes during the window, leave the observation unconfirmed. Do not change settings or generate memory pressure for this check.
 
@@ -92,13 +92,19 @@ The collector requires one AppleSMC keys endpoint and the same fan count (1–10
 
 Use the schema check for availability and format only. Do not adjust fans, enumerate controller keys or retain fan details for this check.
 
+#### Whole-Mac power on native Apple Silicon
+
+Activity Monitor shows no watts for the whole Mac, so `system_power` has no reference in this procedure. Require `measured`, `watts`, `macos_smc`, a value above 0 and an increasing point timestamp. The value must be higher than `gpu_power` at the same time and must rise with a CPU load.
+
+A power meter at the wall is the right reference on a desktop Mac. Compare averages over at least a minute of steady load, because the reading is one to two seconds behind. The meter shows more, because the reading leaves out the loss in the power supply. Keep the readings private. On a laptop, wait until the battery is full, because a meter also counts the charging.
+
 #### Die temperature on native Apple Silicon
 
 Activity Monitor shows no temperature, so `temperature` has no reference in this procedure. Require `measured`, `celsius`, `macos_smc`, a value from 0.1 to 200 in tenths and an increasing point timestamp. On a chip other than the base M1, M2, M3 or M4, expect `unavailable`.
 
 Check that the value follows the load. Run `agent --count 90 --json` and keep the output private. Leave the Mac idle for the first 20 seconds, run a load on a few CPU cores for 20 seconds, then stop it. The value must rise within a few seconds of the start and fall again after the end. It should stay above room temperature and below about 110 °C.
 
-Do not compare it with a tool that shows `TCMz` or a CPU hotspot. That key adds a safety margin and reads 10 to 30 °C higher. A tool that shows single sensors can serve as a check if it names the keys in the list of the agent.
+Do not compare it with a tool that shows `TCMz` or a CPU hotspot. That key includes a fixed margin and read 10 to 25 °C higher on an M4. A tool that shows single sensors can serve as a check if it names the keys in the list of the agent.
 
 ### Supplemental Windows GPU temperature
 

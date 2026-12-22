@@ -28,6 +28,7 @@ const units = {
   gpu_power: "watts",
   ane_power: "watts",
   package_power: "watts",
+  system_power: "watts",
   temperature: "celsius",
   thermal_state: "level",
   fan_speed: "rpm",
@@ -280,6 +281,13 @@ const supplementalMetrics = [
     invalidValues: [-1, 0, 0.09, 200.1, "65.7"],
   },
   {
+    name: "system_power",
+    platform: "macos",
+    sources: { source: "macos_smc", wrongSource: "macos_ioreport" },
+    measuredValues: [18.457, 0.01, 480],
+    invalidValues: [-1, 0, "18.457", null, true],
+  },
+  {
     name: "fan_speed",
     platform: "windows",
     measuredValues: [1200, 0, maxFanSpeed],
@@ -312,7 +320,7 @@ const rates = [
   {
     platform: "macos", name: "gpu_power", source: "macos_ioreport",
     status: "estimated", wrongStatus: "measured", values: [0, 0.125, 164.25],
-    invalidValues: [], wrongUnit: "percent", otherSlots: ["cpu_power", "ane_power", "package_power"],
+    invalidValues: [], wrongUnit: "percent", otherSlots: ["cpu_power", "ane_power", "package_power", "system_power"],
   },
   {
     platform: "windows", name: "cpu_power", source: "windows_pdh",

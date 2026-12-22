@@ -4,7 +4,7 @@ T3TH3R is an [MIT-licensed](LICENSE), local-first fleet monitor for people runni
 
 | Platform | What the agent can report today |
 | --- | --- |
-| macOS | CPU busy percentage, logical core count, physical RAM, estimated RAM used, memory pressure, swap used, uptime and thermal state. On native Apple Silicon, GPU non-OFF residency, estimated GPU watts, the configured GPU wired limit and system fan speed. On base M1 to M4 chips, the hottest CPU or GPU die sensor |
+| macOS | CPU busy percentage, logical core count, physical RAM, estimated RAM used, memory pressure, swap used, uptime and thermal state. On native Apple Silicon, GPU non-OFF residency, estimated GPU watts, the configured GPU wired limit, power drawn by the whole Mac and system fan speed. On base M1 to M4 chips, the hottest CPU or GPU die sensor |
 | Windows | CPU busy percentage, logical processor count, usable physical RAM, RAM used, uptime and, on supported WDDM hardware, busiest GPU engine utilization, dedicated memory used and capacity, main GPU temperature and main GPU fan speed. Page file use. With a current NVIDIA driver, the power of all NVIDIA GPUs in watts. Where Windows offers the counters, estimated watts of the processor package and of its cores |
 | Linux | The CLI and v1 schema work. All metric slots report `unsupported`. |
 
@@ -46,7 +46,7 @@ cargo run --locked -- schema
 
 Successive samples start roughly one second apart. The interval includes time spent collecting readings and writing output. A slow reader can extend the run. The agent collects one sample at a time, skips any extra wait after a slow sample and stops on an output error. The count limits the number of samples, without imposing a wall-clock deadline.
 
-The agent stores no history. Snapshots contain a schema version, agent version, platform and 18 metric slots. They omit host, account, process and GPU identifiers. Readings and timestamps can still reveal patterns of activity. Keep any redirected output private.
+The agent stores no history. Snapshots contain a schema version, agent version, platform and 19 metric slots. They omit host, account, process and GPU identifiers. Readings and timestamps can still reveal patterns of activity. Keep any redirected output private.
 
 ## Read a snapshot
 
@@ -85,7 +85,19 @@ The collector requires one `GPUPH` channel with `OFF` followed by `P1` through `
 
 On native Apple Silicon, the status is `estimated` with source `macos_ioreport` or `unavailable` when access, scope, units, counters or timestamps cannot be verified. A fresh unchanged counter can yield 0 W. A frozen timestamp cannot. Power and residency can be available independently. Other Mac architectures report `unsupported`.
 
-Use this estimate for local GPU trends. It cannot establish package power, wall power, energy cost or efficiency across machines. CPU, Neural Engine and package watts are unsupported. CPU and Neural Engine counters can [stall or update in batches](https://github.com/vladkens/macmon/issues/76). Summing the available components would give an incomplete package figure.
+Use this estimate for local GPU trends. It cannot establish package power, wall power, energy cost or efficiency across machines.
+
+CPU, Neural Engine and package watts are `unsupported` on Macs. On macOS 27 the CPU and Neural Engine counters [stand still for many minutes and then jump](https://github.com/vladkens/macmon/issues/76), so they cannot give a live value. Other tools read hidden counters through a table of numbers per chip and macOS version. macOS gives those counters no name or unit, so the agent could not notice a wrong one. Summing the components that work would give an incomplete package figure. The controller key `PHPC` is only [an estimate of the heat of the chip](https://github.com/torvalds/linux/blob/master/drivers/hwmon/macsmc-hwmon.c), so the agent does not show it as package power.
+
+#### Apple Silicon whole-Mac power
+
+`system_power` is the power that the whole Mac draws, in watts. It is the controller key `PSTR`, which Linux calls [Total System Power](https://github.com/torvalds/linux/blob/master/arch/arm64/boot/dts/apple/hwmon-common.dtsi) on every Apple Silicon Mac. The source is `macos_smc`, with its own pass and the same 100 ms limit as the fan speed below.
+
+- It is measured on the low-voltage side. The power from the wall is higher by the loss in the power supply or charger. For electricity cost, treat it as a lower bound.
+- In [published readings](https://github.com/dkorunic/iSMC/tree/master/internal/reports) it equals input volts times amps on a desktop, and battery volts times amps on battery. While a battery charges, the charging power is left out.
+- It includes everything the Mac feeds, such as its own display and USB devices. An external display with its own plug is not included.
+- The controller updates it about once a second, and it can be one more second behind. It has not been compared with a power meter yet.
+- It is not package power. A missing key, a zero or an impossible value makes it `unavailable`. Other Mac architectures report `unsupported`.
 
 #### Apple Silicon system fans
 
@@ -99,9 +111,9 @@ A fan at full speed can run slightly above its rated maximum, so the agent accep
 
 `temperature` is the hottest CPU or GPU die sensor in °C, in tenths. It comes from the same controller (`macos_smc`) in its own pass with the same 100 ms limit. The agent knows the sensors of the base M1, M2, M3 and M4. On any other chip and in a virtual machine the reading is `unavailable`. Other Mac architectures report `unsupported`.
 
-- The controller lists each sensor several times: as read, and again with a [fixed margin added](https://github.com/dkorunic/iSMC/blob/master/src/temp.txt). While a part of the chip is off, the plain key shows 0 and the other key shows only the margin. The agent uses the plain keys. Many tools show the key `TCMz` as the CPU temperature. It includes the margin and reads 10 to 30 °C higher, so the numbers differ.
+- The controller lists each sensor several times: as read, and again with a [fixed margin added](https://github.com/dkorunic/iSMC/blob/master/src/temp.txt). While a part of the chip is off, the plain key shows 0 and the other key shows only the margin. The agent uses the plain keys. Many tools show the key `TCMz` as the CPU temperature. It includes the margin and read 10 to 25 °C higher on an M4, so the numbers differ.
 - The names of the sensors change with every chip, and no single key works on all of them. The agent therefore has one fixed list per chip. A new chip has no temperature until its sensors are known, instead of a wrong one. The M4 list was checked on a real Mac. The M1, M2 and M3 lists come from [published readings](https://github.com/dkorunic/iSMC/tree/master/internal/reports).
-- The controller updates the values about once a second and smooths them. A short peak can be higher. A sensor that reads 0 belongs to a part that is off, so the agent skips it. One missing or impossible sensor makes the whole reading `unavailable`, because it could hide the highest one.
+- The controller updates the values about once a second. The plain key is not the peak of that second, so a short peak can be higher. A sensor that reads 0 belongs to a part that is off, so the agent skips it. One missing or impossible sensor makes the whole reading `unavailable`, because it could hide the highest one.
 - It covers the CPU and GPU only. Memory, storage, battery and case are not included. The sensors that macOS calls `PMU tdie` sit in the power management chips, so the agent does not use them.
 
 ### Windows

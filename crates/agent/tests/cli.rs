@@ -147,6 +147,14 @@ fn assert_snapshot(snapshot: &Value, schema: &Value) {
         assert!(heat["source"] == "macos_smc" && heat["unit"] == "celsius");
         assert!(heat.get("window_start_unix_ms").is_none());
         assert!(heat["status"] == "measured" || heat["status"] == "unavailable");
+        let system = &metrics["system_power"];
+        assert!(system["source"] == "macos_smc" && system["unit"] == "watts");
+        assert!(system.get("window_start_unix_ms").is_none());
+        if system["status"] == "measured" {
+            assert!(system["value"].as_f64().is_some_and(|x| x > 0.0));
+        } else {
+            assert!(system["status"] == "unavailable");
+        }
         let power = &metrics["gpu_power"];
         assert!(power["source"] == "macos_ioreport" && power["unit"] == "watts");
         if power["status"] == "estimated" {
@@ -187,6 +195,8 @@ fn assert_snapshot(snapshot: &Value, schema: &Value) {
         all(target_os = "macos", target_arch = "aarch64")
     )))]
     assert!(metrics["gpu_power"]["status"] == "unsupported");
+    #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+    assert!(metrics["system_power"]["status"] == "unsupported");
     #[cfg(not(any(
         target_os = "windows",
         all(target_os = "macos", target_arch = "aarch64")

@@ -1,12 +1,12 @@
 //! A closed subset of the Apple Silicon SMC interface. The only requests are
-//! metadata and data reads for the fan count, actual RPM and rated maximum, and
-//! for a fixed list of die sensors per chip.
+//! metadata and data reads for the fan count, actual RPM and rated maximum, for
+//! total system power, and for a fixed list of die sensors per chip.
 //! The private 80-byte protocol is separate from IOKit's public transport.
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod iokit;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-pub(crate) use iokit::{fan_speed, temperature};
+pub(crate) use iokit::{fan_speed, system_power, temperature};
 
 use std::mem::size_of;
 
@@ -62,7 +62,7 @@ impl Chip {
     /// letters are a, b, x and z: b is a plus a fixed margin, x is the peak and
     /// z is x plus a margin. Later chips use three names in a row, for a, b and
     /// z. TCMz, which other tools show as the CPU temperature, is the highest z
-    /// and reads 10 to 30 degrees higher.
+    /// and read 10 to 25 degrees higher on an M4.
     /// Names: https://github.com/dkorunic/iSMC/blob/master/src/temp.txt
     fn die_sensors(self) -> &'static [&'static [u8; 4]] {
         match self {
@@ -92,6 +92,7 @@ enum Field {
     Count,
     Actual(u8),
     Maximum(u8),
+    SystemPower,
     Die(Chip, usize),
 }
 
@@ -101,6 +102,7 @@ impl Field {
             Self::Count => (*b"FNum", *b"ui8 ", 1_u32),
             Self::Actual(n @ 0..=9) => ([b'F', b'0' + n, b'A', b'c'], *b"flt ", 4),
             Self::Maximum(n @ 0..=9) => ([b'F', b'0' + n, b'M', b'x'], *b"flt ", 4),
+            Self::SystemPower => (*b"PSTR", *b"flt ", 4),
             Self::Die(chip, n) => (**chip.die_sensors().get(n)?, *b"flt ", 4),
             _ => return None,
         };
@@ -150,6 +152,16 @@ fn maximum_rpm(exchange: &mut Exchange<'_>) -> Option<u64> {
         peak = peak.max(actual);
     }
     (Field::Count.read(exchange)?[0] == count).then(|| peak.round() as u64)
+}
+
+// Linux names PSTR "Total System Power" on every Apple Silicon Mac:
+// arch/arm64/boot/dts/apple/hwmon-common.dtsi. A running Mac always draws
+// power, so zero is a failed read. The upper bound is a broad data check.
+fn system_watts(exchange: &mut Exchange<'_>) -> Option<f64> {
+    let watts = f32::from_le_bytes(Field::SystemPower.read(exchange)?);
+    (0.01..=2000.0)
+        .contains(&watts)
+        .then(|| (f64::from(watts) * 1000.0).round() / 1000.0)
 }
 
 fn hottest_die(chip: Chip, exchange: &mut Exchange<'_>) -> Option<f64> {

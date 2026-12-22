@@ -1,6 +1,6 @@
 //! One short-lived read session with exactly one AppleSMC keys endpoint.
 
-use super::{Chip, Exchange, Message, hottest_die, maximum_rpm};
+use super::{Chip, Exchange, Message, hottest_die, maximum_rpm, system_watts};
 use crate::native::{continuous_time, cpu_brand};
 use libc::{c_char, c_void, kern_return_t, mach_port_t};
 use std::mem::size_of;
@@ -159,6 +159,10 @@ fn session<T>(read: impl FnOnce(&mut Exchange<'_>) -> Option<T>) -> Option<(T, u
 
 pub(crate) fn fan_speed() -> Option<(u64, u64)> {
     session(maximum_rpm)
+}
+
+pub(crate) fn system_power() -> Option<(f64, u64)> {
+    session(system_watts)
 }
 
 pub(crate) fn temperature() -> Option<(f64, u64)> {

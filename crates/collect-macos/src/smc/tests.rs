@@ -278,3 +278,15 @@ fn only_chips_with_known_sensors_have_a_temperature() {
         assert_eq!(Chip::from_brand(brand), None);
     }
 }
+
+#[test]
+fn system_power_is_one_positive_reading_in_milliwatts() {
+    let watts = |value| serve(&[(*b"PSTR", value)], system_watts);
+    assert_eq!(watts(Some(18.4567)), (Some(18.457), 2));
+    assert_eq!(watts(Some(0.01)).0, Some(0.01));
+    assert_eq!(watts(Some(2000.0)).0, Some(2000.0));
+    assert_eq!(watts(None), (None, 1));
+    for bad in [f32::NAN, f32::INFINITY, -1.0, 0.0, 0.001, 2000.1] {
+        assert_eq!(watts(Some(bad)).0, None);
+    }
+}

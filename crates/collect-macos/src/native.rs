@@ -449,6 +449,7 @@ impl Collector for MacosCollector {
         metrics.uptime = measured(uptime, Unit::Seconds, Source::MacosProcessInfo);
         #[cfg(target_arch = "aarch64")]
         {
+            metrics.system_power = controller(crate::smc::system_power(), Unit::Watts);
             metrics.temperature = controller(crate::smc::temperature(), Unit::Celsius);
             metrics.fan_speed = controller(crate::smc::fan_speed(), Unit::Rpm);
         }
