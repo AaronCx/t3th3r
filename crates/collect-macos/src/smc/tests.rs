@@ -247,17 +247,42 @@ fn one_missing_or_impossible_sensor_discards_the_temperature() {
 }
 
 #[test]
-fn die_sensors_are_a_closed_list_without_the_keys_that_add_a_margin() {
-    for chip in CHIPS {
-        let sensors = chip.die_sensors();
-        for (n, key) in sensors.iter().enumerate() {
-            assert!(!sensors[..n].contains(key));
-            // The next name holds the same reading plus the margin.
-            let margin = [key[0], key[1], key[2], key[3] + 1];
-            assert!(!sensors.contains(&&margin));
-            // These are power chips or already include a margin.
-            assert!(!key.starts_with(b"TC") && !key.starts_with(b"TPD"));
+fn die_sensors_are_exactly_the_checked_plain_keys() {
+    // Written out again on purpose. The key after each of these holds the same
+    // reading plus a margin, so a slip of one letter gives a believable value
+    // that is several degrees too high.
+    for (chip, checked) in [
+        (Chip::M1, "Tp 2a 3a 4a 5a 7a 8a 9a  Te 0a 3a  Th 1a  Ts 1a"),
+        (
+            Chip::M2,
+            "Tp 00 04 08 0C 0a 0e 0i 0m 0q  Te 04  Tg 0e 0m 0q",
+        ),
+        (
+            Chip::M3,
+            "Tp 00 04 08 0C 0G 0K 0O 0S 0W 0a 0e 0i 0m 0q 0u 0y 12 16  Te 04 0K  \
+             Tg 0C 0O 0W 0a 0i 0u",
+        ),
+        (
+            Chip::M4,
+            "Tp 00 04 08 0C 0U 0X 0a 0d 1A 1E 1Q  Te 04 08 0G 0R  \
+             Tg 0C 0G 0K 0O 0U 0X 0d 0j 0m",
+        ),
+    ] {
+        let mut kind = "";
+        let mut expected = Vec::new();
+        for word in checked.split_whitespace() {
+            if word.starts_with('T') {
+                kind = word;
+            } else {
+                expected.push(format!("{kind}{word}"));
+            }
         }
+        let sensors = chip.die_sensors();
+        let actual: Vec<_> = sensors
+            .iter()
+            .map(|key| key.escape_ascii().to_string())
+            .collect();
+        assert_eq!(actual, expected, "{chip:?}");
         let mut none = |_: &Message, _: &mut Message| panic!("unexpected request");
         assert!(Field::Die(chip, sensors.len()).read(&mut none).is_none());
     }
