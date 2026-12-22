@@ -71,6 +71,24 @@ pub(super) fn reason(status: u32) -> Reason {
     }
 }
 
+/// Adds a counter to a query. `add` tries it once and gives the status.
+pub(super) fn add(mut add: impl FnMut() -> u32) -> Result<(), Reason> {
+    // Very rarely Windows cannot read its counter names, and can right after.
+    const CANNOT_READ_NAMES: u32 = 0xC000_0BC8;
+    const TRIES: usize = 3;
+    let mut status = add();
+    for _ in 1..TRIES {
+        if status != CANNOT_READ_NAMES {
+            break;
+        }
+        status = add();
+    }
+    match status {
+        0 => Ok(()),
+        status => Err(reason(status)),
+    }
+}
+
 pub(super) trait Counter<T> {
     fn collect(&self) -> Option<Sample>;
     fn read(&self) -> Result<T, Reason>;
@@ -684,6 +702,25 @@ mod tests {
             (5, Reason::READ_FAILED),
         ] {
             assert_eq!(reason(status), expected, "{status:#x}");
+        }
+    }
+
+    #[test]
+    fn unreadable_counter_names_are_tried_again() {
+        const NAMES: u32 = 0xC000_0BC8;
+        const NO_COUNTER: u32 = 0xC000_0BB9;
+        for (answers, expected, tries) in [
+            ([0, 0, 0, 0], Ok(()), 1),
+            ([NAMES, 0, 0, 0], Ok(()), 2),
+            ([NAMES, NAMES, 0, 0], Ok(()), 3),
+            ([NAMES, NAMES, NAMES, 0], Err(Reason::READ_FAILED), 3),
+            ([NAMES, NO_COUNTER, 0, 0], Err(Reason::NOT_PRESENT), 2),
+            ([NO_COUNTER, 0, 0, 0], Err(Reason::NOT_PRESENT), 1),
+            ([5, 0, 0, 0], Err(Reason::READ_FAILED), 1),
+        ] {
+            let mut left = answers.into_iter();
+            let result = add(|| left.next().unwrap());
+            assert_eq!((result, 4 - left.len()), (expected, tries), "{answers:x?}");
         }
     }
 }
