@@ -160,3 +160,158 @@ fn rejects_invalid_fan_values_even_below_another_valid_peak() {
         assert_eq!(reading(&[(4200.0, 4500.0), (0.0, bad)]), None);
     }
 }
+
+// Serve float keys in one fixed order and check every request byte. A reading
+// of None stands for a key that this Mac does not have.
+fn serve<T>(
+    keys: &[([u8; 4], Option<f32>)],
+    read: impl FnOnce(&mut Exchange<'_>) -> Option<T>,
+) -> (Option<T>, usize) {
+    let mut calls = 0;
+    let result = read(&mut |request, output| {
+        let (key, value) = keys[calls / 2];
+        let mut expected = [0; 80];
+        expected[..4].copy_from_slice(&u32::from_be_bytes(key).to_le_bytes());
+        output.0.fill(0);
+        if calls % 2 == 0 {
+            expected[42] = 9;
+            output.0[28..37].copy_from_slice(b"\x04\0\0\0 tlf\x80");
+            if value.is_none() {
+                output.0[40] = 0x84;
+            }
+        } else {
+            expected[42] = 5;
+            expected[28..37].copy_from_slice(b"\x04\0\0\0 tlf\x80");
+            output.0[48..52].copy_from_slice(&value.unwrap().to_le_bytes());
+        }
+        assert_eq!(request.0, expected);
+        calls += 1;
+        Some(80)
+    });
+    (result, calls)
+}
+
+const CHIPS: [Chip; 4] = [Chip::M1, Chip::M2, Chip::M3, Chip::M4];
+
+fn hottest(chip: Chip, change: impl Fn(usize) -> Option<f32>) -> Option<f64> {
+    let sensors = chip.die_sensors().iter().enumerate();
+    let keys: Vec<_> = sensors.map(|(n, &&key)| (key, change(n))).collect();
+    let (peak, calls) = serve(&keys, |exchange| hottest_die(chip, exchange));
+    if peak.is_some() {
+        assert_eq!(calls, 2 * keys.len());
+    }
+    peak
+}
+
+#[test]
+fn temperature_is_the_highest_die_reading_in_tenths_on_every_known_chip() {
+    for chip in CHIPS {
+        for hot in 0..chip.die_sensors().len() {
+            let peak = hottest(chip, |n| Some(if n == hot { 71.26 } else { 40.0 }));
+            assert_eq!(peak, Some(71.3));
+        }
+        assert_eq!(hottest(chip, |_| Some(0.1)), Some(0.1));
+        assert_eq!(hottest(chip, |_| Some(200.0)), Some(200.0));
+    }
+}
+
+#[test]
+fn a_block_that_is_switched_off_is_skipped_but_never_becomes_a_reading() {
+    for chip in CHIPS {
+        let only = |on| hottest(chip, |n| Some(if n == on { 33.5 } else { 0.0 }));
+        assert_eq!(only(0), Some(33.5));
+        assert_eq!(only(chip.die_sensors().len() - 1), Some(33.5));
+        assert_eq!(hottest(chip, |_| Some(0.0)), None);
+    }
+}
+
+#[test]
+fn one_missing_or_impossible_sensor_discards_the_temperature() {
+    let invalid = [
+        f32::NAN,
+        f32::INFINITY,
+        f32::NEG_INFINITY,
+        -2.75,
+        0.05,
+        200.5,
+    ];
+    for chip in CHIPS {
+        for bad in 0..chip.die_sensors().len() {
+            let with = |value| hottest(chip, |n| if n == bad { value } else { Some(90.0) });
+            assert_eq!(with(None), None);
+            for value in invalid {
+                assert_eq!(with(Some(value)), None);
+            }
+        }
+    }
+}
+
+#[test]
+fn die_sensors_are_exactly_the_checked_plain_keys() {
+    // Written out again on purpose. The key after each of these holds the same
+    // reading plus a margin, so a slip of one letter gives a believable value
+    // that is several degrees too high.
+    for (chip, checked) in [
+        (Chip::M1, "Tp 2a 3a 4a 5a 7a 8a 9a  Te 0a 3a  Th 1a  Ts 1a"),
+        (
+            Chip::M2,
+            "Tp 00 04 08 0C 0a 0e 0i 0m 0q  Te 04  Tg 0e 0m 0q",
+        ),
+        (
+            Chip::M3,
+            "Tp 00 04 08 0C 0G 0K 0O 0S 0W 0a 0e 0i 0m 0q 0u 0y 12 16  Te 04 0K  \
+             Tg 0C 0O 0W 0a 0i 0u",
+        ),
+        (
+            Chip::M4,
+            "Tp 00 04 08 0C 0U 0X 0a 0d 1A 1E 1Q  Te 04 08 0G 0R  \
+             Tg 0C 0G 0K 0O 0U 0X 0d 0j 0m",
+        ),
+    ] {
+        let mut kind = "";
+        let mut expected = Vec::new();
+        for word in checked.split_whitespace() {
+            if word.starts_with('T') {
+                kind = word;
+            } else {
+                expected.push(format!("{kind}{word}"));
+            }
+        }
+        let sensors = chip.die_sensors();
+        let actual: Vec<_> = sensors
+            .iter()
+            .map(|key| key.escape_ascii().to_string())
+            .collect();
+        assert_eq!(actual, expected, "{chip:?}");
+        let mut none = |_: &Message, _: &mut Message| panic!("unexpected request");
+        assert!(Field::Die(chip, sensors.len()).read(&mut none).is_none());
+    }
+}
+
+#[test]
+fn only_chips_with_known_sensors_have_a_temperature() {
+    for (brand, chip) in [
+        (b"Apple M1\0", Chip::M1),
+        (b"Apple M2\0", Chip::M2),
+        (b"Apple M3\0", Chip::M3),
+        (b"Apple M4\0", Chip::M4),
+    ] {
+        assert_eq!(Chip::from_brand(brand), Some(chip));
+    }
+    // A newer chip, the start of a longer name and a virtual machine.
+    for brand in [b"Apple M5\0", b"Apple M1 ", b"Apple pro"] {
+        assert_eq!(Chip::from_brand(brand), None);
+    }
+}
+
+#[test]
+fn system_power_is_one_positive_reading_in_milliwatts() {
+    let watts = |value| serve(&[(*b"PSTR", value)], system_watts);
+    assert_eq!(watts(Some(18.4567)), (Some(18.457), 2));
+    assert_eq!(watts(Some(0.01)).0, Some(0.01));
+    assert_eq!(watts(Some(2000.0)).0, Some(2000.0));
+    assert_eq!(watts(None), (None, 1));
+    for bad in [f32::NAN, f32::INFINITY, -1.0, 0.0, 0.001, 2000.1] {
+        assert_eq!(watts(Some(bad)).0, None);
+    }
+}

@@ -1,11 +1,12 @@
 //! A closed subset of the Apple Silicon SMC interface. The only requests are
-//! metadata and data reads for the fan count, actual RPM and rated maximum.
+//! metadata and data reads for the fan count, actual RPM and rated maximum, for
+//! total system power, and for a fixed list of die sensors per chip.
 //! The private 80-byte protocol is separate from IOKit's public transport.
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod iokit;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-pub(crate) use iokit::fan_speed;
+pub(crate) use iokit::{fan_speed, system_power, temperature};
 
 use std::mem::size_of;
 
@@ -32,10 +33,67 @@ impl Message {
     }
 }
 
+/// The chips whose die sensors are known. The names differ on every chip, and
+/// the same name can mean something else on the next one. So a chip that is not
+/// listed here has no temperature, instead of a wrong one.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Chip {
+    M1,
+    M2,
+    M3,
+    M4,
+}
+
+impl Chip {
+    /// Match the whole name with its final zero byte. Longer names, such as
+    /// the Pro and Max chips, have other sensors.
+    fn from_brand(brand: &[u8; 9]) -> Option<Self> {
+        match brand {
+            b"Apple M1\0" => Some(Self::M1),
+            b"Apple M2\0" => Some(Self::M2),
+            b"Apple M3\0" => Some(Self::M3),
+            b"Apple M4\0" => Some(Self::M4),
+            _ => None,
+        }
+    }
+
+    /// The plain readings of the CPU (Tp, Te) and GPU (Tg, on M1 Th1 and Ts1)
+    /// die sensors. The controller lists each sensor several times. On M1 the
+    /// letters are a, b, x and z: b is a plus a fixed margin, x is the peak and
+    /// z is x plus a margin. Later chips use three names in a row, for a, b and
+    /// z. TCMz, which other tools show as the CPU temperature, is the highest z
+    /// and read 10 to 25 degrees higher on an M4.
+    /// Names: https://github.com/dkorunic/iSMC/blob/master/src/temp.txt
+    fn die_sensors(self) -> &'static [&'static [u8; 4]] {
+        match self {
+            Self::M1 => &[
+                b"Tp2a", b"Tp3a", b"Tp4a", b"Tp5a", b"Tp7a", b"Tp8a", b"Tp9a", b"Te0a", b"Te3a",
+                b"Th1a", b"Ts1a",
+            ],
+            Self::M2 => &[
+                b"Tp00", b"Tp04", b"Tp08", b"Tp0C", b"Tp0a", b"Tp0e", b"Tp0i", b"Tp0m", b"Tp0q",
+                b"Te04", b"Tg0e", b"Tg0m", b"Tg0q",
+            ],
+            Self::M3 => &[
+                b"Tp00", b"Tp04", b"Tp08", b"Tp0C", b"Tp0G", b"Tp0K", b"Tp0O", b"Tp0S", b"Tp0W",
+                b"Tp0a", b"Tp0e", b"Tp0i", b"Tp0m", b"Tp0q", b"Tp0u", b"Tp0y", b"Tp12", b"Tp16",
+                b"Te04", b"Te0K", b"Tg0C", b"Tg0O", b"Tg0W", b"Tg0a", b"Tg0i", b"Tg0u",
+            ],
+            Self::M4 => &[
+                b"Tp00", b"Tp04", b"Tp08", b"Tp0C", b"Tp0U", b"Tp0X", b"Tp0a", b"Tp0d", b"Tp1A",
+                b"Tp1E", b"Tp1Q", b"Te04", b"Te08", b"Te0G", b"Te0R", b"Tg0C", b"Tg0G", b"Tg0K",
+                b"Tg0O", b"Tg0U", b"Tg0X", b"Tg0d", b"Tg0j", b"Tg0m",
+            ],
+        }
+    }
+}
+
 enum Field {
     Count,
     Actual(u8),
     Maximum(u8),
+    SystemPower,
+    Die(Chip, usize),
 }
 
 impl Field {
@@ -44,6 +102,8 @@ impl Field {
             Self::Count => (*b"FNum", *b"ui8 ", 1_u32),
             Self::Actual(n @ 0..=9) => ([b'F', b'0' + n, b'A', b'c'], *b"flt ", 4),
             Self::Maximum(n @ 0..=9) => ([b'F', b'0' + n, b'M', b'x'], *b"flt ", 4),
+            Self::SystemPower => (*b"PSTR", *b"flt ", 4),
+            Self::Die(chip, n) => (**chip.die_sensors().get(n)?, *b"flt ", 4),
             _ => return None,
         };
 
@@ -92,6 +152,30 @@ fn maximum_rpm(exchange: &mut Exchange<'_>) -> Option<u64> {
         peak = peak.max(actual);
     }
     (Field::Count.read(exchange)?[0] == count).then(|| peak.round() as u64)
+}
+
+// Linux names PSTR "Total System Power" on every Apple Silicon Mac:
+// arch/arm64/boot/dts/apple/hwmon-common.dtsi. A running Mac always draws
+// power, so zero is a failed read. The upper bound is a broad data check.
+fn system_watts(exchange: &mut Exchange<'_>) -> Option<f64> {
+    let watts = f32::from_le_bytes(Field::SystemPower.read(exchange)?);
+    (0.01..=2000.0)
+        .contains(&watts)
+        .then(|| (f64::from(watts) * 1000.0).round() / 1000.0)
+}
+
+fn hottest_die(chip: Chip, exchange: &mut Exchange<'_>) -> Option<f64> {
+    let mut peak = 0.0_f32;
+    for n in 0..chip.die_sensors().len() {
+        let celsius = f32::from_le_bytes(Field::Die(chip, n).read(exchange)?);
+        // A sensor reads exactly zero while its part of the chip has no power.
+        // Any other value outside the exported range could hide the peak.
+        if celsius != 0.0 && !(0.1..=200.0).contains(&celsius) {
+            return None;
+        }
+        peak = peak.max(celsius);
+    }
+    (peak > 0.0).then(|| (f64::from(peak) * 10.0).round() / 10.0)
 }
 
 #[cfg(test)]

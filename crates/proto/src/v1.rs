@@ -159,6 +159,7 @@ impl<T> Metric<T> {
 enum Observation {
     Measured,
     PositiveInteger,
+    Positive,
     Pressure,
     ConfiguredWiredLimit,
     Estimated,
@@ -212,7 +213,8 @@ metric_slots! {
     gpu_power: f64 => Watts, Macos(MacosIoreport, EstimatedRate), Windows(WindowsNvml, Measured);
     ane_power: f64 => Watts;
     package_power: f64 => Watts, Windows(WindowsPdh, EstimatedRate);
-    temperature: f64 => Celsius, Windows(WindowsD3dkmt, Measured);
+    system_power: f64 => Watts, Macos(MacosSmc, Positive);
+    temperature: f64 => Celsius, Macos(MacosSmc, Measured), Windows(WindowsD3dkmt, Measured);
     thermal_state: u64 => Level, Macos(MacosProcessInfo, Measured);
     fan_speed: u64 => Rpm, Macos(MacosSmc, Measured), Windows(WindowsD3dkmt, Measured);
 }
@@ -265,6 +267,9 @@ fn metric_schema(
 
     let value = match unit {
         Unit::Percent => json!({"type": "number", "minimum": 0, "maximum": 100}),
+        Unit::Watts if matches!(observation, Observation::Positive) => {
+            json!({"type": "number", "exclusiveMinimum": 0})
+        }
         Unit::Watts => json!({"type": "number", "minimum": 0}),
         Unit::Celsius => json!({"type": "number", "minimum": 0.1, "maximum": 200}),
         Unit::Rpm => json!({"type": "integer", "minimum": 0, "maximum": u16::MAX}),
@@ -286,6 +291,7 @@ fn metric_schema(
     let status = match observation {
         Observation::Measured
         | Observation::PositiveInteger
+        | Observation::Positive
         | Observation::Pressure
         | Observation::ConfiguredWiredLimit
         | Observation::Rate => "measured",
@@ -340,6 +346,16 @@ fn platform_schema(platform: Platform) -> Value {
             power["title"] = json!("Estimated average GPU power");
             power["description"] = json!(
                 "Watts estimated from the Apple Energy Model GPU Energy counter over its publication interval. Window timestamps mark the two reads. This excludes other component estimates and cannot establish package or wall power."
+            );
+            let system = &mut metrics["properties"]["system_power"];
+            system["title"] = json!("Power drawn by the whole Mac");
+            system["description"] = json!(
+                "Watts that the whole Mac takes in on the low-voltage side, from the total system power key of the Apple Silicon SMC. On battery this is the drain. Charging the battery is left out. The power taken from the wall is higher by the loss in its power supply or charger. An external display with its own supply is not included. This is not package power."
+            );
+            let heat = &mut metrics["properties"]["temperature"];
+            heat["title"] = json!("Hottest CPU or GPU die sensor");
+            heat["description"] = json!(
+                "Highest Apple Silicon SMC reading in degrees Celsius across the CPU and GPU die sensors that the agent knows for this chip, without the fixed margin that the controller adds in other keys. A short peak can be higher. Blocks that are switched off are left out. This does not cover other parts of the Mac."
             );
             let fan = &mut metrics["properties"]["fan_speed"];
             fan["title"] = json!("Highest reported system fan speed");
@@ -498,6 +514,30 @@ mod tests {
             let description = metrics[slot]["description"].as_str().unwrap();
             assert!(description.contains(scope), "{slot}");
         }
+    }
+
+    #[test]
+    fn mac_heat_and_power_say_what_they_cover() {
+        let mac = platform_schema(Platform::Macos);
+        let slots = &mac["properties"]["metrics"]["properties"];
+        for (slot, phrases) in [
+            (
+                "temperature",
+                ["CPU and GPU die sensors", "without the fixed margin"],
+            ),
+            ("system_power", ["whole Mac", "loss in its power supply"]),
+        ] {
+            let reading = &slots[slot]["oneOf"][1]["properties"];
+            assert_eq!(reading["status"]["const"], "measured");
+            assert_eq!(reading["source"]["const"], "macos_smc");
+            for phrase in phrases {
+                let description = slots[slot]["description"].as_str().unwrap();
+                assert!(description.contains(phrase), "{slot}: {phrase}");
+            }
+        }
+        // A running Mac draws power, so zero can only mean a failed read.
+        let watts = &slots["system_power"]["oneOf"][1]["properties"]["value"];
+        assert_eq!(watts["exclusiveMinimum"], 0);
     }
 
     #[test]
