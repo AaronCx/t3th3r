@@ -9,17 +9,17 @@
   "awake_ms": 7200456,
   "device": {
     "os_version": {
-      "value": "11",
+      "value": "10.0.22000",
       "source": "windows_system_info"
     },
     "model": null,
     "cpu_name": {
       "value": "Example CPU",
-      "source": "windows_system_info"
+      "source": "windows_registry"
     },
     "form_factor": {
       "value": "desktop",
-      "source": "windows_system_info"
+      "source": "windows_power"
     }
   },
   "metrics": {
