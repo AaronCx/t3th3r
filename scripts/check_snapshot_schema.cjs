@@ -207,7 +207,7 @@ const invalidWindows = [
   ["GPU bytes with a window", (s) => { s.metrics.gpu_memory_used.window_start_unix_ms = 1000; }],
   ["GPU bytes with a fraction", (s) => { s.metrics.gpu_memory_used.value = 0.5; }],
   ["GPU bytes with a memory source", (s) => { s.metrics.gpu_memory_used.source = "windows_memory"; }],
-  ["measured Windows swap", (s) => { s.metrics.swap_used = { ...s.metrics.memory_used }; }],
+  ["Windows swap from the memory source", (s) => { s.metrics.swap_used = { ...s.metrics.memory_used }; }],
   ["PDH GPU capacity", (s) => { s.metrics.gpu_memory_total = { ...s.metrics.gpu_memory_used }; }],
   ["estimated GPU capacity", (s) => { s.metrics.gpu_memory_total.status = "estimated"; }],
   ["negative GPU capacity", (s) => { s.metrics.gpu_memory_total.value = -1; }],
@@ -259,6 +259,13 @@ const supplementalMetrics = [
     invalidValues: [-1, 0, 0.09, 200.1, "65.7"],
   },
   {
+    name: "swap_used",
+    platform: "windows",
+    sources: { source: "windows_page_file", wrongSource: "windows_memory" },
+    measuredValues: [4096, 0, 8 * 1024 ** 3],
+    invalidValues: [-1, 0.5, "4096", null],
+  },
+  {
     name: "gpu_power",
     platform: "windows",
     sources: { source: "windows_nvml", wrongSource: "windows_d3dkmt" },
@@ -289,30 +296,41 @@ function validateMetric(snapshot, name, metric) {
   return validate({ ...snapshot, metrics: { ...snapshot.metrics, [name]: metric } });
 }
 
-const macosGpuRates = {
-  gpu_usage: {
+const rates = [
+  {
+    platform: "macos", name: "gpu_usage", source: "macos_ioreport",
     status: "measured", wrongStatus: "estimated", values: [0, 42.5, 100],
     invalidValues: [100.1], wrongUnit: "bytes", otherSlots: [],
   },
-  gpu_power: {
+  {
+    platform: "macos", name: "gpu_power", source: "macos_ioreport",
     status: "estimated", wrongStatus: "measured", values: [0, 0.125, 164.25],
     invalidValues: [], wrongUnit: "percent", otherSlots: ["cpu_power", "ane_power", "package_power"],
   },
-};
+  {
+    platform: "windows", name: "cpu_power", source: "windows_pdh",
+    status: "estimated", wrongStatus: "measured", values: [0, 0.125, 21.5],
+    invalidValues: [], wrongUnit: "percent", otherSlots: ["gpu_power", "ane_power"],
+  },
+  {
+    platform: "windows", name: "package_power", source: "windows_pdh",
+    status: "estimated", wrongStatus: "measured", values: [0.125, 38.25, 350],
+    invalidValues: [], wrongUnit: "percent", otherSlots: ["gpu_power", "ane_power"],
+  },
+];
 
-for (const [name, config] of Object.entries(macosGpuRates)) {
-  const { status, wrongStatus, values, invalidValues, wrongUnit, otherSlots } = config;
+for (const { platform, name, source, status, wrongStatus, values, invalidValues, wrongUnit, otherSlots } of rates) {
+  const snapshot = defaults[platform];
   const unit = units[name];
-  const source = "macos_ioreport";
   const rate = {
     status, unit, source, value: 0, window_start_unix_ms: 1000, observed_at_unix_ms: 2000,
   };
   const unavailable = { status: "unavailable", unit, source, attempted_at_unix_ms: 2000 };
   for (const value of values) {
-    assert.ok(validateMetric(defaults.macos, name, { ...rate, value }),
-      `schema rejected ${status} macOS ${name} value ${value}`);
+    assert.ok(validateMetric(snapshot, name, { ...rate, value }),
+      `schema rejected ${status} ${platform} ${name} value ${value}`);
   }
-  assert.ok(validateMetric(defaults.macos, name, unavailable), `schema rejected unavailable macOS ${name}`);
+  assert.ok(validateMetric(snapshot, name, unavailable), `schema rejected unavailable ${platform} ${name}`);
 
   for (const [reading, invalidFields] of [
     [rate, [
@@ -327,11 +345,11 @@ for (const [name, config] of Object.entries(macosGpuRates)) {
       ["with an observation time", { observed_at_unix_ms: 2000 }],
     ]],
   ]) {
-    const label = `${reading.status} macOS ${name}`;
+    const label = `${reading.status} ${platform} ${name}`;
     const invalidReadings = [
       ["with the wrong unit", { unit: wrongUnit }],
-      ["with the Windows source", { source: "windows_pdh" }],
-      ["with a different macOS source", { source: "macos_sysctl" }],
+      ["with a source of the other platform", { source: platform === "macos" ? "windows_pdh" : "macos_ioreport" }],
+      ["with a different source", { source: platform === "macos" ? "macos_sysctl" : "windows_memory" }],
       ["with an unknown source", { source: "unknown" }],
       ["with a null source", { source: null }],
       ["with a device ID", { device_id: "synthetic" }],
@@ -350,16 +368,15 @@ for (const [name, config] of Object.entries(macosGpuRates)) {
       }
     }
     for (const [description, candidate] of invalidReadings) {
-      assert.ok(!validateMetric(defaults.macos, name, candidate), `schema accepted ${label} ${description}`);
+      assert.ok(!validateMetric(snapshot, name, candidate), `schema accepted ${label} ${description}`);
       negativeCount += 1;
     }
-    for (const platform of ["linux", "windows"]) {
-      assert.ok(!validateMetric(defaults[platform], name, reading),
-        `schema accepted ${reading.status} IOReport ${name} on ${platform}`);
+    for (const other of Object.keys(defaults).filter((key) => key !== platform)) {
+      assert.ok(!validateMetric(defaults[other], name, reading), `schema accepted ${label} on ${other}`);
       negativeCount += 1;
     }
     for (const slot of otherSlots) {
-      assert.ok(!validateMetric(defaults.macos, slot, reading), `schema accepted ${label} in ${slot}`);
+      assert.ok(!validateMetric(snapshot, slot, reading), `schema accepted ${label} in ${slot}`);
       negativeCount += 1;
     }
   }
@@ -479,9 +496,9 @@ process.stdout.write(`Native ${native.platform} gate status: ${coverage.join(" "
 const supplementalCoverage = supplementalMetrics
   .filter(({ platform }) => platform === native.platform)
   .map(({ name }) => `${name}=${native.metrics[name].status}`);
-if (native.platform === "macos") {
-  supplementalCoverage.push(...Object.keys(macosGpuRates).map((name) => `${name}=${native.metrics[name].status}`));
-}
+supplementalCoverage.push(...rates
+  .filter(({ platform }) => platform === native.platform)
+  .map(({ name }) => `${name}=${native.metrics[name].status}`));
 if (supplementalCoverage.length > 0) {
   process.stdout.write(`Native ${native.platform} supplemental status: ${supplementalCoverage.join(" ")}\n`);
 }

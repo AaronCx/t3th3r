@@ -41,7 +41,7 @@ A UTC runner alone cannot reproduce the local offset. The portable tests also fe
 
 ### Windows observer timing
 
-Process and counter setup can take longer than the 250 ms allowed at each rate endpoint. For the CPU and GPU panes, the helper launches a fresh local process **before** prompting for the first mark. The agent opens the three PDH queries, signals readiness and waits. The first Enter triggers the initial CPU and GPU counter reads on those same queries. Their second reads follow one shared one-second wait. The agent brackets each refresh as described above. It receives no UI timestamps or values.
+Process and counter setup can take longer than the 250 ms allowed at each rate endpoint. For the CPU and GPU panes, the helper launches a fresh local process **before** prompting for the first mark. The agent opens its PDH queries, signals readiness and waits. The first Enter triggers the initial CPU and GPU counter reads on those same queries. Their second reads follow one shared one-second wait. The agent brackets each refresh as described above. It receives no UI timestamps or values.
 
 After building the matching debug binary, check the complete timing path from the checkout root.
 

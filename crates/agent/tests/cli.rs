@@ -198,12 +198,33 @@ fn assert_snapshot(snapshot: &Value, schema: &Value) {
         ("fan_speed", "windows_d3dkmt"),
         ("gpu_power", "windows_nvml"),
         ("memory_used", "windows_memory"),
+        ("swap_used", "windows_page_file"),
     ] {
         assert!(metrics[name]["source"] == source, "{name}");
         assert!(matches!(
             metrics[name]["status"].as_str().unwrap(),
             "measured" | "unavailable"
         ));
+    }
+    #[cfg(target_os = "windows")]
+    for name in ["cpu_power", "package_power"] {
+        let power = &metrics[name];
+        assert!(power["source"] == "windows_pdh" && power["unit"] == "watts");
+        if power["status"] == "estimated" {
+            assert!(
+                power["value"]
+                    .as_f64()
+                    .is_some_and(|x| x.is_finite() && x > 0.0)
+            );
+            let start = power["window_start_unix_ms"].as_u64().unwrap();
+            assert!(start > 0 && start < power["observed_at_unix_ms"].as_u64().unwrap());
+        } else {
+            assert!(power["status"] == "unavailable", "{name}");
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    for name in ["cpu_power", "package_power"] {
+        assert!(metrics[name]["status"] == "unsupported", "{name}");
     }
     #[cfg(target_os = "windows")]
     {

@@ -42,6 +42,7 @@ pub enum Source {
     WindowsD3dkmt,
     WindowsNvml,
     WindowsMemory,
+    WindowsPageFile,
     WindowsSystemInfo,
     WindowsTickCount,
 }
@@ -201,16 +202,16 @@ metric_slots! {
     memory_total: u64 => Bytes, Macos(MacosSysctl, PositiveInteger), Windows(WindowsMemory, PositiveInteger);
     memory_used: u64 => Bytes, Macos(MachVm, Estimated), Windows(WindowsMemory, Measured);
     memory_pressure: u64 => Level, Macos(MacosSysctl, Pressure);
-    swap_used: u64 => Bytes, Macos(MacosSysctl, Measured);
+    swap_used: u64 => Bytes, Macos(MacosSysctl, Measured), Windows(WindowsPageFile, Measured);
     uptime: u64 => Seconds, Macos(MacosProcessInfo, Measured), Windows(WindowsTickCount, Measured);
     gpu_usage: f64 => Percent, Macos(MacosIoreport, Rate), Windows(WindowsPdh, Rate);
     gpu_memory_used: u64 => Bytes, Windows(WindowsPdh, Measured);
     gpu_memory_total: u64 => Bytes, Windows(WindowsD3dkmt, Measured);
     gpu_wired_limit: u64 => Bytes, Macos(MacosSysctl, ConfiguredWiredLimit);
-    cpu_power: f64 => Watts;
+    cpu_power: f64 => Watts, Windows(WindowsPdh, EstimatedRate);
     gpu_power: f64 => Watts, Macos(MacosIoreport, EstimatedRate), Windows(WindowsNvml, Measured);
     ane_power: f64 => Watts;
-    package_power: f64 => Watts;
+    package_power: f64 => Watts, Windows(WindowsPdh, EstimatedRate);
     temperature: f64 => Celsius, Windows(WindowsD3dkmt, Measured);
     thermal_state: u64 => Level, Macos(MacosProcessInfo, Measured);
     fan_speed: u64 => Rpm, Macos(MacosSmc, Measured), Windows(WindowsD3dkmt, Measured);
@@ -361,6 +362,21 @@ fn platform_schema(platform: Platform) -> Value {
             fan["description"] = json!(
                 "Highest main fan speed in RPM across the eligible physical GPUs whose driver reports a fan, at the end of the WDDM query pass. Zero means that none of these main fans reports any speed. This excludes system fans."
             );
+            let package = &mut metrics["properties"]["package_power"];
+            package["title"] = json!("Estimated processor package power");
+            package["description"] = json!(
+                "Average watts over the measured window from the energy counters of the processor, added over all processors. This is the whole chip, so it contains the cores and usually integrated graphics. Do not add cpu_power. It excludes graphics cards and cannot establish wall power."
+            );
+            let cores = &mut metrics["properties"]["cpu_power"];
+            cores["title"] = json!("Estimated processor core power");
+            cores["description"] = json!(
+                "Average watts of the processor cores alone, over the same window and from the same counters as package_power. It is part of package_power."
+            );
+            let swap = &mut metrics["properties"]["swap_used"];
+            swap["title"] = json!("Page file use");
+            swap["description"] = json!(
+                "Bytes in use in all page files together. This is not the committed memory that Task Manager shows."
+            );
         }
         Platform::Linux => {}
     }
@@ -458,6 +474,29 @@ mod tests {
             assert_eq!(power["title"], title);
             assert!(power["description"].as_str().unwrap().contains(scope));
             assert_eq!(power["oneOf"][1]["properties"]["status"]["const"], status);
+        }
+    }
+
+    #[test]
+    fn windows_processor_schema_names_the_scope_of_each_value() {
+        let schema = platform_schema(Platform::Windows);
+        let metrics = &schema["properties"]["metrics"]["properties"];
+        for (slot, title, scope) in [
+            (
+                "package_power",
+                "Estimated processor package power",
+                "Do not add cpu_power",
+            ),
+            (
+                "cpu_power",
+                "Estimated processor core power",
+                "part of package_power",
+            ),
+            ("swap_used", "Page file use", "not the committed memory"),
+        ] {
+            assert_eq!(metrics[slot]["title"], title);
+            let description = metrics[slot]["description"].as_str().unwrap();
+            assert!(description.contains(scope), "{slot}");
         }
     }
 
