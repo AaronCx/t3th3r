@@ -1,6 +1,7 @@
 //! One short-lived read session with exactly one AppleSMC keys endpoint.
 
 use super::{Message, maximum_rpm};
+use crate::native::continuous_time;
 use libc::{c_char, c_void, kern_return_t, mach_port_t};
 use std::mem::size_of;
 use std::time::Duration;
@@ -124,25 +125,6 @@ impl Connection {
         };
         (result == 0).then_some(size)
     }
-}
-
-fn continuous_time() -> Option<Duration> {
-    // Darwin's CLOCK_MONOTONIC_RAW includes sleep, unlike Instant. A read
-    // begun before sleep must not appear fresh after wake.
-    let mut now = libc::timespec {
-        tv_sec: 0,
-        tv_nsec: 0,
-    };
-    // SAFETY: The clock writes to a live, correctly sized timespec.
-    if unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC_RAW, &mut now) } != 0
-        || !(0..1_000_000_000).contains(&now.tv_nsec)
-    {
-        return None;
-    }
-    Some(Duration::new(
-        now.tv_sec.try_into().ok()?,
-        now.tv_nsec as u32,
-    ))
 }
 
 fn bounded_pass(

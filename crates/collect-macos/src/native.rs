@@ -38,6 +38,11 @@ unsafe extern "C" {
 
 struct HostPort(libc::mach_port_t);
 
+struct CpuTicks {
+    per_cpu: Vec<[u32; 4]>,
+    at: Instant,
+}
+
 impl HostPort {
     #[allow(deprecated)] // libc recommends mach2. These are supported Darwin interfaces.
     fn open() -> Option<Self> {
@@ -46,24 +51,43 @@ impl HostPort {
         (port != 0).then(|| Self(port))
     }
 
-    fn cpu_ticks(&self) -> Option<[u32; 4]> {
-        let mut data = MaybeUninit::<libc::host_cpu_load_info>::uninit();
-        let mut count = libc::HOST_CPU_LOAD_INFO_COUNT;
-        // SAFETY: The flavor selects host_cpu_load_info, with count in natural_t words.
+    fn cpu_ticks(&self) -> Option<CpuTicks> {
+        // host_statistics returns the same totals, but macOS limits how often
+        // all processes together may refresh them and then repeats old values
+        // as a success. The per-CPU call has no such limit.
+        let mut cpus = 0;
+        let mut info = ptr::null_mut();
+        let mut count = 0;
+        // SAFETY: The host port is live and each output points to writable storage.
         let result = unsafe {
-            libc::host_statistics(
+            libc::host_processor_info(
                 self.0,
-                libc::HOST_CPU_LOAD_INFO,
-                data.as_mut_ptr().cast(),
+                libc::PROCESSOR_CPU_LOAD_INFO,
+                &mut cpus,
+                &mut info,
                 &mut count,
             )
         };
-        if result == libc::KERN_SUCCESS && count == libc::HOST_CPU_LOAD_INFO_COUNT {
-            // SAFETY: Successful full output initialized the structure.
-            Some(unsafe { data.assume_init() }.cpu_ticks)
-        } else {
-            None
+        let at = Instant::now();
+        if result != libc::KERN_SUCCESS || info.is_null() {
+            return None;
         }
+        let words = count as usize;
+        // SAFETY: Success returns count initialized 32-bit words, owned by this task.
+        let raw = unsafe { std::slice::from_raw_parts(info.cast::<u32>(), words) };
+        let per_cpu: Vec<[u32; 4]> = raw
+            .chunks(libc::CPU_STATE_MAX as usize)
+            .filter_map(|ticks| ticks.try_into().ok())
+            .collect();
+        // SAFETY: Releases the reply once, with its full size, after the last use.
+        unsafe {
+            libc::vm_deallocate(
+                current_task(),
+                info as libc::vm_address_t,
+                words * size_of::<libc::integer_t>(),
+            )
+        };
+        (per_cpu.len() == cpus as usize).then_some(CpuTicks { per_cpu, at })
     }
 
     fn memory(&self) -> Option<libc::vm_statistics64> {
@@ -148,7 +172,6 @@ fn rates(
         value: ticks(),
         at: now(),
     };
-    let timer = Instant::now();
     wait(SAMPLE_INTERVAL);
     metrics.cpu_usage = cpu.finish(
         ticks,
@@ -156,8 +179,10 @@ fn rates(
         Unit::Percent,
         Source::MachCpu,
         |first, last, start, end| {
-            let window = SampleWindow::new(start, end, timer.elapsed())?;
-            let value = super::cpu_percent(first, last)?;
+            let elapsed = last.at.checked_duration_since(first.at)?;
+            let window = SampleWindow::new(start, end, elapsed)?;
+            let running = logical_cpus()?;
+            let value = super::cpu_percent(&first.per_cpu, &last.per_cpu, running, elapsed)?;
             Some(Metric::measured_over(
                 value,
                 Unit::Percent,
@@ -239,7 +264,36 @@ unsafe fn sysctl<T>(name: &CStr) -> Option<T> {
     }
 }
 
-fn process_info() -> (Option<u64>, Option<u64>) {
+fn logical_cpus() -> Option<u32> {
+    // SAFETY: This fixed sysctl returns a 32-bit scalar.
+    unsafe { sysctl::<u32>(c"hw.logicalcpu") }.filter(|&value| value > 0)
+}
+
+// Time since boot. Darwin's CLOCK_MONOTONIC_RAW includes sleep, unlike Instant
+// and NSProcessInfo.systemUptime. The fan pass relies on that too: a read begun
+// before sleep must not appear fresh after wake.
+pub(super) fn continuous_time() -> Option<Duration> {
+    let mut now = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: The clock writes to a live, correctly sized timespec.
+    if unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC_RAW, &mut now) } != 0
+        || !(0..1_000_000_000).contains(&now.tv_nsec)
+    {
+        return None;
+    }
+    Some(Duration::new(
+        now.tv_sec.try_into().ok()?,
+        now.tv_nsec as u32,
+    ))
+}
+
+fn uptime() -> Option<u64> {
+    continuous_time().map(|elapsed| elapsed.as_secs())
+}
+
+fn thermal_state() -> Option<u64> {
     #[link(name = "Foundation", kind = "framework")]
     unsafe extern "C" {}
     #[link(name = "objc")]
@@ -260,17 +314,11 @@ fn process_info() -> (Option<u64>, Option<u64>) {
             std::mem::transmute(objc_msgSend as unsafe extern "C" fn());
         let send_integer: unsafe extern "C" fn(*mut c_void, *const c_void) -> isize =
             std::mem::transmute(objc_msgSend as unsafe extern "C" fn());
-        let send_double: unsafe extern "C" fn(*mut c_void, *const c_void) -> f64 =
-            std::mem::transmute(objc_msgSend as unsafe extern "C" fn());
         let send_void: unsafe extern "C" fn(*mut c_void, *const c_void) =
             std::mem::transmute(objc_msgSend as unsafe extern "C" fn());
 
         let pool = send_object(pool_class, sel_registerName(c"new".as_ptr()));
         let process = send_object(process_class, sel_registerName(c"processInfo".as_ptr()));
-        let uptime = (!process.is_null())
-            .then(|| send_double(process, sel_registerName(c"systemUptime".as_ptr())))
-            .and_then(|seconds| Duration::try_from_secs_f64(seconds).ok())
-            .map(|duration| duration.as_secs());
         let responds = sel_registerName(c"respondsToSelector:".as_ptr());
         #[cfg(target_arch = "aarch64")]
         type ObjcBool = bool;
@@ -287,10 +335,9 @@ fn process_info() -> (Option<u64>, Option<u64>) {
         let available = responds_to(process, responds, state) != 0;
         let reading = available.then(|| send_integer(process, state));
         send_void(pool, sel_registerName(c"drain".as_ptr()));
-        let thermal_state = reading
+        reading
             .filter(|level| (0..=3).contains(level))
-            .map(|level| level as u64);
-        (thermal_state, uptime)
+            .map(|level| level as u64)
     }
 }
 
@@ -339,11 +386,7 @@ impl Collector for MacosCollector {
         let total = || unsafe { sysctl::<u64>(c"hw.memsize") }.filter(|&value| value > 0);
         metrics.memory_total = measured(total, Unit::Bytes, Source::MacosSysctl);
         metrics.cpu_logical_cores = measured(
-            || {
-                unsafe { sysctl::<u32>(c"hw.logicalcpu") }
-                    .filter(|&value| value > 0)
-                    .map(u64::from)
-            },
+            || logical_cpus().map(u64::from),
             Unit::Count,
             Source::MacosSysctl,
         );
@@ -369,28 +412,25 @@ impl Collector for MacosCollector {
             metrics.gpu_wired_limit = configured_wired_limit(setting, unix_ms());
         }
         let used = host.as_ref().and_then(|host| {
+            let total = total()?;
             let page_size = host.page_size()?;
             let vm = host.memory()?;
-            let used = super::used_bytes(
-                vm.internal_page_count,
-                vm.purgeable_count,
-                vm.wire_count,
-                vm.compressor_page_count,
+            super::used_bytes(
+                total,
+                vm.free_count,
+                vm.speculative_count,
+                vm.external_page_count,
                 page_size,
-            )?;
-            match &metrics.memory_total {
-                Metric::Measured { value, .. } if used > *value => None,
-                _ => Some(used),
-            }
+            )
         });
         let at = unix_ms();
         metrics.memory_used = match used {
             Some(value) => Metric::estimated(value, Unit::Bytes, Source::MachVm, at),
             None => Metric::unavailable(Unit::Bytes, Source::MachVm, at),
         };
-        let (thermal_state, uptime) = process_info();
-        metrics.thermal_state = measured(|| thermal_state, Unit::Level, Source::MacosProcessInfo);
-        metrics.uptime = measured(|| uptime, Unit::Seconds, Source::MacosProcessInfo);
+        metrics.thermal_state = measured(thermal_state, Unit::Level, Source::MacosProcessInfo);
+        // The v1 source name predates this clock, which also counts sleep.
+        metrics.uptime = measured(uptime, Unit::Seconds, Source::MacosProcessInfo);
         #[cfg(target_arch = "aarch64")]
         {
             metrics.fan_speed = match crate::smc::fan_speed() {
@@ -568,6 +608,52 @@ mod tests {
                 ));
             }
         }
+    }
+
+    #[test]
+    fn cpu_ticks_cover_each_cpu_and_release_every_reply() {
+        let peak = || {
+            let mut usage = MaybeUninit::<libc::rusage>::zeroed();
+            // SAFETY: The call writes one rusage structure for this process.
+            assert_eq!(
+                unsafe { libc::getrusage(libc::RUSAGE_SELF, usage.as_mut_ptr()) },
+                0
+            );
+            // SAFETY: Zeroed storage is valid and the call succeeded.
+            unsafe { usage.assume_init() }.ru_maxrss
+        };
+        let host = HostPort::open().unwrap();
+        // SAFETY: This fixed sysctl returns a 32-bit scalar.
+        let online = unsafe { sysctl::<u32>(c"hw.logicalcpu") }.unwrap();
+        let before = peak();
+        for _ in 0..4000 {
+            assert!(host.cpu_ticks().unwrap().per_cpu.len() >= online as usize);
+        }
+        // Each reply occupies at least one page, so leaking them would add
+        // 16 MB or more. macOS reports the peak in bytes.
+        assert!(peak() - before < 8_000_000);
+    }
+
+    #[test]
+    fn uptime_matches_the_continuous_clock() {
+        unsafe extern "C" {
+            fn mach_continuous_time() -> u64;
+            fn mach_timebase_info(info: *mut [u32; 2]) -> libc::kern_return_t;
+        }
+        // This Mach clock is defined to advance during sleep. The comparison
+        // can only expose an awake-only clock on a Mac that has slept.
+        let since_boot = || {
+            let mut ratio = [0; 2];
+            // SAFETY: The call fills in the numerator and denominator, two u32 fields.
+            assert_eq!(unsafe { mach_timebase_info(&mut ratio) }, 0);
+            // SAFETY: Takes no parameters and only reads a clock.
+            let ticks = u128::from(unsafe { mach_continuous_time() });
+            let nanoseconds = ticks * u128::from(ratio[0]) / u128::from(ratio[1]);
+            (nanoseconds / 1_000_000_000) as u64
+        };
+        let before = since_boot();
+        let reported = uptime().unwrap();
+        assert!((before..=since_boot()).contains(&reported));
     }
 
     #[test]

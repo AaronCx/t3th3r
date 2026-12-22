@@ -4,7 +4,7 @@ T3TH3R is an [MIT-licensed](LICENSE), local-first fleet monitor for people runni
 
 | Platform | What the agent can report today |
 | --- | --- |
-| macOS | CPU busy percentage, logical core count, physical RAM, estimated RAM used, memory pressure, swap used, awake uptime and thermal state. On native Apple Silicon, GPU non-OFF residency, estimated GPU watts, the configured GPU wired limit and system fan speed |
+| macOS | CPU busy percentage, logical core count, physical RAM, estimated RAM used, memory pressure, swap used, uptime and thermal state. On native Apple Silicon, GPU non-OFF residency, estimated GPU watts, the configured GPU wired limit and system fan speed |
 | Windows | CPU busy percentage, logical processor count, usable physical RAM, RAM used, uptime and, on supported WDDM hardware, busiest GPU engine utilization, dedicated memory used and capacity, main GPU temperature and main GPU fan speed |
 | Linux | The CLI and v1 schema work. All metric slots report `unsupported`. |
 
@@ -63,8 +63,8 @@ Missing readings omit the value. A measured zero is a real reading. Times are Un
 
 ### macOS
 
-- CPU usage is the busy share of Mach CPU ticks across logical cores. RAM used estimates app memory from non-purgeable internal pages, then adds wired and physical compressor pages using the kernel page size. See [Activity Monitor memory definitions](https://support.apple.com/guide/activity-monitor/view-memory-usage-actmntr1004/mac) and [Apple’s vm_stat source](https://github.com/apple-oss-distributions/system_cmds/blob/main/vm_stat/vm_stat.c).
-- [Uptime](https://developer.apple.com/documentation/foundation/processinfo/systemuptime) counts time awake since the last restart. [Thermal state](https://developer.apple.com/documentation/foundation/processinfo/thermalstate-swift.enum) uses 0 for nominal, 1 for fair, 2 for serious and 3 for critical.
+- CPU usage is the busy share of Mach CPU ticks across logical cores. The agent reads the ticks of each core. macOS limits how often the shared system totals refresh, so other monitors can make those out of date. If a running core has no new ticks, or the ticks differ from the elapsed time by more than 5%, the reading is unavailable. Cores that are switched off may have no new ticks. RAM used follows Memory Used in Activity Monitor. It is installed RAM minus free and file-backed pages, using the kernel page size. RAM reserved at startup and purgeable app memory count as used, so the figure is higher than app, wired and compressed memory added together. See [Activity Monitor memory definitions](https://support.apple.com/guide/activity-monitor/view-memory-usage-actmntr1004/mac) and [Apple’s vm_stat source](https://github.com/apple-oss-distributions/system_cmds/blob/main/vm_stat/vm_stat.c).
+- Uptime counts all time since the last restart, including time asleep, as on Windows. Its v1 source label is still `macos_process_info`. [Thermal state](https://developer.apple.com/documentation/foundation/processinfo/thermalstate-swift.enum) uses 0 for nominal, 1 for fair, 2 for serious and 3 for critical.
 - `memory_pressure` reports the [XNU pressure signal](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/kern/kern_memorystatus_notify.c) as a level. The agent maps normal to 0, warning (including urgent) to 1 and critical to 2. Activity Monitor draws a graph. Its height and color have no numeric conversion in this agent.
 - On native Apple Silicon builds, `gpu_wired_limit` reads the [configured GPU wired memory override](https://github.com/ml-explore/mlx-lm#large-models) at `iogpu.wired_limit_mb`. Positive settings are [whole MiB](https://github.com/jundot/omlx/blob/main/omlx/process_memory_enforcer.py), reported in bytes. Zero selects the system default, so the slot is `unavailable` with `"reason": "system_default"` and no value. The effective limit may differ from a setting. The agent never substitutes [Metal’s recommended working set](https://developer.apple.com/documentation/metal/mtldevice/recommendedmaxworkingsetsize) or treats shared physical RAM as dedicated GPU capacity.
 - Memory pressure and the wired limit are `macos_sysctl` point readings with separate timestamps. Each adds one read per sample where supported, without another wait. These kernel and driver interfaces can change. Unknown flags, unexpected sizes and failed reads are unavailable without a reason. A sandbox can also block swap. Dedicated GPU memory counters are unsupported on macOS.
@@ -93,7 +93,7 @@ On native Apple Silicon, `fan_speed` is the highest **system fan** reading from 
 
 The agent opens one private AppleSMC connection per sample. It reads only [fan count, actual speeds and maximum speeds](https://github.com/sebhildebrandt/macos-smc/blob/main/docs/smc-keys.md). It never lists keys, changes fan settings or requests additional privileges. The pass includes at most 44 metadata and data requests with no extra wait. The 100 ms freshness limit includes time asleep. A slower pass yields no reading. OS calls can take longer.
 
-A fanless system, a changed count, an unknown layout, denied access or any invalid fan makes the reading `unavailable`. Other Mac architectures report `unsupported`. macOS reports thermal state separately and has no Celsius reading.
+A fan at full speed can run slightly above its rated maximum, so the agent accepts readings up to 10% over it. A fanless system, a changed count, an unknown layout, denied access or any invalid fan makes the reading `unavailable`. Other Mac architectures report `unsupported`. macOS reports thermal state separately and has no Celsius reading.
 
 ### Windows
 
