@@ -94,6 +94,10 @@ pub(crate) struct ChipPower {
 // not yet in another.
 const EDGE_WATTS: f64 = 0.5;
 
+// Wide limits for a base chip that is running. Far outside them the unit is
+// wrong, or a counter stood still and then caught up.
+const PACKAGE_WATTS: std::ops::RangeInclusive<f64> = 0.01..=200.0;
+
 impl ChipEnergy {
     pub fn decode(
         raw: &[[u8; ELEMENT_BYTES]; 4],
@@ -130,7 +134,8 @@ impl ChipEnergy {
         let agrees = (gpu - gpu_power).abs() <= gpu.max(gpu_power) * 0.25 + EDGE_WATTS;
         // The CPU and package totals refresh together, the others do not.
         let covers = cpu > 0.0 && package >= cpu && package + EDGE_WATTS >= cpu + gpu + ane;
-        (agrees && covers).then_some((ChipPower { cpu, ane, package }, elapsed))
+        let possible = PACKAGE_WATTS.contains(&package);
+        (agrees && covers && possible).then_some((ChipPower { cpu, ane, package }, elapsed))
     }
 }
 
@@ -276,7 +281,7 @@ mod tests {
     }
 
     #[test]
-    fn a_frozen_chip_counter_is_not_a_zero() {
+    fn a_frozen_cpu_or_package_counter_is_not_a_zero() {
         assert!(chip_watts([0; 4], 0.0).is_none());
         assert!(chip_watts([0, 100, 0, 900], 0.1).is_none());
         assert!(chip_watts([300, 100, 0, 0], 0.1).is_none());
@@ -306,6 +311,23 @@ mod tests {
             assert!(chip_watts([6000, gpu, 0, 30_000], known).is_none());
         }
         assert!(chip_watts([6000, 0, 0, 30_000], f64::NAN).is_none());
+    }
+
+    #[test]
+    fn package_power_must_be_possible_for_the_chip() {
+        let watts = |cpu: u64, package: u64| {
+            let end = chip(2 * SECOND, [cpu, 0, 0, package]);
+            chip(SECOND, [0; 4]).watts(&end, 0.0).is_some()
+        };
+        // In nanojoules over one second, so 1,000,000 are 1 mW.
+        assert!(watts(5_000_000, 10_000_000));
+        assert!(watts(100_000_000_000, 200_000_000_000));
+        // Millijoules read as nanojoules while the GPU is idle.
+        assert!(!watts(6_500, 11_000));
+        assert!(!watts(5_000_000, 9_999_999));
+        // A counter that stood still for a minute and then caught up.
+        assert!(!watts(600_000_000_000, 720_000_000_000));
+        assert!(!watts(100_000_000_000, 200_000_000_001));
     }
 
     #[test]

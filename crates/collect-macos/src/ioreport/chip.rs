@@ -100,8 +100,9 @@ fn running_driver() -> Option<(u64, Owned)> {
 }
 
 fn running_counters() -> Option<(u64, [u64; 4])> {
-    let mut system = MaybeUninit::<libc::utsname>::uninit();
-    // SAFETY: Success fills in every field with terminated text.
+    let mut system = MaybeUninit::<libc::utsname>::zeroed();
+    // SAFETY: Zero bytes are valid text. Success writes terminated text and
+    // can leave the rest of each field as it was.
     let system = unsafe {
         if libc::uname(system.as_mut_ptr()) != 0 {
             return None;
