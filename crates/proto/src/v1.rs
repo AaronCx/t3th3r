@@ -265,10 +265,7 @@ fn metric_schema(
         Unit::Percent => json!({"type": "number", "minimum": 0, "maximum": 100}),
         Unit::Watts => json!({"type": "number", "minimum": 0}),
         Unit::Celsius => json!({"type": "number", "minimum": 0.1, "maximum": 200}),
-        Unit::Rpm if platform == Platform::Macos => {
-            json!({"type": "integer", "minimum": 0, "maximum": u16::MAX})
-        }
-        Unit::Rpm => json!({"type": "integer", "minimum": 1, "maximum": u32::MAX - 1}),
+        Unit::Rpm => json!({"type": "integer", "minimum": 0, "maximum": u16::MAX}),
         Unit::Level if matches!(observation, Observation::Pressure) => {
             json!({"type": "integer", "minimum": 0, "maximum": 2})
         }
@@ -351,12 +348,12 @@ fn platform_schema(platform: Platform) -> Value {
         Platform::Windows => {
             gpu["title"] = json!("Busiest GPU engine utilization");
             gpu["description"] = json!(
-                "Highest utilization percentage of any physical GPU engine over the measured window. The busiest engine may serve graphics, video or other work. Do not compare with macOS non-OFF residency. This cannot establish compute saturation or justify workload placement."
+                "Highest utilization percentage of any physical GPU engine over the measured window. The busiest engine may serve graphics, video or other work. A single window can read low, because Windows books work when it ends. Do not compare with macOS non-OFF residency. This cannot establish compute saturation or justify workload placement."
             );
             let fan = &mut metrics["properties"]["fan_speed"];
             fan["title"] = json!("Highest main GPU fan speed");
             fan["description"] = json!(
-                "Highest main fan speed in RPM across all eligible physical GPUs at the end of the WDDM query pass. Zero is ambiguous and yields unavailable. This excludes system fans."
+                "Highest main fan speed in RPM across the eligible physical GPUs whose driver reports a fan, at the end of the WDDM query pass. Zero means that none of these main fans reports any speed. This excludes system fans."
             );
         }
         Platform::Linux => {}
@@ -423,12 +420,14 @@ mod tests {
         let gpu_fans = &windows["properties"]["metrics"]["properties"]["fan_speed"];
         assert_eq!(system_fans["title"], "Highest reported system fan speed");
         assert_eq!(gpu_fans["title"], "Highest main GPU fan speed");
-        for (slot, phrase, minimum) in [
-            (system_fans, "nonempty set", 0),
-            (gpu_fans, "Zero is ambiguous", 1),
+        for (slot, phrase) in [
+            (system_fans, "nonempty set"),
+            (gpu_fans, "none of these main fans reports any speed"),
         ] {
             assert!(slot["description"].as_str().unwrap().contains(phrase));
-            assert_eq!(slot["oneOf"][1]["properties"]["value"]["minimum"], minimum);
+            let value = &slot["oneOf"][1]["properties"]["value"];
+            assert_eq!(value["minimum"], 0);
+            assert_eq!(value["maximum"], 65_535);
         }
     }
 

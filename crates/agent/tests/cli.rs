@@ -209,7 +209,7 @@ fn assert_snapshot(snapshot: &Value, schema: &Value) {
             assert!((degrees * 10.0).fract() == 0.0);
         }
         if let Some(value) = metrics["fan_speed"].get("value") {
-            assert!((1..u64::from(u32::MAX)).contains(&value.as_u64().unwrap()));
+            assert!(value.as_u64().unwrap() <= u64::from(u16::MAX));
         }
     }
     #[cfg(not(target_os = "windows"))]

@@ -1,7 +1,8 @@
-// Verify the Windows x64 SDK ABI used by the Rust GPU capacity and thermal collectors.
+// Verify the Windows x64 SDK ABI used by the Rust GPU collectors.
 #include <windows.h>
 #include <winternl.h>
 #include <d3dkmthk.h>
+#include <pdh.h>
 
 #include <cstddef>
 #include <type_traits>
@@ -80,3 +81,15 @@ static_assert(std::is_same_v<decltype(D3DKMT_ADAPTER_PERFDATACAPS::MaxPCIEBandwi
 static_assert(std::is_same_v<decltype(&D3DKMTEnumAdapters2), NTSTATUS (APIENTRY*)(const D3DKMT_ENUMADAPTERS2*)>);
 static_assert(std::is_same_v<decltype(&D3DKMTCloseAdapter), NTSTATUS (APIENTRY*)(const D3DKMT_CLOSEADAPTER*)>);
 static_assert(std::is_same_v<decltype(&D3DKMTQueryAdapterInfo), NTSTATUS (APIENTRY*)(const D3DKMT_QUERYADAPTERINFO*)>);
+
+static_assert(sizeof(PDH_RAW_COUNTER) == 40);
+static_assert(offsetof(PDH_RAW_COUNTER, CStatus) == 0);
+static_assert(offsetof(PDH_RAW_COUNTER, FirstValue) == 16);
+static_assert(offsetof(PDH_RAW_COUNTER, SecondValue) == 24);
+static_assert(std::is_same_v<decltype(PDH_RAW_COUNTER::FirstValue), LONGLONG>);
+static_assert(std::is_same_v<decltype(PDH_RAW_COUNTER::SecondValue), LONGLONG>);
+static_assert(sizeof(PDH_RAW_COUNTER_ITEM_W) == 48);
+static_assert(offsetof(PDH_RAW_COUNTER_ITEM_W, szName) == 0);
+static_assert(offsetof(PDH_RAW_COUNTER_ITEM_W, RawValue) == 8);
+static_assert(std::is_same_v<decltype(&PdhGetRawCounterArrayW),
+    PDH_STATUS (APIENTRY*)(PDH_HCOUNTER, LPDWORD, LPDWORD, PPDH_RAW_COUNTER_ITEM_W)>);

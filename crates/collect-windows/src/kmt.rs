@@ -101,7 +101,7 @@ impl Drop for Adapters {
 impl AdapterInfo {
     // SAFETY: The caller must pair the selector with the exact SDK payload
     // layout and only use types for which all returned bit patterns are valid.
-    unsafe fn query<T>(&self, kind: i32, mut data: T) -> Option<T> {
+    unsafe fn query<T>(&self, kind: i32, mut data: T) -> Result<T, i32> {
         let mut request = Query {
             handle: self.handle,
             kind,
@@ -110,7 +110,10 @@ impl AdapterInfo {
         };
         // SAFETY: The handle is live and this synchronous call borrows the
         // initialized, writable payload only for the duration of the query.
-        (unsafe { D3DKMTQueryAdapterInfo(&raw mut request) } == 0).then_some(data)
+        match unsafe { D3DKMTQueryAdapterInfo(&raw mut request) } {
+            0 => Ok(data),
+            status => Err(status),
+        }
     }
 
     fn capacity(&self, physical_index: u32) -> Option<u64> {
@@ -122,15 +125,17 @@ impl AdapterInfo {
             ..SegmentGroup::default()
         };
         // SAFETY: GETSEGMENTGROUPSIZE takes D3DKMT_SEGMENTGROUPSIZEINFO.
-        unsafe { self.query(SEGMENT_GROUP_SIZE, input) }?.dedicated_bytes(physical_index)
+        unsafe { self.query(SEGMENT_GROUP_SIZE, input) }
+            .ok()?
+            .dedicated_bytes(physical_index)
     }
 
-    fn thermals(&self, index: u32) -> Option<Thermals> {
+    fn thermals(&self, index: u32) -> Thermals {
         // SAFETY: Both payloads match the respective WDDM 2.4 query layouts.
         // No vendor libraries, performance control or power-state requests.
-        let caps = unsafe { self.query(ADAPTER_PERFDATA_CAPS, Caps::request(index)) }?;
-        let data = unsafe { self.query(ADAPTER_PERFDATA, Performance::request(index)) }?;
-        Some(data.thermals(index, &caps))
+        let caps = unsafe { self.query(ADAPTER_PERFDATA_CAPS, Caps::request(index)) };
+        let data = unsafe { self.query(ADAPTER_PERFDATA, Performance::request(index)) };
+        Thermals::from_queries(index, caps, data)
     }
 }
 
@@ -159,14 +164,14 @@ pub(super) fn inventory() -> Option<Inventory> {
         }
         // SAFETY: ADAPTERTYPE is a 32-bit flag union. PHYSICALADAPTERCOUNT
         // contains one UINT. Both are queried on the live enumerated handle.
-        let flags = unsafe { adapter.query(ADAPTER_TYPE, 0_u32) }?;
+        let flags = unsafe { adapter.query(ADAPTER_TYPE, 0_u32) }.ok()?;
         inventory.add(
             luid(adapter.luid_high as u32, adapter.luid_low),
             flags,
-            || unsafe { adapter.query(PHYSICAL_COUNT, 0_u32) },
+            || unsafe { adapter.query(PHYSICAL_COUNT, 0_u32) }.ok(),
             |index| Readings {
                 capacity: adapter.capacity(index),
-                thermals: adapter.thermals(index).unwrap_or_default(),
+                thermals: adapter.thermals(index),
             },
         )?;
     }
