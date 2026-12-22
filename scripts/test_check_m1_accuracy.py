@@ -13,6 +13,7 @@ from check_m1_accuracy import (
 
 SCRIPT = Path(__file__).with_name("check_m1_accuracy.py")
 FIXTURES = SCRIPT.parent.parent / "tests" / "fixtures" / "m1-accuracy"
+PROCEDURE = SCRIPT.parent.parent / "docs" / "m1-accuracy.md"
 NEW_METRICS = (
     ("macos", "swap_used"), ("windows", "cpu_logical_cores"), ("windows", "uptime"),
     ("windows", "gpu_memory_total"),
@@ -332,33 +333,47 @@ class AccuracyCheckTests(unittest.TestCase):
 
     def test_a_biased_agent_is_caught_earlier(self):
         # Percent of simulated runs that fail: by single pairs alone, then with the average as well.
-        # docs/m1-accuracy.md shows these numbers. Readings are whole percents, as in Task Manager.
+        # Readings are whole percents, as in Task Manager. The procedure must show exactly these rows.
         runs = 2000
         rng = Random(20261221)
-        for level, spread, factor, offset, count, by_pair, with_average in (
-            (10, 1, "1.08", "0", 3, 67, 95),
-            (20, 1, "1.06", "0", 3, 52, 87),
-            (10, 0, "1.08", "0", 3, 0, 100),
-            (10, 0, "1.08", "0", 30, 0, 100),
+        still = "9.5% to 10.5%, standing still"
+        cases = (
+            ("8% too high", "About 10%, changing", 10, 10, 1, "1.08", "0", (3,), 67, 95),
+            ("6% too high", "About 20%, changing", 20, 20, 1, "1.06", "0", (3,), 52, 87),
+            ("8% too high", still, 9.5, 10.5, 0, "1.08", "0", (3, 30), 31, 78),
             # Close to zero the display is too coarse. Changing values and more pairs help, not the average.
-            ("1.5", 1, "1", "0.4", 3, 68, 68),
-            ("1.5", 1, "1", "0.4", 10, 98, 98),
+            ("0.4 points too high", "About 1.5%, changing", 1.5, 1.5, 1, "1", "0.4", (3,), 68, 68),
+            ("0.4 points too high", "About 1.5%, changing", 1.5, 1.5, 1, "1", "0.4", (10,), 98, 98),
             # The price: a true error below 5% can end up above 5% of the rounded average.
-            (10, 1, "1.03", "0", 3, 0, 11),
-            (10, 1, "1.04", "0", 3, 0, 27),
-            (20, 1, "1.04", "0", 3, 0, 14),
-            (50, 1, "1.04", "0", 3, 0, 0),
-        ):
-            with self.subTest(level=level, spread=spread, factor=factor, offset=offset, count=count):
-                caught = [0, 0]
-                for _ in range(runs):
-                    true = [Decimal(max(0, rng.gauss(float(level), spread))) for _ in range(count)]
-                    pairs = [(value * Decimal(factor) + Decimal(offset), shown_percent("windows", value))
-                             for value in true]
-                    for index, passed in enumerate(judged("windows", "cpu_usage", pairs)):
-                        caught[index] += not passed
-                self.assertAlmostEqual(100 * caught[0] / runs, by_pair, delta=3)
-                self.assertAlmostEqual(100 * caught[1] / runs, with_average, delta=3)
+            # It peaks near 10%, where 5% and half a digit are the same size.
+            ("3% too high", "About 10%, changing", 10, 10, 1, "1.03", "0", (3,), 0, 11),
+            ("4% too high", "About 5%, changing", 5, 5, 1, "1.04", "0", (3,), 0, 4),
+            ("4% too high", "About 10%, changing", 10, 10, 1, "1.04", "0", (3,), 0, 27),
+            ("4% too high", "About 10%, changing", 10, 10, 1, "1.04", "0", (10,), 0, 13),
+            ("4% too high", "About 20%, changing", 20, 20, 1, "1.04", "0", (3,), 0, 14),
+            ("4% too high", "About 50%, changing", 50, 50, 1, "1.04", "0", (3,), 0, 0),
+            ("1% too high", still, 9.5, 10.5, 0, "1.01", "0", (3, 30), 0, 10),
+            ("4% too high", still, 9.5, 10.5, 0, "1.04", "0", (3, 30), 0, 40),
+        )
+        table = PROCEDURE.read_text(encoding="utf-8").split("| With the average |\n", 1)[1].split("\n\n", 1)[0]
+        # The first two lines are the column alignment and the agent without an error, which has its own test.
+        self.assertEqual(table.splitlines()[2:], [
+            f"| {error} | {reading} | {' or '.join(map(str, counts))} | {by_pair}% | {with_average}% |"
+            for error, reading, _, _, _, _, _, counts, by_pair, with_average in cases])
+
+        for error, reading, low, high, spread, factor, offset, counts, by_pair, with_average in cases:
+            for count in counts:
+                with self.subTest(error=error, reading=reading, count=count):
+                    caught = [0, 0]
+                    for _ in range(runs):
+                        level = rng.uniform(low, high)
+                        true = [Decimal(max(0, rng.gauss(level, spread))) for _ in range(count)]
+                        pairs = [(value * Decimal(factor) + Decimal(offset), shown_percent("windows", value))
+                                 for value in true]
+                        for index, passed in enumerate(judged("windows", "cpu_usage", pairs)):
+                            caught[index] += not passed
+                    self.assertAlmostEqual(100 * caught[0] / runs, by_pair, delta=3)
+                    self.assertAlmostEqual(100 * caught[1] / runs, with_average, delta=3)
 
     def test_exact_percent_limits_and_extra_pair(self):
         # 5% of 5 is 0.25. Half of a hundredth, the last digit shown, adds 0.005.

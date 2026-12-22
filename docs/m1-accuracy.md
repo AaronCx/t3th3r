@@ -185,23 +185,28 @@ The pair rule is generous at low readings. So the checker also takes the average
 
 An agent with no error always meets this limit. Each rounding error is at most half a digit, so their average is too, even for a value that stands still. For Windows RAM used and GPU memory the limit is a whole digit, 0.1 GB, because two rounded numbers can be behind one reference. With three or more GPUs, compare a sum only if it is at least 1 GB per GPU.
 
-The tests simulate a UI that shows whole percents. This is how many captures fail:
+The tests simulate a UI that shows whole percents. A reading that stands still keeps one value for the whole capture. This is how many captures fail:
 
 | Agent error | True reading | Pairs | Pair rule alone | With the average |
 | --- | --- | ---: | ---: | ---: |
 | None | Idle, steady or still | 3 to 10 | 0% | 0% |
 | 8% too high | About 10%, changing | 3 | 67% | 95% |
 | 6% too high | About 20%, changing | 3 | 52% | 87% |
-| 8% too high | 10%, standing still | 3 or 30 | 0% | 100% |
+| 8% too high | 9.5% to 10.5%, standing still | 3 or 30 | 31% | 78% |
 | 0.4 points too high | About 1.5%, changing | 3 | 68% | 68% |
 | 0.4 points too high | About 1.5%, changing | 10 | 98% | 98% |
 | 3% too high | About 10%, changing | 3 | 0% | 11% |
+| 4% too high | About 5%, changing | 3 | 0% | 4% |
 | 4% too high | About 10%, changing | 3 | 0% | 27% |
+| 4% too high | About 10%, changing | 10 | 0% | 13% |
 | 4% too high | About 20%, changing | 3 | 0% | 14% |
 | 4% too high | About 50%, changing | 3 | 0% | 0% |
+| 1% too high | 9.5% to 10.5%, standing still | 3 or 30 | 0% | 10% |
+| 4% too high | 9.5% to 10.5%, standing still | 3 or 30 | 0% | 40% |
 
-- **The price is in the last rows.** An agent with a real error below 5% can fail, because rounding can lift its average above 5% of the displayed average. The closer the error is to 5% and the lower the reading, the more often this happens. Keep such a miss like any other.
-- **Close to zero nothing changes.** An agent that reads 1.4% beside a displayed 1% must pass, because an agent with no error does the same when the true value is 1.4%. Check `mean_diff` in the report for a one-sided miss. More pairs of a changing reading also help.
+- **The price is in the last rows.** An agent with a real error below 5% can fail, because rounding can lift its average above 5% of the displayed average. The closer the error is to 5%, the more often this happens. It happens most often near 10%, where 5% and half a digit are the same size, and less often at lower and higher readings. Keep such a miss like any other.
+- **More pairs help only when the reading changes.** Then the rounding errors cancel out better, and a miss from a small error usually gets rarer. Beside a reading that stands still, the same small error fails every time or never.
+- **Close to zero little changes.** An agent that reads 1.4% beside a displayed 1% must pass, because an agent with no error does the same when the true value is 1.4%. Check `mean_diff` in the report for a one-sided miss. More pairs of a changing reading also catch it more often.
 - **Timing differences are not rounding.** A changing load and marks that are slightly off can fail either rule.
 
 ## Capture format and tool
