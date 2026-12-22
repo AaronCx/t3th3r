@@ -4,9 +4,9 @@ use std::fs::{self, File};
 use std::path::PathBuf;
 use std::sync::mpsc;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use t3th3r_hub::database::{OpenError, delete_old, open, open_and_migrate};
-use t3th3r_hub::ingest::store;
+use t3th3r_hub::ingest::{Lost, store};
 use t3th3r_proto::v2::{Agg, Ingest, MAX_WHOLE};
 
 /// Six buckets of one run: a start, a pause of 30 seconds and a sleep of 10 minutes.
@@ -18,6 +18,12 @@ const ARRIVED: u64 = 1_700_050_270_050;
 const NOON: i64 = 1_700_049_600;
 const HOUR: i64 = 3_600;
 const DAY: i64 = 24 * HOUR;
+/// Everything was stored.
+const NOTHING: Lost = lost(0, 0);
+
+const fn lost(buckets: u64, series: u64) -> Lost {
+    Lost { buckets, series }
+}
 
 /// The database of one test, with two machines in it. Its folder goes away at the end.
 struct Hub {
@@ -44,6 +50,10 @@ impl Hub {
 
     /// Stores a request that arrives with the example, and gives the number of rejected buckets.
     fn store(&mut self, ingest: &Ingest) -> u64 {
+        self.store_all(ingest).buckets
+    }
+
+    fn store_all(&mut self, ingest: &Ingest) -> Lost {
         store(&mut self.db, FIRST, ARRIVED, ingest).unwrap()
     }
 
@@ -164,7 +174,7 @@ fn the_middle_of_a_bucket_decides_its_slot() {
     {
         ingest.live.run_id = run.to_string();
         let arrived = (ARRIVED as i64 + shift) as u64;
-        assert_eq!(store(&mut hub.db, FIRST, arrived, &ingest), Ok(0));
+        assert_eq!(store(&mut hub.db, FIRST, arrived, &ingest), Ok(NOTHING));
         let query = format!("SELECT t FROM buckets WHERE run_id = '{run}'");
         assert_eq!(hub.rows(&query), [(NOON + slot).to_string()], "{shift}");
     }
@@ -204,11 +214,14 @@ fn a_repeated_bucket_counts_once() {
     // And in another request, which was slow enough for another slot.
     let before = hub.stored();
     let ingest = one_bucket();
-    assert_eq!(store(&mut hub.db, FIRST, ARRIVED + 30_000, &ingest), Ok(0));
+    assert_eq!(
+        store(&mut hub.db, FIRST, ARRIVED + 30_000, &ingest),
+        Ok(NOTHING)
+    );
     assert_eq!(hub.stored(), before);
 
     // Another machine can have the same numbers.
-    assert_eq!(store(&mut hub.db, SECOND, ARRIVED, &ingest), Ok(0));
+    assert_eq!(store(&mut hub.db, SECOND, ARRIVED, &ingest), Ok(NOTHING));
     assert_eq!((hub.count("buckets"), hub.count("series")), (2, 6));
 }
 
@@ -380,17 +393,20 @@ fn a_bucket_of_seven_days_ago_never_counts_twice() {
     let middle = ingest.buckets[0].first_boot_ms + 1_000;
     let arrived = NOON as u64 * 1_000 + week;
     ingest.sent_boot_ms = middle + week;
-    assert_eq!(store(&mut hub.db, FIRST, arrived, &ingest), Ok(0));
+    assert_eq!(store(&mut hub.db, FIRST, arrived, &ingest), Ok(NOTHING));
     assert_eq!(hub.rows("SELECT t FROM buckets"), [NOON.to_string()]);
 
     let before = hub.stored();
     delete_old(&hub.db, arrived).unwrap();
-    assert_eq!(store(&mut hub.db, FIRST, arrived, &ingest), Ok(0));
+    assert_eq!(store(&mut hub.db, FIRST, arrived, &ingest), Ok(NOTHING));
     assert_eq!(hub.stored(), before);
 
     // One millisecond later it is too old.
     ingest.sent_boot_ms += 1;
-    assert_eq!(store(&mut hub.db, FIRST, arrived + 1, &ingest), Ok(1));
+    assert_eq!(
+        store(&mut hub.db, FIRST, arrived + 1, &ingest),
+        Ok(lost(1, 0))
+    );
     // Its row in p10 goes in the next second, but its key stays for another day.
     let later = |seconds: u64| arrived + seconds * 1_000;
     delete_old(&hub.db, later(1)).unwrap();
@@ -467,7 +483,7 @@ fn a_machine_at_its_limit_does_not_stop_the_others() {
     assert_eq!(hub.count("buckets"), 150_000);
     assert_eq!(hub.rows("SELECT DISTINCT t FROM p10"), [NOON.to_string()]);
     assert_eq!(hub.store(&example()), 6);
-    assert_eq!(store(&mut hub.db, SECOND, ARRIVED, &example()), Ok(0));
+    assert_eq!(store(&mut hub.db, SECOND, ARRIVED, &example()), Ok(NOTHING));
     assert_eq!(hub.count("buckets"), 150_006);
 }
 
@@ -490,12 +506,12 @@ fn a_machine_has_200_series_at_most() {
     // The bucket stays, also with a series too many, and the known ones go on.
     ingest.live.run_id = "2".into();
     ingest.buckets[0].series = series(198..202);
-    assert_eq!(hub.store(&ingest), 0);
+    assert_eq!(hub.store_all(&ingest), lost(0, 2));
     assert_eq!((hub.count("buckets"), hub.count("series")), (2, 200));
     let query = "SELECT gpu, n FROM p10 JOIN series ON id = series WHERE id >= 199 ORDER BY id";
     assert_eq!(hub.rows(query), ["gpu 198 6", "gpu 199 3"]);
 
-    assert_eq!(store(&mut hub.db, SECOND, ARRIVED, &example()), Ok(0));
+    assert_eq!(store(&mut hub.db, SECOND, ARRIVED, &example()), Ok(NOTHING));
     assert_eq!(hub.count("series"), 203);
 }
 
@@ -559,8 +575,11 @@ fn a_bad_series_does_not_take_its_bucket_along() {
             agg.source = serde_json::from_str(&long).unwrap();
         }),
     ];
+    let all = series.len() as u64;
     ingest.buckets[0].series = series;
-    assert_eq!(hub.store(&ingest), 0);
+    assert_eq!(hub.store_all(&ingest), lost(0, all - 7));
+    // The bucket is already there, so nothing more is lost.
+    assert_eq!(hub.store_all(&ingest), NOTHING);
     let stored: BTreeSet<_> = hub
         .rows("SELECT metric || ' ' || source || ' ' || gpu FROM series JOIN p10 ON series = id")
         .into_iter()
@@ -601,6 +620,20 @@ fn a_request_without_a_good_bucket_needs_no_transaction() {
     assert_eq!(hub.store(&ingest), 1);
     ingest.buckets.clear();
     assert_eq!(hub.store(&ingest), 0);
+}
+
+/// Looking at all of this `run_id` for each bucket would take half a minute.
+#[test]
+fn a_long_run_id_costs_no_time() {
+    let mut hub = Hub::new("long run_id");
+    let mut ingest = one_bucket();
+    ingest.live.run_id = "r".repeat(16_000_000);
+    ingest.buckets[0].series.clear();
+    ingest.buckets = vec![ingest.buckets[0].clone(); 50_000];
+    let start = Instant::now();
+    assert_eq!(hub.store(&ingest), 50_000);
+    let took = start.elapsed();
+    assert!(took < Duration::from_secs(5), "{took:?}");
 }
 
 #[test]
@@ -697,7 +730,7 @@ fn a_connection_has_safe_settings_and_never_creates_a_file() {
     }
 
     let missing = hub.folder.join("missing.db");
-    assert!(matches!(open(&missing), Err(OpenError::Sqlite(_))));
+    assert!(matches!(open(&missing), Err(OpenError::NotYet)));
     assert!(matches!(
         open_and_migrate(&missing),
         Err(OpenError::Sqlite(_))
@@ -727,7 +760,7 @@ fn another_version_is_refused() {
     // Only the hub itself may create the tables.
     let empty = hub.folder.join("empty.db");
     File::create(&empty).unwrap();
-    assert!(matches!(open(&empty), Err(OpenError::OtherVersion)));
+    assert!(matches!(open(&empty), Err(OpenError::NotYet)));
     assert_eq!(fs::metadata(&empty).unwrap().len(), 0);
 
     // A second start changes nothing.

@@ -1,0 +1,357 @@
+//! The hub on the network: its addresses, its connections and its regular work.
+
+mod log;
+mod routes;
+
+use crate::database::{delete_old, set_port};
+use hyper::server::conn::http1;
+use hyper_util::rt::{TokioIo, TokioTimer};
+use hyper_util::service::TowerToHyperService;
+use log::Log;
+use rusqlite::Connection;
+use std::collections::HashMap;
+use std::collections::hash_map::Entry;
+use std::convert::Infallible;
+use std::io;
+use std::net::{IpAddr, Ipv4Addr, SocketAddrV4};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use t3th3r_proto::v2::unix_ms;
+use tokio::net::TcpListener;
+use tokio::task::{AbortHandle, spawn_blocking};
+use tokio::time::sleep;
+
+/// Where the hub listens.
+pub enum Listen {
+    /// On 127.0.0.1 and on the addresses that the function gives, with one port. The hub asks it
+    /// every 5 seconds, because Tailscale comes and goes. The function must not wait.
+    Standard {
+        port: u16,
+        tailscale: Box<dyn Fn() -> Vec<Ipv4Addr> + Send>,
+    },
+    /// On exactly these, at least one.
+    Only(Vec<SocketAddrV4>),
+}
+
+#[derive(Debug)]
+pub enum StartError {
+    /// The hub cannot listen on this address. Another program can have the port.
+    Listen(SocketAddrV4, io::Error),
+    Database(rusqlite::Error),
+    /// The system gives no way to wait for the network.
+    Network(io::Error),
+}
+
+/// Runs the hub until the process ends. The caller holds the lock of the hub, and `log` gets every
+/// line without its time.
+pub fn run(
+    db: Connection,
+    listen: Listen,
+    log: impl Fn(&str) + Send + Sync + 'static,
+) -> Result<Infallible, StartError> {
+    // One thread for the network. The calls to the database block, so they get their own.
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(StartError::Network)?;
+    runtime.block_on(serve(db, listen, log))
+}
+
+/// The same for a caller with its own runtime.
+pub async fn serve(
+    db: Connection,
+    listen: Listen,
+    log: impl Fn(&str) + Send + Sync + 'static,
+) -> Result<Infallible, StartError> {
+    let hub = Arc::new(Hub {
+        db: Arc::new(tokio::sync::Mutex::new(db)),
+        log: Log::new(log),
+    });
+    let (fixed, tailscale) = match listen {
+        Listen::Standard { port, tailscale } => {
+            let local = SocketAddrV4::new(Ipv4Addr::LOCALHOST, port);
+            (vec![local], Some(tailscale))
+        }
+        Listen::Only(addresses) => (addresses, None),
+    };
+    let mut open = Vec::new();
+    for address in fixed {
+        let failed = |error| StartError::Listen(address, error);
+        let listener = TcpListener::bind(address).await.map_err(failed)?;
+        // With port 0 the system has chosen one.
+        let port = listener.local_addr().map_err(failed)?.port();
+        open.push((SocketAddrV4::new(*address.ip(), port), listener));
+    }
+    let port = open.first().map_or(0, |(address, _)| address.port());
+    hub.with_db(move |db| set_port(db, port))
+        .await
+        .map_err(StartError::Database)?;
+
+    let (version, pid) = (env!("CARGO_PKG_VERSION"), std::process::id());
+    hub.log
+        .write(&format!("started version={version} pid={pid}"));
+    for (address, listener) in open {
+        if tailscale.is_none() {
+            hub.log_address(address.port(), is_tailscale((*address.ip()).into()));
+        }
+        tokio::spawn(accept(listener, hub.clone()));
+    }
+    tokio::spawn(delete_every_hour(hub.clone()));
+    let mut following = Following {
+        port,
+        open: HashMap::new(),
+    };
+    if let Some(tailscale) = &tailscale {
+        following.look(&hub, &tailscale()).await;
+        hub.log_address(port, !following.open.is_empty());
+    }
+    loop {
+        sleep(Duration::from_secs(5)).await;
+        hub.log.write_counts(Instant::now());
+        if let Some(tailscale) = &tailscale
+            && following.look(&hub, &tailscale()).await
+        {
+            hub.log_address(port, !following.open.is_empty());
+        }
+    }
+}
+
+struct Hub {
+    /// One connection for everything, so there is one call at a time.
+    db: Arc<tokio::sync::Mutex<Connection>>,
+    log: Log,
+}
+
+impl Hub {
+    /// A call that has begun always finishes, also if nobody waits for it any more.
+    async fn with_db<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&mut Connection) -> T + Send + 'static,
+    ) -> T {
+        let mut db = self.db.clone().lock_owned().await;
+        spawn_blocking(move || work(&mut db)).await.unwrap()
+    }
+
+    fn log_address(&self, port: u16, tailscale: bool) {
+        let tailscale = if tailscale { "yes" } else { "no" };
+        self.log
+            .write(&format!("listening port={port} tailscale={tailscale}"));
+    }
+
+    fn log_refusal(&self, reason: &str) {
+        let line = format!("refused reason={reason} count={{}}");
+        self.log.count(&line, 1, Instant::now());
+    }
+
+    /// Also for a failed read. It has the same reasons.
+    fn log_failure(&self) {
+        let line = "error Could not write to the database.";
+        self.log.count(line, 1, Instant::now());
+    }
+}
+
+async fn delete_every_hour(hub: Arc<Hub>) {
+    loop {
+        if hub.with_db(|db| delete_old(db, unix_ms())).await.is_err() {
+            hub.log_failure();
+        }
+        sleep(Duration::from_secs(3_600)).await;
+    }
+}
+
+/// The listeners on addresses that come and go.
+struct Following {
+    port: u16,
+    open: HashMap<Ipv4Addr, AbortHandle>,
+}
+
+impl Following {
+    /// Listens on these addresses and on no others. An address that does not work yet gets another
+    /// try the next time. Tells whether something changed.
+    async fn look(&mut self, hub: &Arc<Hub>, wanted: &[Ipv4Addr]) -> bool {
+        let gone = self.open.extract_if(|address, _| !wanted.contains(address));
+        let mut changed = false;
+        for (_, listener) in gone {
+            listener.abort();
+            changed = true;
+        }
+        for address in wanted {
+            if !self.open.contains_key(address)
+                && let Ok(listener) = TcpListener::bind((*address, self.port)).await
+            {
+                let task = tokio::spawn(accept(listener, hub.clone()));
+                self.open.insert(*address, task.abort_handle());
+                changed = true;
+            }
+        }
+        changed
+    }
+}
+
+/// Takes the connections of one listener.
+async fn accept(listener: TcpListener, hub: Arc<Hub>) {
+    let places = Arc::new(Places::default());
+    let mut http = http1::Builder::new();
+    http.timer(TokioTimer::new())
+        // This also ends a connection without a request.
+        .header_read_timeout(Duration::from_secs(30))
+        .max_header_size(8 * 1024)
+        .max_buf_size(64 * 1024);
+    loop {
+        let (stream, peer) = match listener.accept().await {
+            Ok(connection) => connection,
+            // The caller has ended the connection already.
+            Err(error) if is_of_caller(&error) => continue,
+            // Too many open files, for example.
+            Err(_) => {
+                sleep(Duration::from_secs(1)).await;
+                continue;
+            }
+        };
+        let Ok(local) = stream.local_addr() else {
+            continue;
+        };
+        // Leaving out a stream closes it.
+        if !may_call(local.ip(), peer.ip()) {
+            hub.log_refusal("wrong_network");
+            continue;
+        }
+        let Some(place) = places.take(peer.ip()) else {
+            hub.log_refusal("too_many_connections");
+            continue;
+        };
+        let hub = hub.clone();
+        let app = routes::routes(routes::Caller { hub, local, peer });
+        let work = http.serve_connection(TokioIo::new(stream), TowerToHyperService::new(app));
+        tokio::spawn(async move {
+            // An error here is only a connection that broke.
+            let _ = work.await;
+            drop(place);
+        });
+    }
+}
+
+fn is_of_caller(error: &io::Error) -> bool {
+    use io::ErrorKind::{ConnectionAborted, ConnectionReset};
+    matches!(error.kind(), ConnectionAborted | ConnectionReset)
+}
+
+/// Whether an address belongs to Tailscale, or to another network of its kind.
+fn is_tailscale(address: IpAddr) -> bool {
+    matches!(address, IpAddr::V4(address) if matches!(address.octets(), [100, 64..=127, ..]))
+}
+
+/// Another network could send packets to the address of Tailscale, so its callers must be there too.
+fn may_call(local: IpAddr, peer: IpAddr) -> bool {
+    !is_tailscale(local) || is_tailscale(peer)
+}
+
+/// The open connections of one listener, for each caller. One device cannot take all of them.
+#[derive(Default)]
+struct Places(Mutex<HashMap<IpAddr, usize>>);
+
+/// Dropping it gives the place back.
+struct Place(Arc<Places>, IpAddr);
+
+impl Places {
+    fn take(self: &Arc<Self>, caller: IpAddr) -> Option<Place> {
+        let mut open = self.0.lock().unwrap();
+        let own = open.get(&caller).copied().unwrap_or(0);
+        if own >= 16 || open.values().sum::<usize>() >= 64 {
+            return None;
+        }
+        open.insert(caller, own + 1);
+        Some(Place(self.clone(), caller))
+    }
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        let mut open = self.0.0.lock().unwrap();
+        if let Entry::Occupied(mut own) = open.entry(self.1) {
+            *own.get_mut() -= 1;
+            if *own.get() == 0 {
+                own.remove();
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::TcpStream;
+
+    fn ip(text: &str) -> IpAddr {
+        text.parse().unwrap()
+    }
+
+    #[test]
+    fn one_device_cannot_lock_out_the_others() {
+        let places = Arc::new(Places::default());
+        let take = |device: usize| places.take(ip(&format!("100.64.0.{device}")));
+        let mut first: Vec<_> = (0..16).map(|_| take(1).unwrap()).collect();
+        assert!(take(1).is_none());
+        let others: Vec<_> = (16..64).map(|n| take(n / 16 + 1).unwrap()).collect();
+        assert!(take(5).is_none(), "the 65th in all");
+        first.pop();
+        let fifth = take(5).unwrap();
+        assert!(take(1).is_none());
+        drop((first, others, fifth));
+        assert!(places.0.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn only_tailscale_can_call_the_address_of_tailscale() {
+        for (local, peer, good) in [
+            ("100.64.0.1", "100.64.0.2", true),
+            ("100.64.0.1", "100.127.255.255", true),
+            ("100.64.0.1", "100.63.255.255", false),
+            ("100.64.0.1", "100.128.0.0", false),
+            ("100.64.0.1", "192.168.0.2", false),
+            ("100.127.255.255", "127.0.0.1", false),
+            ("127.0.0.1", "127.0.0.1", true),
+            // Somebody chose this address with --listen.
+            ("192.168.0.1", "192.168.0.2", true),
+        ] {
+            assert_eq!(may_call(ip(local), ip(peer)), good, "{peer} to {local}");
+        }
+    }
+
+    /// Works with one address, so it also runs on a Mac.
+    #[test]
+    fn a_listener_comes_and_goes_with_its_address() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let db = Connection::open_in_memory().unwrap();
+            let hub = Arc::new(Hub {
+                db: Arc::new(tokio::sync::Mutex::new(db)),
+                log: Log::new(|_| ()),
+            });
+            let local = Ipv4Addr::LOCALHOST;
+            let free = std::net::TcpListener::bind((local, 0)).unwrap();
+            let port = free.local_addr().unwrap().port();
+            let can_connect = || TcpStream::connect((local, port)).is_ok();
+            let mut following = Following {
+                port,
+                open: HashMap::new(),
+            };
+            // Another program has the port. The next look tries again.
+            assert!(!following.look(&hub, &[local]).await);
+            drop(free);
+            assert!(!can_connect());
+            for _ in 0..2 {
+                assert!(following.look(&hub, &[local, local]).await);
+                assert!(!following.look(&hub, &[local]).await);
+                assert!(can_connect());
+                assert!(following.look(&hub, &[]).await);
+                assert!(!following.look(&hub, &[]).await);
+                tokio::task::yield_now().await;
+                assert!(!can_connect());
+            }
+        });
+    }
+}

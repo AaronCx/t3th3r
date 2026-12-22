@@ -1,6 +1,8 @@
-//! The agent that runs all the time: its lock, its log and its pause.
+//! What runs all the time, the agent or the hub: the lock, the log and the pause of the agent.
 
 mod files;
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+pub mod hub;
 pub mod install;
 mod job;
 mod log;
@@ -18,31 +20,44 @@ use std::time::{Duration, Instant};
 use t3th3r_proto::v2::Collector;
 use timing::Timing;
 
-/// The role of this program. The hub will be another one.
+/// The two roles of this program. Each has its own process, files and job.
 pub const AGENT: &str = "agent";
+pub const HUB: &str = "hub";
 
 /// Samples without an end. Only one process at a time does that for one role.
 pub fn run(role: &str, collector: &mut impl Collector) -> Result<(), &'static str> {
-    let files = Files::of_user(role)?;
-    if cfg!(target_os = "macos") {
-        // Root would own the new folders, and then this user could not use them.
-        User::read(&mut Native, false)?;
-    }
-    let _lock = lock(&files).map_err(|_| "Could not lock the data folder.")?;
+    let (files, _lock, log) = start(role)?;
+    sample(&files, &log, collector, Instant::now, thread::sleep)
+}
+
+/// What every role does first. The caller keeps the lock.
+fn start(role: &str) -> Result<(Files, File, Log), &'static str> {
+    let files = own_files(role)?;
+    let lock = lock(role, &files).map_err(|_| "Could not lock the data folder.")?;
     let log = Log::new(&files.log);
     log.watch_panics();
-    sample(&files, &log, collector, Instant::now, thread::sleep)
+    Ok((files, lock, log))
+}
+
+/// The files of the user who runs this program. On a Mac that must not be root.
+fn own_files(role: &str) -> Result<Files, &'static str> {
+    let files = Files::of_user(role)?;
+    if cfg!(target_os = "macos") {
+        // Root would own the new files and folders, and then this user could not use them.
+        User::read(&mut Native, false)?;
+    }
+    Ok(files)
 }
 
 /// Waits until no other process holds the lock. Then this one holds it as long as the file is
 /// open. Nobody writes into the file, and nobody deletes it: then two agents could each hold one.
-fn lock(files: &Files) -> io::Result<File> {
+fn lock(role: &str, files: &Files) -> io::Result<File> {
     create_folder(&files.data)?;
     let lock = private_file().write(true).open(&files.lock)?;
     match lock.try_lock() {
         Ok(()) => {}
         Err(TryLockError::WouldBlock) => {
-            eprintln!("Another agent is running. Waiting for it to end.");
+            eprintln!("Another {role} is running. Waiting for it to end.");
             lock.lock()?;
         }
         Err(TryLockError::Error(error)) => return Err(error),
@@ -124,7 +139,7 @@ mod tests {
         assert!(!is_locked(&files).unwrap(), "no file yet");
         assert!(!files.lock.exists());
         for _ in 0..2 {
-            let held = lock(&files).unwrap();
+            let held = lock(AGENT, &files).unwrap();
             assert!(is_locked(&files).unwrap());
             drop(held);
             // A tool that another test starts can keep the file open for a moment.

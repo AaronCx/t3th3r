@@ -1,11 +1,15 @@
-// Verify the Windows x64 SDK ABI used by the Rust Windows collector.
+// Verify the Windows x64 SDK ABI used by the Rust code for Windows.
+// This one comes first. Otherwise windows.h brings an older version of it.
+#include <winsock2.h>
 #include <windows.h>
 #include <winternl.h>
 #include <d3dkmthk.h>
+#include <iphlpapi.h>
 #include <pdh.h>
 #include <pdhmsg.h>
 #include <powrprof.h>
 #include <psapi.h>
+#include <ws2ipdef.h>
 
 #include <cstddef>
 #include <type_traits>
@@ -158,3 +162,24 @@ static_assert(offsetof(SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX, Relationship) ==
 static_assert(offsetof(SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX, Size) == 4);
 static_assert(std::is_same_v<decltype(&GetLogicalProcessorInformationEx),
     BOOL (WINAPI*)(LOGICAL_PROCESSOR_RELATIONSHIP, PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX, PDWORD)>);
+
+static_assert(AF_UNSPEC == 0 && AF_INET == 2 && AF_INET6 == 23);
+static_assert(GAA_FLAG_SKIP_ANYCAST == 0x02 && GAA_FLAG_SKIP_MULTICAST == 0x04);
+static_assert(GAA_FLAG_SKIP_DNS_SERVER == 0x08 && GAA_FLAG_SKIP_FRIENDLY_NAME == 0x20);
+static_assert(ERROR_BUFFER_OVERFLOW == 111);
+static_assert(IF_TYPE_PROP_VIRTUAL == 53 && IfOperStatusUp == 1);
+static_assert(offsetof(IP_ADAPTER_ADDRESSES, Next) == 8);
+static_assert(offsetof(IP_ADAPTER_ADDRESSES, FirstUnicastAddress) == 24);
+static_assert(offsetof(IP_ADAPTER_ADDRESSES, IfType) == 100);
+static_assert(offsetof(IP_ADAPTER_ADDRESSES, OperStatus) == 104);
+static_assert(sizeof(IP_ADAPTER_ADDRESSES::IfType) == 4 && sizeof(IP_ADAPTER_ADDRESSES::OperStatus) == 4);
+static_assert(offsetof(IP_ADAPTER_UNICAST_ADDRESS, Next) == 8);
+static_assert(offsetof(IP_ADAPTER_UNICAST_ADDRESS, Address) == 16);
+static_assert(offsetof(SOCKET_ADDRESS, lpSockaddr) == 0);
+static_assert(offsetof(SOCKET_ADDRESS, iSockaddrLength) == 8);
+static_assert(sizeof(ADDRESS_FAMILY) == 2);
+static_assert(offsetof(SOCKADDR_IN, sin_family) == 0 && offsetof(SOCKADDR_IN6, sin6_family) == 0);
+static_assert(offsetof(SOCKADDR_IN, sin_addr) == 4 && sizeof(SOCKADDR_IN) == 16);
+static_assert(offsetof(SOCKADDR_IN6, sin6_addr) == 8 && sizeof(SOCKADDR_IN6) == 28);
+static_assert(std::is_same_v<decltype(&GetAdaptersAddresses),
+    ULONG (WINAPI*)(ULONG, ULONG, PVOID, PIP_ADAPTER_ADDRESSES, PULONG)>);

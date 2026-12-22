@@ -1,6 +1,6 @@
 # T3TH3R
 
-T3TH3R is an [MIT-licensed](LICENSE), local-first fleet monitor for people running models on their own machines. **The current build is a read-only Rust agent for one machine.** It prints hardware readings as JSON on macOS and Windows. It can also [run in the background](#run-it-in-the-background) all the time. It needs no hub, no network access and no elevated privileges.
+T3TH3R is an [MIT-licensed](LICENSE), local-first fleet monitor for people running models on their own machines. **The current build is a read-only Rust agent for one machine.** It prints hardware readings as JSON on macOS and Windows. It can also [run in the background](#run-it-in-the-background) all the time. The agent needs no hub, no network access and no elevated privileges. A first version of [the hub](#the-hub) can store the history of several machines, but no agent sends to it yet.
 
 | Reading | macOS | Windows |
 | --- | --- | --- |
@@ -18,7 +18,7 @@ Linux metrics, inference-server adapters, the fleet dashboard and optional local
 
 ## Goals
 
-The plan is one dashboard that shows every machine you own, the models each one is serving and how much of your AI subscriptions you have used. **Most of this is planned.** Only the hardware readings in the table above and the background agent exist today.
+The plan is one dashboard that shows every machine you own, the models each one is serving and how much of your AI subscriptions you have used. **Most of this is planned.** Only the hardware readings in the table above, the background agent and a hub without a dashboard exist today.
 
 1. One install per machine, with no required setup on a local or Tailscale network. *Planned.*
 2. Support for any inference server through adapters. *Planned.*
@@ -37,7 +37,7 @@ Usage inside the Claude and ChatGPT apps has no documented API, so T3TH3R can on
 
 ## Build and run
 
-From the repository root, use stable Rust with edition 2024 support. These commands run the source checkout.
+From the repository root, use stable Rust with edition 2024 support and a C compiler, which builds SQLite for the hub. These commands run the source checkout.
 
 ```sh
 cargo build --locked -j 1
@@ -60,7 +60,7 @@ With `--once` and `--count` the agent stores nothing. The background agent keeps
 
 `agent install` sets up the agent on a Mac or a Windows PC, so that it runs all the time. It starts when you sign in. If it ends, the system starts it again, within about 10 seconds on a Mac and within about a minute on Windows.
 
-**You cannot see its readings yet.** The background agent takes one sample each second and drops it. It keeps only a log. The hub that collects the samples comes next.
+**You cannot see its readings yet.** The background agent takes one sample each second and drops it. It keeps only a log. [The hub](#the-hub) can store samples, but the agent does not send them yet.
 
 ### Install and uninstall
 
@@ -153,6 +153,65 @@ python3 -B scripts/check_background_agent.py
 To pass, the median time between two samples must be 980 to 1020 ms, with samples for at least 99% of the seconds. CPU usage and used memory may be missing in at most 1% of the samples. The agent must use less than 1% of one core and less than 50 MB of memory. Between two calls with `--running` its memory may grow by at most 5 MB and its handles by at most 50.
 
 The exit code is 0 for a pass, 1 for a value outside its limit, and 2 if the script could not measure. If you pause the agent, the script stops at once, also its load. A call with `--running` needs a `timing` line from the last 11 minutes. If there is none, the agent was paused, the computer slept, or the agent no longer takes samples.
+
+## The hub
+
+The hub is the same program in another role. It runs on one computer and keeps the history of all your machines in one database. **No agent sends to it yet, and it does not show readings yet.** Today you can start it, pair with a code and store readings over its interface, which is version 1 and can still change. The agent learns to pair and to send in the next step.
+
+| Command | What it does |
+| --- | --- |
+| `t3th3r hub run` | Runs the hub in this terminal, on macOS and Windows. If another hub is running, it waits until that one ends. |
+| `t3th3r hub install` | Runs it in the background, only on a Mac. It works like [the install of the agent](#install-and-uninstall), and both can be installed together. |
+| `t3th3r hub pair` | Prints a code for one machine. The code works once, within 10 minutes. After five wrong codes it stops working. |
+| `t3th3r hub revoke NAME` | The machine can no longer send. Its history stays. Put a name with spaces in quotation marks. |
+| `t3th3r hub uninstall` | Stops the hub and deletes its job and its program |
+
+`hub pair` already prints the command `t3th3r agent pair` for the other machine. This version does not have that command yet. `hub pair` and `hub revoke` also work while the hub is running.
+
+To see that the hub runs, open `http://127.0.0.1:7433` on the same computer. The page says only that.
+
+### What can reach it
+
+The hub listens on port 7433 of two addresses: `127.0.0.1`, and the address of this computer in your Tailscale network. It looks for the second one every 5 seconds, so you can switch Tailscale on later. **It does not listen in your local network or on the internet.**
+
+- **On the same computer** every program and every account can open the page. **Over Tailscale** every device can, if the rules of your network allow it. The page has no data, and there is no way to read the history over the network yet.
+- **To store something, a machine needs a token.** It gets one for a code from `hub pair`. The token works only from the address that the machine had when it paired. The database holds only the SHA-256 of a code or a token.
+- **Use only the address with numbers.** The hub refuses requests for a machine name or through `tailscale serve`. On the same computer `localhost:7433` works too.
+- **The hub has no encryption of its own.** Tailscale encrypts everything between two machines.
+- Another website in your browser cannot pair or store anything. The hub refuses its requests.
+- The firewall of macOS or Windows can ask you whether other machines may reach the hub. This has not been tried yet.
+
+`hub run --listen IP:PORT` listens only on that address, and you can use it up to three times. It is meant for tests, because agents will use only the two normal addresses. `hub pair` still prints those two. On another address nothing is encrypted, so others in that network can read what the machines send, also their tokens.
+
+### Files of the hub
+
+| | macOS | Windows |
+| --- | --- | --- |
+| Program | `~/Library/Application Support/T3TH3R/bin/t3th3r-hub` | The one that you start |
+| Data | `~/Library/Application Support/T3TH3R/` | `%LOCALAPPDATA%\T3TH3R\` |
+| Log | `~/Library/Logs/T3TH3R/hub.log` | `%LOCALAPPDATA%\T3TH3R\logs\hub.log` |
+| Job | `~/Library/LaunchAgents/t3th3r.hub.plist` | None |
+
+In the data folder, `hub.db`, `hub.db-wal` and `hub.db-shm` together are the database. The empty file `hub.lock` makes sure that only one hub uses it. **The database holds the names of your machines, their Tailscale addresses and their readings, so keep it private.** On a Mac only your account can open these files.
+
+The log has the same size and times as [the log of the agent](#the-log). It holds when the hub started, its version and process number, its port, whether it found Tailscale, pairings, errors, and how many requests, buckets or series it refused and why. It holds no names, addresses, codes, tokens or readings.
+
+### Limits of the hub
+
+- It keeps values for every 10 seconds for 7 days and values for every 5 minutes for 400 days. A machine can send what it measured in the last 7 days.
+- One machine can store at most 150,000 steps of 10 seconds in 8 days, and at most 200 different series, such as the CPU usage or the power of one GPU. Normal use needs less than half of the steps and about 15 series. By calculation even a machine that sends false readings on purpose uses less than 4 GB, and it needs 400 days for that.
+- One device can have 16 open connections, and all devices together 64 for each address of the hub.
+- It starts when you sign in, not when the computer starts. While the computer sleeps, nobody can reach it.
+- An older version of the program does not open the database of a newer one.
+- There is no background hub on Windows, and no hub on Linux yet.
+
+### Remove the hub
+
+```sh
+target/release/t3th3r hub uninstall
+```
+
+**The history stays.** If you do not need it, delete `hub.db`, `hub.db-wal`, `hub.db-shm` and `hub.lock` in the data folder afterwards, and `hub.log` and `hub.old.log` in the log folder. Never delete these files while a hub is running.
 
 ## Read a snapshot
 
@@ -318,7 +377,7 @@ The WDDM power field is in tenths of a percent, so the agent does not use it. AM
 
 The [CI workflow](.github/workflows/ci.yml) builds and tests on macOS, Windows and Linux. At the [initial M1 merge](https://github.com/AaronCx/t3th3r/pull/1), [all three native jobs and the blocked-source check passed](https://github.com/AaronCx/t3th3r/actions/runs/50682419380). With physical adapter checks enabled, the [Windows capacity build](https://github.com/AaronCx/t3th3r/actions/runs/50709293185) passed native tests and reported GPU utilization, dedicated use and capacity as unavailable on the hosted runner. The [GPU residency build](https://github.com/AaronCx/t3th3r/actions/runs/50716916987) passed its native checks with residency unavailable on the hosted Mac. The [GPU power build](https://github.com/AaronCx/t3th3r/actions/runs/50719443235) also passed, with GPU power unavailable on the hosted Mac. Counter availability varies by hardware, driver and permissions.
 
-For local verification, use a C compiler, Python 3.12 or later and Node.js 22 or later with npm. The C compiler builds SQLite, which only the hub uses. The full sequence below uses a POSIX shell. Build once to populate the Rust dependency cache before using `--offline`. The npm command installs the locked schema validator dependencies with lifecycle scripts disabled.
+For local verification, use a C compiler, Python 3.12 or later and Node.js 22 or later with npm. The full sequence below uses a POSIX shell. Build once to populate the Rust dependency cache before using `--offline`. The npm command installs the locked schema validator dependencies with lifecycle scripts disabled.
 
 ```sh
 npm ci --prefix scripts --ignore-scripts --no-audit --no-fund
@@ -331,9 +390,9 @@ python3 -B scripts/check_blocked_sources.py
 node scripts/check_snapshot_schema.cjs
 ```
 
-The Python tests cover the observer and offline comparison tools using synthetic captures, and the check of the background agent using invented logs. The blocked-source check reads every file Git tracks, and every new file it does not ignore, and looks for known private-backend, stored-credential, browser-session and terminal-scraping references. It leaves out only itself and its own test. The schema check validates a native snapshot, two example snapshots and the synthetic captures, and it makes sure that the schema refuses broken ones. It runs the debug binary, so build first. On the hosted Mac it also requires measured CPU usage, physical RAM and swap, and a reading for RAM used. Windows CI also checks GDI32 declarations against the installed x64 Windows SDK, runs WDDM enumeration, checks the reason on a PC without energy meters and [checks live PDH timestamps](docs/m1-accuracy.md#windows-pdh-timestamps) against the CLI process lifetime. That timing test requires measured CPU usage and checks GPU readings when available. Enumeration can succeed without exposing an eligible GPU.
+The Python tests cover the observer and offline comparison tools using synthetic captures, and the check of the background agent using invented logs. The blocked-source check reads every file Git tracks, and every new file it does not ignore, and looks for known private-backend, stored-credential, browser-session and terminal-scraping references. It leaves out only itself and its own test. The schema check validates a native snapshot, two example snapshots and the synthetic captures, and it makes sure that the schema refuses broken ones. It runs the debug binary, so build first. On the hosted Mac it also requires measured CPU usage, physical RAM and swap, and a reading for RAM used. Windows CI also checks the declarations of Windows calls against the installed x64 Windows SDK, runs WDDM enumeration, checks the reason on a PC without energy meters and [checks live PDH timestamps](docs/m1-accuracy.md#windows-pdh-timestamps) against the CLI process lifetime. That timing test requires measured CPU usage and checks GPU readings when available. Enumeration can succeed without exposing an eligible GPU.
 
-On macOS and Windows, CI also installs the real background agent, replaces it, kills it, waits for its return and removes it. This test is ignored by default. On Windows, CI checks that the program asks for no console window and that `agent install` refuses an administrator.
+On macOS and Windows, CI also installs the real background agent, replaces it, kills it, waits for its return and removes it. On the Mac it also installs the hub, opens its page, checks that it listens only on `127.0.0.1`, and removes it. This test is ignored by default. On Windows, CI checks that the program asks for no console window and that `agent install` refuses an administrator.
 
 CI also checks the license and the source of every Rust dependency against [deny.toml](deny.toml).
 
@@ -367,7 +426,7 @@ On Windows, run `py -3.12 -B scripts/capture_m1_accuracy.py --gpu-temperature` s
 
 ## What’s next
 
-M1, the agent for one machine, is finished, and work on M2, a hub with one dashboard for several machines, has started. The agent can already run in the background. It prints snapshot format 2, which the hub will use. The types of that format are in `crates/proto`. The database of the hub is in `crates/hub`, but no command uses it yet.
+M1, the agent for one machine, is finished, and work on M2, a hub with one dashboard for several machines, has started. The agent can already run in the background. It prints snapshot format 2, which the hub will use. The types of that format are in `crates/proto`. The hub is in `crates/hub`. It can pair machines and store what they send. Next, the agent learns to pair and to send.
 
 Linux collectors and adapters for oMLX, LM Studio, llama.cpp, Ollama and vLLM follow. Other planned work includes optional local inference routing, vendor API spending and electricity cost estimates where measured power and throughput are available. The standalone agent has no provider or account integration. Planned subscription readings would use documented Claude Code and Codex interfaces. A versioned API for optional consumers is planned for M5.
 
