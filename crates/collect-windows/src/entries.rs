@@ -4,13 +4,32 @@ use crate::gpu::Listed;
 use crate::metric;
 use crate::nvml::{Board, board_power};
 use crate::pdh::GpuCounters;
-use t3th3r_proto::v2::{Fact, Gpu, GpuMetrics, Metric, Number, Reason, Source, Unit};
+use std::time::Instant;
+use t3th3r_proto::v2::{Fact, Gpu, GpuMetrics, Held, Metric, Number, Reason, Source, Unit};
 
 /// The PCI vendor ID.
 const NVIDIA: u32 = 0x10de;
 
-pub(super) fn is_nvidia(gpu: &Listed) -> bool {
+fn is_nvidia(gpu: &Listed) -> bool {
     gpu.device.vendor == Some(NVIDIA)
+}
+
+/// Every board of NVIDIA. The library is used only while such a GPU is listed. It stays open when
+/// the list fails, because loading it takes a while.
+pub(super) fn read_boards<N>(
+    gpus: &[Listed],
+    nvml: &mut Held<N>,
+    now: Instant,
+    open: impl FnOnce() -> Result<N, Reason>,
+    read: impl FnOnce(&N) -> Result<Vec<Board>, Reason>,
+) -> Result<Vec<Board>, Reason> {
+    if !gpus.iter().any(is_nvidia) {
+        return Ok(Vec::new());
+    }
+    let boards = nvml.get(now, open).and_then(|nvml| read(nvml));
+    let any_watts = |boards: &Vec<Board>| boards.iter().any(|board| board.watts.is_ok());
+    nvml.report(now, !boards.as_ref().is_ok_and(any_watts));
+    boards
 }
 
 /// The power of one GPU, or None if no driver of its vendor reports it.
@@ -79,7 +98,7 @@ mod tests {
     use crate::thermals::Thermals;
     use std::time::Duration;
     use t3th3r_proto::v2::{
-        DeviceFacts, Metrics, Platform, SampleWindow, Snapshot, VERSION, violations,
+        Clocks, DeviceFacts, Metrics, Moment, Platform, SampleWindow, Snapshot, VERSION, violations,
     };
 
     const INTEL: u32 = 0x8086;
@@ -109,12 +128,22 @@ mod tests {
         inventory
     }
 
+    fn window() -> SampleWindow {
+        let at = |ms| Moment {
+            unix_ms: ms,
+            clocks: Clocks {
+                boot_ms: ms,
+                awake_ms: ms,
+            },
+        };
+        SampleWindow::between(at(1_000), at(2_000)).unwrap()
+    }
+
     /// Every GPU of the inventory at 40 % and with 4 GiB in use.
     fn counters(inventory: &Inventory) -> GpuCounters {
         let all: Vec<Adapter> = inventory.listed().0.iter().map(|gpu| gpu.adapter).collect();
-        let window = SampleWindow::new(1_000, 2_000, Duration::from_secs(1)).unwrap();
         GpuCounters {
-            usage: Ok((all.iter().map(|&gpu| (gpu, Ok(40.0))).collect(), window)),
+            usage: Ok((all.iter().map(|&gpu| (gpu, Ok(40.0))).collect(), window())),
             memory: Ok(all.iter().map(|&gpu| (gpu, Ok(4 << 30))).collect()),
             memory_at_ms: 2_010,
         }
@@ -163,7 +192,6 @@ mod tests {
         let scope = inventory(vec![vec![device(1, Some(NVIDIA))]]);
         let gpus = checked(&scope, &counters(&scope), Ok(vec![board(1, Ok(120.125))]));
         let wddm = Source::WINDOWS_D3DKMT;
-        let window = SampleWindow::new(1_000, 2_000, Duration::from_secs(1)).unwrap();
         let expected = Gpu {
             key: "0000:01:00.0".into(),
             name: Some(Fact {
@@ -175,7 +203,7 @@ mod tests {
                     40.0,
                     Unit::Percent,
                     Source::WINDOWS_PDH,
-                    window,
+                    window(),
                 )),
                 vram_used: Some(Metric::measured(
                     4 << 30,
@@ -285,5 +313,65 @@ mod tests {
         ));
         // NVML can list the second one, but nothing says at which address.
         assert_eq!(reason(&gpus[1].metrics.board_power), Reason::INCOMPLETE);
+    }
+
+    #[test]
+    fn the_library_stays_open_while_no_nvidia_gpu_is_listed() {
+        let start = Instant::now();
+        let scope = inventory(vec![vec![device(1, Some(NVIDIA))]]);
+        let other = inventory(vec![vec![device(1, Some(INTEL))]]);
+        let mut nvml = Held::default();
+        let (mut opened, mut reads) = (Vec::new(), 0);
+        // The list fails for minutes, and for a while Windows shows another GPU.
+        for second in 0..400 {
+            let gpus = match second {
+                0 | 300.. => scope.listed().0,
+                1..200 => Vec::new(),
+                200.. => other.listed().0,
+            };
+            let open = || {
+                opened.push(second);
+                Ok(())
+            };
+            let now = start + Duration::from_secs(second);
+            let boards = read_boards(&gpus, &mut nvml, now, open, |()| {
+                reads += 1;
+                Ok(vec![board(1, Ok(9.0))])
+            });
+            let expected = usize::from(gpus.iter().any(is_nvidia));
+            assert_eq!(boards.unwrap().len(), expected);
+        }
+        assert_eq!((opened, reads), (vec![0], 101));
+    }
+
+    #[test]
+    fn the_library_is_opened_again_only_if_no_board_gives_watts() {
+        type Read = fn() -> Result<Vec<Board>, Reason>;
+        let scope = inventory(vec![vec![device(1, Some(NVIDIA))]]);
+        let opened = |library: Result<(), Reason>, read: Read| {
+            let start = Instant::now();
+            let mut nvml = Held::default();
+            let mut opened = Vec::new();
+            for second in 0..=60 {
+                let open = || {
+                    opened.push(second);
+                    library.clone()
+                };
+                let now = start + Duration::from_secs(second);
+                let _ = read_boards(&scope.listed().0, &mut nvml, now, open, |()| read());
+            }
+            opened
+        };
+        let one_of_two = || Ok(vec![board(1, Ok(0.0)), board(2, Err(Reason::READ_FAILED))]);
+        assert_eq!(opened(Ok(()), one_of_two), [0]);
+        let broken: [(_, Read); 4] = [
+            (Err(Reason::NO_DRIVER), || panic!("not open")),
+            (Ok(()), || Err(Reason::READ_FAILED)),
+            (Ok(()), || Ok(vec![])),
+            (Ok(()), || Ok(vec![board(1, Err(Reason::NOT_PRESENT))])),
+        ];
+        for (case, (library, read)) in broken.into_iter().enumerate() {
+            assert_eq!(opened(library, read), [0, 60], "{case}");
+        }
     }
 }

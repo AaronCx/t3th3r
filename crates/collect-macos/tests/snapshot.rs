@@ -1,12 +1,15 @@
 //! A real sample of this Mac against the rules of format 2. The messages name places, never readings.
 #![cfg(target_os = "macos")]
 
+use std::thread::sleep;
+use std::time::Duration;
 use t3th3r_collect_macos::MacosCollector;
 use t3th3r_proto::v2::{
-    Collector, Fact, FormFactor, Metric, Platform, Snapshot, Source, VERSION, unix_ms, violations,
+    Collector, Fact, FormFactor, Metric, Platform, Reason, Snapshot, Source, VERSION, unix_ms,
+    violations,
 };
 
-fn sample(collector: &MacosCollector, seq: u64) -> Snapshot {
+fn sample(collector: &mut MacosCollector, seq: u64) -> Snapshot {
     let collected = collector.collect();
     let clocks = collector.clocks().expect("both clocks answer");
     Snapshot {
@@ -33,15 +36,20 @@ fn has_value<T>(metric: &Option<Metric<T>>) -> bool {
 
 #[test]
 fn real_samples_keep_the_rules_of_format_2() {
-    let collector = MacosCollector::default();
-    let samples = [1, 2].map(|seq| sample(&collector, seq));
+    let mut collector = MacosCollector::default();
+    collector.open();
+    let samples = [1, 2, 3].map(|seq| {
+        if seq > 1 {
+            sleep(Duration::from_secs(1));
+        }
+        sample(&mut collector, seq)
+    });
     for snapshot in &samples {
         assert_eq!(violations(snapshot), [""; 0]);
         assert!(snapshot.platform == Platform::Macos);
 
         // Every Mac has these, also a virtual one.
         let metrics = &snapshot.metrics;
-        assert!(has_value(&metrics.cpu_usage), "cpu_usage");
         for (name, metric) in [
             ("cpu_logical_cores", &metrics.cpu_logical_cores),
             ("cpu_physical_cores", &metrics.cpu_physical_cores),
@@ -60,9 +68,25 @@ fn real_samples_keep_the_rules_of_format_2() {
         assert_eq!(keys, if apple { &["apple"][..] } else { &[] });
     }
 
-    let [first, second] = &samples;
-    assert!(second.device == first.device);
-    assert!(second.awake_ms > first.awake_ms && second.boot_ms > first.boot_ms);
+    let [first, second, third] = &samples;
+    // The first sample only begins the windows.
+    assert!(matches!(
+        first.metrics.cpu_usage,
+        Some(Metric::Unavailable { ref reason, .. }) if *reason == Reason::NO_WINDOW
+    ));
+    let window = |snapshot: &Snapshot| match snapshot.metrics.cpu_usage {
+        Some(Metric::Measured {
+            window_start_unix_ms: Some(start),
+            observed_at_unix_ms: end,
+            ..
+        }) => (start, end),
+        _ => panic!("cpu_usage"),
+    };
+    assert_eq!(window(second).1, window(third).0);
+    for (earlier, later) in [(first, second), (second, third)] {
+        assert!(earlier.device == later.device);
+        assert!(earlier.awake_ms < later.awake_ms && earlier.boot_ms < later.boot_ms);
+    }
 }
 
 /// The tool that comes with macOS reads the same registry. A virtual Mac lists no core count.

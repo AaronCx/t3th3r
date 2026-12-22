@@ -1,12 +1,13 @@
 //! A real sample of this PC against the rules of format 2. The messages name places, never readings.
 #![cfg(windows)]
 
+use std::time::Duration;
 use t3th3r_collect_windows::WindowsCollector;
 use t3th3r_proto::v2::{
     Collector, Fact, FormFactor, Metric, Platform, Snapshot, Source, VERSION, unix_ms, violations,
 };
 
-fn sample(collector: &WindowsCollector, seq: u64) -> Snapshot {
+fn sample(collector: &mut WindowsCollector, seq: u64) -> Snapshot {
     let collected = collector.collect();
     let clocks = collector.clocks().expect("both clocks answer");
     Snapshot {
@@ -33,8 +34,11 @@ fn measured(metric: &Option<Metric<u64>>) -> Option<u64> {
 
 #[test]
 fn real_samples_keep_the_rules_of_format_2() {
-    let collector = WindowsCollector::default();
-    let samples = [1, 2].map(|seq| sample(&collector, seq));
+    let mut collector = WindowsCollector::default();
+    let samples = [1, 2].map(|seq| {
+        std::thread::sleep(Duration::from_secs(seq - 1));
+        sample(&mut collector, seq)
+    });
     for snapshot in &samples {
         assert_eq!(violations(snapshot), [""; 0]);
         assert!(snapshot.platform == Platform::Windows);

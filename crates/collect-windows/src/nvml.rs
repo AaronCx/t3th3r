@@ -146,8 +146,7 @@ mod native {
         }
     }
 
-    /// One initialized NVML session. It loads the driver library once and keeps
-    /// it for all samples of a run.
+    /// One initialized NVML session. It keeps the driver library loaded.
     pub(crate) struct Nvml {
         shutdown: Lifecycle,
         device_count: DeviceCount,
@@ -237,7 +236,7 @@ mod native {
     mod tests {
         use super::Nvml;
         use crate::WindowsCollector;
-        use std::ptr;
+        use std::time::Instant;
         use t3th3r_proto::v2::{Collector, Metric, Reason};
 
         #[test]
@@ -251,18 +250,16 @@ mod native {
         #[test]
         #[ignore = "requires an NVIDIA display driver"]
         fn installed_driver_reports_power_twice_in_one_session() {
-            let collector = WindowsCollector::default();
-            let mut sessions = Vec::new();
+            let mut collector = WindowsCollector::default();
             for _ in 0..2 {
                 let gpus = collector.collect().gpus;
                 assert!(gpus.iter().any(|gpu| matches!(
                     gpu.metrics.board_power,
                     Some(Metric::Measured { value, .. }) if (0.5..5_000.0).contains(&value)
                 )));
-                let session = collector.nvml.get().and_then(|nvml| nvml.as_ref().ok());
-                sessions.push(ptr::from_ref(session.expect("one session per run")));
             }
-            assert_eq!(sessions[0], sessions[1]);
+            let session = collector.nvml.get(Instant::now(), || panic!("closed"));
+            assert!(session.is_ok());
         }
     }
 }

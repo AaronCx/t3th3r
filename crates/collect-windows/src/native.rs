@@ -1,18 +1,13 @@
-use std::cell::{OnceCell, RefCell};
 use std::ffi::c_void;
 use std::mem::{MaybeUninit, align_of, offset_of, size_of};
 use std::ptr::{NonNull, null, null_mut};
-use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
-use t3th3r_proto::v2::{
-    Clocks, Collected, DeviceFacts, Metric, Metrics, Reason, Source, Unit, unix_ms,
-};
+use t3th3r_proto::v2::{Clocks, Gpu, Held, Metric, Metrics, Moment, Reason, Source, Unit, unix_ms};
 
-use crate::entries::{entries, is_nvidia};
-use crate::gpu::{EngineTime, Inventory, PerGpu, busiest_engine, dedicated_memory, engine_shares};
+use crate::entries::{entries, read_boards};
 use crate::nvml::Nvml;
-use crate::power::{Energy, processor_watts};
+use crate::pdh::Rows;
 use crate::{device, kmt, metric, page_file_bytes, pdh, pdh_array, physical_memory};
 
 const ALL_PROCESSOR_GROUPS: u16 = 0xffff;
@@ -22,10 +17,6 @@ const PDH_MORE_DATA: u32 = 0x8000_07d2;
 const PDH_FMT_DOUBLE: u32 = 0x0000_0200;
 const PDH_FMT_NOCAP100: u32 = 0x0000_8000;
 const MAX_ARRAY_BYTES: usize = 8 * 1024 * 1024;
-const CPU_TIME: &str = r"\Processor Information(_Total)\% Processor Time";
-const GPU_ENGINE_TIME: &str = r"\GPU Engine(*)\Utilization Percentage";
-const ENERGY_METER_POWER: &str = r"\Energy Meter(*)\Power";
-const GPU_DEDICATED_USAGE: &str = r"\GPU Adapter Memory(*)\Dedicated Usage";
 
 #[repr(C)]
 #[derive(Default)]
@@ -152,28 +143,6 @@ unsafe extern "system" {
 
 struct Query(NonNull<c_void>);
 
-impl Query {
-    fn open() -> Result<Self, Reason> {
-        let mut query = null_mut();
-        // SAFETY: A null data source selects local, real-time counters. The out pointer is valid.
-        let status = unsafe { PdhOpenQueryW(null(), 0, &mut query) };
-        if status != 0 {
-            return Err(pdh::reason(status));
-        }
-        NonNull::new(query).map(Self).ok_or(Reason::READ_FAILED)
-    }
-
-    fn add(&self, path: &str) -> Result<NonNull<c_void>, Reason> {
-        let path: Vec<u16> = path.encode_utf16().chain([0]).collect();
-        let mut counter = null_mut();
-        // SAFETY: The query remains live, and the path is a terminated local counter path.
-        let add =
-            || unsafe { PdhAddEnglishCounterW(self.0.as_ptr(), path.as_ptr(), 0, &mut counter) };
-        pdh::add(add)?;
-        NonNull::new(counter).ok_or(Reason::READ_FAILED)
-    }
-}
-
 impl Drop for Query {
     fn drop(&mut self) {
         // SAFETY: This is the unique owning handle. Closing the query releases its counters.
@@ -181,191 +150,129 @@ impl Drop for Query {
     }
 }
 
-struct Counter<F> {
+/// One counter in a query of its own, so that each refresh has its own time.
+pub(super) struct Counter {
+    path: &'static str,
     query: Query,
     handle: NonNull<c_void>,
-    read: F,
 }
 
-impl<F> Counter<F> {
-    fn open(path: &str, read: F) -> Result<Self, Reason> {
-        // Each query owns one counter and has its own collection bounds.
-        let query = Query::open()?;
-        let handle = query.add(path)?;
+impl Counter {
+    pub(super) fn open(path: &'static str) -> Result<Self, Reason> {
+        let opened = |status, handle| match status {
+            0 => NonNull::new(handle).ok_or(Reason::READ_FAILED),
+            status => Err(pdh::reason(path, status)),
+        };
+        let mut query = null_mut();
+        // SAFETY: A null data source selects local, real-time counters. The out pointer is valid.
+        let status = unsafe { PdhOpenQueryW(null(), 0, &mut query) };
+        let query = Query(opened(status, query)?);
+        let wide: Vec<u16> = path.encode_utf16().chain([0]).collect();
+        let mut handle = null_mut();
+        // SAFETY: The query remains live, and the path is a terminated local counter path.
+        let add =
+            || unsafe { PdhAddEnglishCounterW(query.0.as_ptr(), wide.as_ptr(), 0, &mut handle) };
+        let status = pdh::add(add);
         Ok(Self {
+            path,
             query,
-            handle,
-            read,
+            handle: opened(status, handle)?,
         })
     }
-}
 
-fn refresh(query: &Query) -> Option<pdh::Sample> {
-    // The FILETIME from PdhCollectQueryDataWithTime can encode local
-    // wall time. Bracket this synchronous real-time refresh in UTC.
-    pdh::Sample::capture(
+    fn collect_data(&self) -> u32 {
         // SAFETY: The query is live and local through the call.
-        || unsafe { PdhCollectQueryData(query.0.as_ptr()) },
-        SystemTime::now,
-        Instant::now,
-    )
-}
-
-impl<T, F: Fn(NonNull<c_void>) -> Result<T, Reason>> pdh::Counter<T> for Counter<F> {
-    fn collect(&self) -> Option<pdh::Sample> {
-        refresh(&self.query)
-    }
-
-    fn read(&self) -> Result<T, Reason> {
-        (self.read)(self.handle)
+        unsafe { PdhCollectQueryData(self.query.0.as_ptr()) }
     }
 }
 
-fn cpu_percent(counter: NonNull<c_void>) -> Result<f64, Reason> {
-    let mut value = PdhValue {
-        status: PDH_VALID_DATA,
-        data: PdhData { as_double: 0.0 },
-    };
-    // SAFETY: The sample owns the counter's query during this call. The output is valid.
-    let status = unsafe {
-        PdhGetFormattedCounterValue(
-            counter.as_ptr(),
-            PDH_FMT_DOUBLE | PDH_FMT_NOCAP100,
-            null_mut(),
-            &mut value,
-        )
-    };
-    if status != 0 || !valid(value.status) {
-        return Err(Reason::READ_FAILED);
+impl pdh::Counter for Counter {
+    fn refresh(&self) -> Result<Moment, Reason> {
+        // The FILETIME from PdhCollectQueryDataWithTime can encode local
+        // wall time. Bracket this synchronous real-time refresh in UTC.
+        let refresh = || match self.collect_data() {
+            0 => Ok(()),
+            status => Err(pdh::reason(self.path, status)),
+        };
+        pdh::capture(refresh, SystemTime::now, clocks)
     }
-    // SAFETY: PDH_FMT_DOUBLE selected this union field.
-    let percent = unsafe { value.data.as_double };
-    (0.0..=100.0)
-        .contains(&percent)
-        .then_some(percent)
-        .ok_or(Reason::OUT_OF_RANGE)
-}
 
-fn read_array<T>(
-    counter: NonNull<c_void>,
-    decode: impl Fn(&RawCounter) -> T,
-) -> Option<Vec<(String, Option<T>)>> {
-    // Repeat the size query once on insufficient space. PDH does not guarantee
-    // a usable output size when given a too-small non-null buffer.
-    for _ in 0..2 {
-        let mut bytes = 0;
-        let mut count = 0;
-        // SAFETY: A null buffer with zero size is the documented size query. The counter is live.
-        let status =
-            unsafe { PdhGetRawCounterArrayW(counter.as_ptr(), &mut bytes, &mut count, null_mut()) };
-        if status != PDH_MORE_DATA {
-            return None;
-        }
-        let supplied = bytes as usize;
-        if !(size_of::<RawItem>()..=MAX_ARRAY_BYTES).contains(&supplied) {
-            return None;
-        }
-        let mut buffer = vec![0_u64; supplied.div_ceil(size_of::<u64>())];
-        let items = buffer.as_mut_ptr().cast::<RawItem>();
-        // SAFETY: The buffer is aligned and holds at least bytes bytes. The counter remains live.
-        let status =
-            unsafe { PdhGetRawCounterArrayW(counter.as_ptr(), &mut bytes, &mut count, items) };
-        if status == PDH_MORE_DATA {
-            continue;
-        }
-        if status != 0 {
-            return None;
-        }
-        let count = count as usize;
-        let names = pdh_array::name_bytes::<RawItem>(supplied, bytes as usize, count)?;
-        // SAFETY: PDH filled the aligned items in zeroed storage. Both regions fit
-        // within the supplied bytes. The item array ends on a u16 boundary.
-        let (items, names) = unsafe {
-            let start = items.cast::<u8>().add(names.start).cast::<u16>();
-            (
-                std::slice::from_raw_parts(items, count),
-                std::slice::from_raw_parts(start, names.len() / size_of::<u16>()),
+    fn percent(&self) -> Result<f64, Reason> {
+        let mut value = PdhValue {
+            status: PDH_VALID_DATA,
+            data: PdhData { as_double: 0.0 },
+        };
+        // SAFETY: The query of this counter is live. The output is valid.
+        let status = unsafe {
+            PdhGetFormattedCounterValue(
+                self.handle.as_ptr(),
+                PDH_FMT_DOUBLE | PDH_FMT_NOCAP100,
+                null_mut(),
+                &mut value,
             )
         };
-        return items
-            .iter()
-            .map(|item| {
-                let name = pdh_array::item_name(names, item.name)?;
-                let value = valid(item.counter.status).then(|| decode(&item.counter));
-                Some((name, value))
-            })
-            .collect();
-    }
-    None
-}
-
-type Rows<R> = Vec<(String, Option<R>)>;
-
-/// A counter with one row per instance, and the raw rows of its last two
-/// refreshes.
-///
-/// PDH formats a rate only for a row that both refreshes contain. A program
-/// that starts to use a GPU in between would hide the load of all others.
-struct RateRows<R, D, F> {
-    query: Query,
-    handle: NonNull<c_void>,
-    refreshes: RefCell<[Option<Rows<R>>; 2]>,
-    decode: D,
-    rate: F,
-}
-
-impl<R, D, F> RateRows<R, D, F> {
-    fn open<T>(path: &str, decode: D, rate: F) -> Result<Self, Reason>
-    where
-        D: Fn(&RawCounter) -> R,
-        F: Fn(&Rows<R>, &Rows<R>) -> Result<T, Reason>,
-    {
-        let query = Query::open()?;
-        let handle = query.add(path)?;
-        Ok(Self {
-            query,
-            handle,
-            refreshes: RefCell::new([None, None]),
-            decode,
-            rate,
-        })
-    }
-}
-
-impl<R, T, D, F> pdh::Counter<T> for RateRows<R, D, F>
-where
-    D: Fn(&RawCounter) -> R,
-    F: Fn(&Rows<R>, &Rows<R>) -> Result<T, Reason>,
-{
-    fn collect(&self) -> Option<pdh::Sample> {
-        let sample = refresh(&self.query);
-        let rows = sample
-            .as_ref()
-            .and_then(|_| read_array(self.handle, &self.decode));
-        let mut refreshes = self.refreshes.borrow_mut();
-        refreshes.swap(0, 1);
-        refreshes[1] = rows;
-        sample
-    }
-
-    fn read(&self) -> Result<T, Reason> {
-        match &*self.refreshes.borrow() {
-            [Some(before), Some(after)] => (self.rate)(before, after),
-            _ => Err(Reason::NO_WINDOW),
+        if status != 0 {
+            return Err(pdh::reason(self.path, status));
         }
+        if !valid(value.status) {
+            return Err(pdh::reason(self.path, value.status));
+        }
+        // SAFETY: PDH_FMT_DOUBLE selected this union field.
+        let percent = unsafe { value.data.as_double };
+        (0.0..=100.0)
+            .contains(&percent)
+            .then_some(percent)
+            .ok_or(Reason::OUT_OF_RANGE)
     }
-}
 
-fn gpu_dedicated_bytes(
-    counter: NonNull<c_void>,
-    inventory: &Inventory,
-) -> Result<PerGpu<u64>, Reason> {
-    // This counter is a PERF_COUNTER_LARGE_RAWCOUNT: the first value is the reading.
-    let rows = read_array(counter, |raw| raw.first).ok_or(Reason::READ_FAILED)?;
-    dedicated_memory(
-        inventory,
-        rows.iter().map(|(name, bytes)| (name.as_str(), *bytes)),
-    )
+    fn rows<T>(&self, decode: fn(i64, i64) -> T) -> Result<Rows<T>, Reason> {
+        // Repeat the size query once on insufficient space. PDH does not guarantee
+        // a usable output size when given a too-small non-null buffer.
+        for _ in 0..2 {
+            let (mut bytes, mut count) = (0, 0);
+            let counter = self.handle.as_ptr();
+            // SAFETY: A null buffer with zero size is the documented size query. The counter is live.
+            let status =
+                unsafe { PdhGetRawCounterArrayW(counter, &mut bytes, &mut count, null_mut()) };
+            if status != PDH_MORE_DATA {
+                return Err(pdh::reason(self.path, status));
+            }
+            let supplied = bytes as usize;
+            if !(size_of::<RawItem>()..=MAX_ARRAY_BYTES).contains(&supplied) {
+                return Err(Reason::READ_FAILED);
+            }
+            let mut buffer = vec![0_u64; supplied.div_ceil(size_of::<u64>())];
+            let items = buffer.as_mut_ptr().cast::<RawItem>();
+            // SAFETY: The buffer is aligned and holds at least bytes bytes. The counter remains live.
+            let status = unsafe { PdhGetRawCounterArrayW(counter, &mut bytes, &mut count, items) };
+            if status == PDH_MORE_DATA {
+                continue;
+            }
+            if status != 0 {
+                return Err(pdh::reason(self.path, status));
+            }
+            let count = count as usize;
+            let names = pdh_array::name_bytes::<RawItem>(supplied, bytes as usize, count)
+                .ok_or(Reason::READ_FAILED)?;
+            // SAFETY: PDH filled the aligned items in zeroed storage. Both regions fit
+            // within the supplied bytes. The item array ends on a u16 boundary.
+            let (items, names) = unsafe {
+                let start = items.cast::<u8>().add(names.start).cast::<u16>();
+                (
+                    std::slice::from_raw_parts(items, count),
+                    std::slice::from_raw_parts(start, names.len() / size_of::<u16>()),
+                )
+            };
+            let row = |item: &RawItem| {
+                let raw = &item.counter;
+                let value = valid(raw.status).then(|| decode(raw.first, raw.second));
+                Some((pdh_array::item_name(names, item.name)?, value))
+            };
+            let rows: Option<Rows<T>> = items.iter().map(row).collect();
+            return rows.ok_or(Reason::READ_FAILED);
+        }
+        Err(Reason::READ_FAILED)
+    }
 }
 
 #[repr(C)]
@@ -428,62 +335,24 @@ fn now(value: impl FnOnce() -> Option<u64>, unit: Unit, source: Source) -> Optio
     Some(metric(value, unit, source, unix_ms()))
 }
 
-pub(super) fn collect<E>(
-    device: DeviceFacts,
-    nvml: &OnceCell<Result<Nvml, Reason>>,
-    start: impl FnOnce() -> Result<(), E>,
-) -> Result<Collected, E> {
+pub(super) fn collect(
+    counters: &mut pdh::Counters<Counter>,
+    nvml: &mut Held<Nvml>,
+) -> (Metrics, Vec<Gpu>) {
+    let begun = Instant::now();
     let mut metrics = Metrics::default();
-    let cpu = Counter::open(CPU_TIME, cpu_percent);
-    // The first GPU calculation is after all PDH refreshes. Enumerate once
-    // then, even when only one counter works. Never cache across snapshots.
-    let adapters = OnceCell::new();
-    let sample = || adapters.get_or_init(|| (kmt::inventory(), unix_ms()));
-    let inventory = || sample().0.as_ref().map_err(Reason::clone);
-    // Keep each wildcard as one array counter to avoid individual process handles.
-    let gpu = RateRows::open(
-        GPU_ENGINE_TIME,
-        // A PERF_100NSEC_TIMER: busy time, then the clock.
-        |raw| EngineTime {
-            running: raw.first,
-            at: raw.second,
-        },
-        |before, after| {
-            let shares = engine_shares(before, after).ok_or(Reason::NO_WINDOW)?;
-            busiest_engine(inventory()?, shares)
-        },
-    );
-    let processor = RateRows::open(
-        ENERGY_METER_POWER,
-        // A PERF_AVERAGE_BULK: energy used, then the clock.
-        |raw| Energy {
-            used: raw.first,
-            clock: raw.second,
-        },
-        |before, after| Ok(processor_watts(before, after)),
-    );
-    let dedicated = Counter::open(GPU_DEDICATED_USAGE, |handle| {
-        gpu_dedicated_bytes(handle, inventory()?)
-    });
-    // Setup can exceed the observer's entire endpoint tolerance. Keep these
-    // queries open, but take neither rate baseline until the first UI mark.
-    start()?;
-    let counters = pdh::collect(
-        &mut metrics,
-        cpu.as_ref().map_err(Reason::clone),
-        gpu.as_ref().map_err(Reason::clone),
-        processor.as_ref().map_err(Reason::clone),
-        dedicated.as_ref().map_err(Reason::clone),
-        thread::sleep,
-    );
-    // The point timestamp marks the end of this inventory pass, even if both
-    // PDH queries failed. Sensor refresh times are not exposed by WDDM.
-    let (inventory, at_ms) = sample();
+    let sampled = counters.collect(begun, Counter::open);
+    // List the GPUs after all PDH refreshes, once per sample. Never cache the list. The point
+    // timestamp marks the end of this pass. Sensor refresh times are not exposed by WDDM.
+    let inventory = kmt::inventory();
+    let at_ms = unix_ms();
+    let inventory = inventory.as_ref().map_err(Reason::clone);
+    let counted = sampled.sort(&mut metrics, inventory.clone());
     let (gpus, count) = match inventory {
         Ok(inventory) => inventory.listed(),
-        Err(reason) => (Vec::new(), Err(reason.clone())),
+        Err(reason) => (Vec::new(), Err(reason)),
     };
-    metrics.gpu_count = Some(metric(count, Unit::Count, Source::WINDOWS_D3DKMT, *at_ms));
+    metrics.gpu_count = Some(metric(count, Unit::Count, Source::WINDOWS_D3DKMT, at_ms));
 
     let mut memory = MemoryStatus {
         length: size_of::<MemoryStatus>() as u32,
@@ -514,18 +383,9 @@ pub(super) fn collect<E>(
 
     // Last, because the first driver query can take a while and must not delay
     // the readings above. No other vendor needs the library.
-    let boards = if gpus.iter().any(is_nvidia) {
-        let nvml = nvml.get_or_init(Nvml::open).as_ref();
-        nvml.map_err(Reason::clone).and_then(Nvml::boards)
-    } else {
-        Ok(Vec::new())
-    };
-    let gpus = entries(gpus, *at_ms, &counters, &boards, unix_ms());
-    Ok(Collected {
-        device,
-        metrics,
-        gpus,
-    })
+    let boards = read_boards(&gpus, nvml, begun, Nvml::open, Nvml::boards);
+    let gpus = entries(gpus, at_ms, &counted, &boards, unix_ms());
+    (metrics, gpus)
 }
 
 #[cfg(test)]
@@ -542,5 +402,28 @@ mod tests {
         // The tick count includes sleep too, and moves in steps of up to 16 ms.
         assert!((before.saturating_sub(100)..=after + 100).contains(&clocks.boot_ms));
         assert!(clocks.awake_ms > 0 && clocks.awake_ms <= clocks.boot_ms);
+    }
+
+    // A virtual PC can list this counter without any row. The Windows CI step
+    // requests this check explicitly.
+    #[test]
+    #[ignore = "requires a PC without energy meters"]
+    fn an_energy_meter_without_rows_is_not_present() {
+        let mut metrics = Metrics::default();
+        let sampled = pdh::Counters::default().collect(Instant::now(), Counter::open);
+        sampled.sort(&mut metrics, Err(Reason::READ_FAILED));
+        let Some(Metric::Unavailable { reason, .. }) = metrics.processor_power else {
+            panic!("this PC has energy meters");
+        };
+        // What Windows said, for the case that it is not what the agent expects.
+        let answers = Counter::open(pdh::ENERGY_METER_POWER).map(|meter| {
+            let (refresh, mut bytes, mut count) = (meter.collect_data(), 0, 0);
+            let counter = meter.handle.as_ptr();
+            // SAFETY: As in `rows`.
+            let rows =
+                unsafe { PdhGetRawCounterArrayW(counter, &mut bytes, &mut count, null_mut()) };
+            format!("refresh {refresh:#x}, rows {rows:#x}")
+        });
+        assert_eq!(reason, Reason::NOT_PRESENT, "{answers:?}");
     }
 }

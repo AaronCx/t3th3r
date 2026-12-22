@@ -51,6 +51,15 @@ jobs:
           $result
           # Cargo also succeeds when the name matches no test.
           if ($code -ne 0 -or -not ($result -match '^test result: ok\. 1 passed;')) { throw 'Windows WDDM enumeration test did not run and pass' }
+      - name: Verify the reason on a PC without energy meters
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $test = 'native::tests::an_energy_meter_without_rows_is_not_present'
+          $result = cargo +stable test --locked -p t3th3r-collect-windows --lib -- --exact --ignored --nocapture $test --color never
+          $code = $LASTEXITCODE
+          $result
+          if ($code -ne 0 -or -not ($result -match '^test result: ok\. 1 passed;')) { throw 'Windows energy meter test did not run and pass' }
       - name: Verify Windows PDH collection times
         if: runner.os == 'Windows'
         shell: pwsh

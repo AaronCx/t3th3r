@@ -3,8 +3,8 @@ use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::time::Duration;
 use t3th3r_proto::v2::{
-    Clocks, FormFactor, MAX_GPUS, Metric, ReadError, Reason, SampleWindow, Snapshot, Source, Unit,
-    schema, violations,
+    Clocks, FormFactor, MAX_GPUS, Metric, Moment, ReadError, Reason, SampleWindow, Snapshot,
+    Source, Unit, schema, violations,
 };
 
 const MACOS: &str = include_str!("fixtures/snapshot-v2-macos.json");
@@ -186,9 +186,21 @@ fn error_text_does_not_repeat_the_input() {
     );
 }
 
+/// From 1,000 to 2,005 ms of wall time.
+fn window() -> SampleWindow {
+    let moment = |unix_ms| Moment {
+        unix_ms,
+        clocks: Clocks {
+            boot_ms: 70_000 + unix_ms,
+            awake_ms: 50_000 + unix_ms,
+        },
+    };
+    SampleWindow::between(moment(1_000), moment(2_005)).unwrap()
+}
+
 #[test]
 fn metrics_carry_only_the_fields_of_their_status() {
-    let window = SampleWindow::new(1_000, 2_005, std::time::Duration::from_secs(1)).unwrap();
+    let window = window();
     let source = Source::MACH_VM;
     for (metric, expected) in [
         (
@@ -223,7 +235,7 @@ fn metrics_carry_only_the_fields_of_their_status() {
 
 #[test]
 fn a_reading_that_is_not_a_number_becomes_unavailable() {
-    let window = SampleWindow::new(1_000, 2_005, std::time::Duration::from_secs(1)).unwrap();
+    let window = window();
     let (unit, source) = (Unit::Watts, Source::MACOS_SMC);
     for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
         for (metric, at) in [
@@ -291,16 +303,6 @@ fn the_awake_clock_is_read_first_and_both_must_answer() {
             None
         );
     }
-}
-
-#[test]
-fn sample_window_rejects_clock_discontinuities() {
-    let second = std::time::Duration::from_secs(1);
-    assert!(SampleWindow::new(1_000, 2_100, second).is_some());
-    assert!(SampleWindow::new(1_000, 2_101, second).is_none());
-    assert!(SampleWindow::new(2_000, 1_000, second).is_none());
-    assert!(SampleWindow::new(1_000, 1_000, second).is_none());
-    assert!(SampleWindow::new(0, 1_000, second).is_none());
 }
 
 // Written out again on purpose, so that a change to the table in the code needs a second look.

@@ -17,7 +17,7 @@ impl Collector for LinuxCollector {
         )
     }
 
-    fn collect(&self) -> Collected {
+    fn collect(&mut self) -> Collected {
         Collected::default()
     }
 }

@@ -1,6 +1,7 @@
 use crate::thermals::Thermals;
 use std::collections::{HashMap, HashSet};
 use std::str::Split;
+use std::time::Duration;
 use t3th3r_proto::v2::{MAX_GPUS, Reason};
 
 /// One physical device. A linked display adapter has one LUID and several of
@@ -269,6 +270,7 @@ pub(super) fn engine_shares<'a>(
 
 pub(super) fn busiest_engine<'a>(
     inventory: &Inventory,
+    window: Duration,
     readings: impl IntoIterator<Item = (&'a str, Option<f64>)>,
 ) -> Result<PerGpu<f64>, Reason> {
     let rows = readings.into_iter().filter(|(name, _)| *name != "_Total");
@@ -278,13 +280,13 @@ pub(super) fn busiest_engine<'a>(
     });
     let gpus = by_gpu(inventory, rows)?.into_iter();
     Ok(gpus
-        .map(|(adapter, rows)| (adapter, rows.and_then(busiest)))
+        .map(|(adapter, rows)| (adapter, rows.and_then(|rows| busiest(rows, window))))
         .collect())
 }
 
 /// The load of the busiest engine of one GPU, from rows of process, engine and
 /// percentage.
-fn busiest(rows: Vec<(u32, u32, Option<f64>)>) -> Result<f64, Reason> {
+fn busiest(rows: Vec<(u32, u32, Option<f64>)>, window: Duration) -> Result<f64, Reason> {
     let mut contributions = HashSet::new();
     let mut engine_usage = HashMap::new();
     for (process_id, engine, usage) in rows {
@@ -297,11 +299,12 @@ fn busiest(rows: Vec<(u32, u32, Option<f64>)>) -> Result<f64, Reason> {
     // Processes share each engine. Different engines can run in parallel.
     // Windows books work when it ends, so a busy engine can pass 100% for one
     // window. By default it resets a GPU after two seconds without progress.
-    // Work of that length ending in a one-second window is the credible limit.
-    const LONGEST_CREDIBLE: f64 = 300.0;
+    // Work of that length ending in the window is the credible limit.
+    const LONGEST_WORK: Duration = Duration::from_secs(2);
+    let credible = (window + LONGEST_WORK).div_duration_f64(window) * 100.0;
     let busiest = engine_usage.into_values().reduce(f64::max);
     let busiest = busiest.ok_or(Reason::INCOMPLETE)?;
-    if busiest > LONGEST_CREDIBLE {
+    if busiest > credible {
         return Err(Reason::OUT_OF_RANGE);
     }
     Ok(busiest.min(100.0))
@@ -342,6 +345,14 @@ mod tests {
             capacity,
             ..Readings::default()
         }
+    }
+
+    /// The load over one second.
+    fn busiest_engine<'a>(
+        inventory: &Inventory,
+        rows: impl IntoIterator<Item = (&'a str, Option<f64>)>,
+    ) -> Result<PerGpu<f64>, Reason> {
+        super::busiest_engine(inventory, Duration::from_secs(1), rows)
     }
 
     fn inventory(groups: &[(u64, u32)]) -> Inventory {
@@ -915,6 +926,24 @@ mod tests {
         // More than the longest work Windows allows is a broken counter.
         assert_eq!(sum(200.0, 100.1), Err(Reason::OUT_OF_RANGE));
         assert_eq!(sum(1e12, 0.0), Err(Reason::OUT_OF_RANGE));
+    }
+
+    #[test]
+    fn work_of_two_seconds_can_end_in_a_window_of_any_length() {
+        let engine = "pid_1_luid_0x0_0x1_phys_0_eng_0_engtype_3D";
+        for (ms, credible, broken) in [
+            (600, 433.0, 434.0),
+            (1_000, 300.0, 300.1),
+            (2_000, 200.0, 200.1),
+        ] {
+            let load = |percent| {
+                let window = Duration::from_millis(ms);
+                let rows = [(engine, Some(percent))];
+                only(super::busiest_engine(&inventory(&[(1, 1)]), window, rows))
+            };
+            assert_eq!(load(credible), Ok(100.0), "{ms}");
+            assert_eq!(load(broken), Err(Reason::OUT_OF_RANGE), "{ms}");
+        }
     }
 
     #[test]
