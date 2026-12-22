@@ -11,7 +11,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, json};
 use std::borrow::Cow;
 use std::fmt;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use utoipa::{PartialSchema, ToSchema};
 
 mod table;
@@ -20,7 +20,11 @@ pub use table::{GpuMetrics, Metrics, violations};
 
 pub const VERSION: u32 = 2;
 
-const MAX_GPUS: usize = 64;
+/// A collector that finds more reports only these and gives `gpu_count` as `incomplete`.
+pub const MAX_GPUS: usize = 64;
+
+/// The time between the two reads of a rate.
+pub const SAMPLE_INTERVAL: Duration = Duration::from_secs(1);
 
 /// One sample of one machine. Readers ignore fields that they do not know. Whole numbers end at
 /// 2^53 - 1, because a browser cannot hold more.
@@ -70,7 +74,7 @@ fn read_gpus<'de, D: Deserializer<'de>>(json: D) -> Result<Vec<Gpu>, D::Error> {
 }
 
 /// What the machine is. A fact is null when it is unknown.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, ToSchema)]
 pub struct DeviceFacts {
     #[schema(required = true)]
     pub os_version: Option<Fact<String>>,
@@ -159,6 +163,8 @@ open_text! {
         WINDOWS_PAGE_FILE = "windows_page_file",
         WINDOWS_SYSTEM_INFO = "windows_system_info",
         WINDOWS_TICK_COUNT = "windows_tick_count",
+        WINDOWS_REGISTRY = "windows_registry",
+        WINDOWS_POWER = "windows_power",
     }
 }
 
@@ -227,7 +233,47 @@ pub enum Metric<T> {
     },
 }
 
-impl<T> Metric<T> {
+/// The two number types of a reading.
+pub trait Number {
+    fn is_finite(&self) -> bool;
+}
+
+impl Number for u64 {
+    fn is_finite(&self) -> bool {
+        true
+    }
+}
+
+impl Number for f64 {
+    fn is_finite(&self) -> bool {
+        f64::is_finite(*self)
+    }
+}
+
+impl<T: Number> Metric<T> {
+    // JSON cannot hold NaN or infinity. It would write null, and no reader accepts that.
+    fn finite(self) -> Self {
+        match self {
+            Self::Measured {
+                value,
+                unit,
+                source,
+                observed_at_unix_ms,
+                ..
+            }
+            | Self::Estimated {
+                value,
+                unit,
+                source,
+                observed_at_unix_ms,
+                ..
+            } if !value.is_finite() => {
+                Self::unavailable(unit, source, observed_at_unix_ms, Reason::OUT_OF_RANGE)
+            }
+            metric => metric,
+        }
+    }
+
     pub fn measured(value: T, unit: Unit, source: Source, observed_at_unix_ms: u64) -> Self {
         Self::Measured {
             value,
@@ -236,6 +282,7 @@ impl<T> Metric<T> {
             observed_at_unix_ms,
             window_start_unix_ms: None,
         }
+        .finite()
     }
 
     pub fn measured_over(value: T, unit: Unit, source: Source, window: SampleWindow) -> Self {
@@ -246,6 +293,7 @@ impl<T> Metric<T> {
             observed_at_unix_ms: window.end_ms,
             window_start_unix_ms: Some(window.start_ms),
         }
+        .finite()
     }
 
     pub fn estimated(value: T, unit: Unit, source: Source, observed_at_unix_ms: u64) -> Self {
@@ -256,6 +304,7 @@ impl<T> Metric<T> {
             observed_at_unix_ms,
             window_start_unix_ms: None,
         }
+        .finite()
     }
 
     pub fn estimated_over(value: T, unit: Unit, source: Source, window: SampleWindow) -> Self {
@@ -266,8 +315,11 @@ impl<T> Metric<T> {
             observed_at_unix_ms: window.end_ms,
             window_start_unix_ms: Some(window.start_ms),
         }
+        .finite()
     }
+}
 
+impl<T> Metric<T> {
     pub fn unavailable(
         unit: Unit,
         source: Source,
@@ -281,6 +333,52 @@ impl<T> Metric<T> {
             reason,
         }
     }
+}
+
+/// What a collector reads in one sample. The agent adds the rest of the snapshot. Without any
+/// source it stays empty, which is a valid answer.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Collected {
+    pub device: DeviceFacts,
+    pub metrics: Metrics,
+    pub gpus: Vec<Gpu>,
+}
+
+/// Time since the last start of the machine, with and without sleep.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Clocks {
+    pub boot_ms: u64,
+    pub awake_ms: u64,
+}
+
+impl Clocks {
+    /// Reads the awake clock first, so that it can never be above the other one.
+    pub fn read(
+        awake: impl FnOnce() -> Option<Duration>,
+        boot: impl FnOnce() -> Option<Duration>,
+    ) -> Option<Self> {
+        let awake_ms = awake()?.as_millis().try_into().ok()?;
+        let boot_ms = boot()?.as_millis().try_into().ok()?;
+        Some(Self { boot_ms, awake_ms })
+    }
+}
+
+/// The part of the agent that depends on the system.
+pub trait Collector {
+    const PLATFORM: Platform;
+
+    /// None means that a clock failed. Then there is no snapshot, and never a zero.
+    fn clocks(&self) -> Option<Clocks>;
+
+    /// Takes one sample, which lasts about one `SAMPLE_INTERVAL`.
+    fn collect(&self) -> Collected;
+}
+
+pub fn unix_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
 }
 
 #[derive(Debug, PartialEq)]

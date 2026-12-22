@@ -10,7 +10,7 @@ import sys
 
 
 MAX_INPUT_BYTES = 1024 * 1024
-CAPTURE_VERSION = 3
+CAPTURE_VERSION = 4
 MAX_SAMPLES = 256
 MAX_SAFE_INTEGER = 2**53 - 1
 MAX_DECIMAL_DIGITS = 128
@@ -36,9 +36,9 @@ METRICS = {
         "uptime": ("seconds", "windows_tick_count"),
         "memory_total": ("bytes", "windows_memory"),
         "memory_used": ("bytes", "windows_memory"),
-        "gpu_usage": ("percent", "windows_pdh"),
-        "gpu_memory_used": ("bytes", "windows_pdh"),
-        "gpu_memory_total": ("bytes", "windows_d3dkmt"),
+        "busiest_engine_usage": ("percent", "windows_pdh"),
+        "vram_used": ("bytes", "windows_pdh"),
+        "vram_total": ("bytes", "windows_d3dkmt"),
     },
 }
 GIB = 1024**3
@@ -60,16 +60,16 @@ DISPLAY_STEPS = {
         "uptime": Fraction(1),
         "memory_total": Fraction(GIB, 10),
         "memory_used": Fraction(GIB, 10),
-        "gpu_usage": Fraction(1),
-        "gpu_memory_used": Fraction(GIB, 10),
-        "gpu_memory_total": Fraction(GIB, 10),
+        "busiest_engine_usage": Fraction(1),
+        "vram_used": Fraction(GIB, 10),
+        "vram_total": Fraction(GIB, 10),
     },
 }
 # References that can be made of two displayed numbers: capacity minus Available, or a sum over two GPUs.
 # Each number can be half a step off.
 TWO_NUMBERS = {
     "macos": (),
-    "windows": ("memory_used", "gpu_memory_used", "gpu_memory_total"),
+    "windows": ("memory_used", "vram_used", "vram_total"),
 }
 PANES = {
     "macos": {
@@ -79,7 +79,7 @@ PANES = {
     "windows": {
         "CPU": ("cpu_usage", "cpu_logical_cores", "uptime"),
         "Memory": ("memory_total", "memory_used"),
-        "GPU": ("gpu_usage", "gpu_memory_used", "gpu_memory_total"),
+        "GPU": ("busiest_engine_usage", "vram_used", "vram_total"),
     },
 }
 OUTCOMES = (
@@ -87,7 +87,6 @@ OUTCOMES = (
     "outside_tolerance",
     "unaligned",
     "unavailable",
-    "unsupported",
     "reused_reference",
     "reused_agent",
 )
@@ -205,7 +204,7 @@ def read_capture(stdin):
 
     require_fields(capture, ("version", "platform", "evidence", "samples"), "capture")
     version = capture["version"]
-    if type(version) is int and version in (1, 2):
+    if type(version) is int and version in (1, 2, 3):
         raise InputError(f"capture version {version} is obsolete. Recollect with capture version {CAPTURE_VERSION}")
     if type(version) is not int or version != CAPTURE_VERSION:
         raise InputError(f"expected capture version {CAPTURE_VERSION}")
@@ -264,28 +263,29 @@ def parse_reading(metric, unit, extra_fields=(), *, minimum=0):
     return Reading(value, end, start)
 
 
-def parse_agent_metric(metric, platform, name):
-    # Supplemental only. METRICS remains the exact v3 capture contract.
+def unit_and_source(platform, name):
+    # Supplemental only. METRICS remains the exact v4 capture contract.
     if platform == "windows" and name == "temperature":
-        unit, source = "celsius", "windows_d3dkmt"
-    else:
-        unit, source = METRICS[platform][name]
+        return "celsius", "windows_d3dkmt"
+    return METRICS[platform][name]
+
+
+def parse_agent_metric(metric, platform, name):
+    unit, source = unit_and_source(platform, name)
     expected_status = "estimated" if platform == "macos" and name == "memory_used" else "measured"
     minimum = 1 if name == "cpu_logical_cores" else 0
     if not isinstance(metric, dict):
         raise InputError("expected an agent metric object")
     status = metric.get("status")
-    if status == "unsupported":
-        require_fields(metric, ("status", "unit", "source"), "unsupported agent metric")
-        if metric["unit"] != unit or metric["source"] is not None:
-            raise InputError("unexpected unsupported agent metric unit or source")
-        return status, None
     if metric.get("source") != source or metric.get("unit") != unit:
         raise InputError("unexpected agent metric unit or source")
     if status == "unavailable":
-        require_fields(metric, ("status", "unit", "source", "attempted_at_unix_ms"), "unavailable agent metric")
+        require_fields(metric, ("status", "unit", "source", "attempted_at_unix_ms", "reason"),
+                       "unavailable agent metric")
         if not safe_integer(metric["attempted_at_unix_ms"], minimum=1):
             raise InputError("attempted timestamp is out of range or has the wrong type")
+        if not isinstance(metric["reason"], str) or not metric["reason"]:
+            raise InputError("expected a reason for an unavailable agent metric")
         return status, None
     if status != expected_status:
         raise InputError("unexpected agent metric status")
@@ -325,8 +325,8 @@ def check_memory_bounds(metrics):
 
 
 def check_gpu_memory_bounds(metrics):
-    total = metrics["gpu_memory_total"].get("value")
-    used = metrics["gpu_memory_used"].get("value")
+    total = metrics["vram_total"].get("value")
+    used = metrics["vram_used"].get("value")
     if total is not None and used is not None and used > total:
         raise InputError("inconsistent dedicated GPU memory readings")
 

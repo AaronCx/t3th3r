@@ -205,10 +205,30 @@ fn selects_only_a_unique_gpu_total_and_verifies_its_identity() {
 }
 
 #[test]
+fn a_failed_lookup_is_not_an_unknown_chip() {
+    let driver = |name| Some(Some((7, Owned::string(name).unwrap())));
+    let known = || driver(c"com.apple.driver.AppleT8132CLPC");
+    let macos = b"27.2.0";
+    assert!(matches!(chip::lookup(macos, known), Ok(Some((7, _)))));
+    // Another chip, a Mac without this driver and another macOS have no such counters.
+    let other = || driver(c"com.apple.driver.AppleT8142CLPC");
+    assert!(matches!(chip::lookup(macos, other), Ok(None)));
+    assert!(matches!(chip::lookup(macos, || None), Ok(None)));
+    let unasked = || panic!("the driver does not matter on another macOS");
+    assert!(matches!(chip::lookup(b"26.0.0", unasked), Ok(None)));
+    // A driver without a readable name or number.
+    assert!(chip::lookup(macos, || Some(None)).is_err());
+}
+
+#[test]
 fn chip_counters_are_known_for_four_drivers_on_macos_27_only() {
     let ids = |release: &str, driver: &str| {
         let driver = std::ffi::CString::new(driver).unwrap();
-        chip::counters(release.as_bytes(), &Owned::string(&driver).unwrap())
+        let driver = || Some(Some((7, Owned::string(&driver).unwrap())));
+        chip::lookup(release.as_bytes(), driver)
+            .ok()
+            .flatten()
+            .map(|(_, ids)| ids)
     };
     // Full numbers for CPU, GPU, Neural Engine and package, written out again.
     for (driver, numbers) in [

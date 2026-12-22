@@ -299,7 +299,8 @@ metrics! {
         ///
         /// Watts of this card, as the NVIDIA driver reports them. On recent cards the driver
         /// reports an average of about one second. There is no such reading for GPUs of other
-        /// vendors. Do not compare with the `core_power` of an Apple GPU, which is an estimate.
+        /// vendors, and `read_failed` if the vendor is unknown. Do not compare with the
+        /// `core_power` of an Apple GPU, which is an estimate.
         board_power: f64 => Watts, 0.0..=f64::MAX, Windows(WINDOWS_NVML, Measured);
     }
 }

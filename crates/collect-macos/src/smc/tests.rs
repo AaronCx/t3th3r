@@ -5,8 +5,15 @@ use std::mem::align_of;
 // conversation, including padding. No real IOKit connection is needed.
 fn simulate(
     fans: &[(f32, f32)],
-    mut reply: impl FnMut(usize, &mut [u8; 80]) -> Option<usize>,
+    reply: impl FnMut(usize, &mut [u8; 80]) -> Option<usize>,
 ) -> Option<u64> {
+    simulated(fans, reply).ok().flatten()
+}
+
+fn simulated(
+    fans: &[(f32, f32)],
+    mut reply: impl FnMut(usize, &mut [u8; 80]) -> Option<usize>,
+) -> Result<Option<u64>, Reason> {
     let mut calls = 0;
     let peak = maximum_rpm(&mut |request, output| {
         let call = calls;
@@ -45,7 +52,7 @@ fn simulate(
         assert_eq!(request.0, expected);
         reply(call, &mut output.0)
     });
-    if peak.is_some() {
+    if let Ok(Some(_)) = peak {
         assert_eq!(calls, 4 + 4 * fans.len());
     }
     peak
@@ -103,6 +110,29 @@ fn rejects_empty_oversized_and_changing_sets_without_extra_keys() {
         }),
         None
     );
+}
+
+#[test]
+fn only_a_count_of_zero_means_that_there_is_no_fan() {
+    let all = |_, _: &mut [u8; 80]| Some(80);
+    assert_eq!(simulated(&[], all), Ok(None));
+    let fans = [(2100.0, 5000.0), (0.0, 5000.0)];
+    assert_eq!(simulated(&fans, all), Ok(Some(2100)));
+    assert_eq!(simulated(&[(1.0, 2.0); 11], all), Err(Reason::OUT_OF_RANGE));
+    assert_eq!(
+        simulated(&[(5600.0, 5000.0)], all),
+        Err(Reason::OUT_OF_RANGE)
+    );
+    // Two calls per read: the count, a maximum and a speed per fan, the count again.
+    for bad in 0..12 {
+        let reason = if bad < 2 {
+            Reason::READ_FAILED
+        } else {
+            Reason::INCOMPLETE
+        };
+        let read = simulated(&fans, |call, _| (call != bad).then_some(80));
+        assert_eq!(read, Err(reason), "{bad}");
+    }
 }
 
 #[test]
@@ -165,8 +195,8 @@ fn rejects_invalid_fan_values_even_below_another_valid_peak() {
 // of None stands for a key that this Mac does not have.
 fn serve<T>(
     keys: &[([u8; 4], Option<f32>)],
-    read: impl FnOnce(&mut Exchange<'_>) -> Option<T>,
-) -> (Option<T>, usize) {
+    read: impl FnOnce(&mut Exchange<'_>) -> Result<T, Reason>,
+) -> (Result<T, Reason>, usize) {
     let mut calls = 0;
     let result = read(&mut |request, output| {
         let (key, value) = keys[calls / 2];
@@ -193,11 +223,11 @@ fn serve<T>(
 
 const CHIPS: [Chip; 4] = [Chip::M1, Chip::M2, Chip::M3, Chip::M4];
 
-fn hottest(chip: Chip, change: impl Fn(usize) -> Option<f32>) -> Option<f64> {
+fn hottest(chip: Chip, change: impl Fn(usize) -> Option<f32>) -> Result<f64, Reason> {
     let sensors = chip.die_sensors().iter().enumerate();
     let keys: Vec<_> = sensors.map(|(n, &&key)| (key, change(n))).collect();
     let (peak, calls) = serve(&keys, |exchange| hottest_die(chip, exchange));
-    if peak.is_some() {
+    if peak.is_ok() {
         assert_eq!(calls, 2 * keys.len());
     }
     peak
@@ -208,10 +238,10 @@ fn temperature_is_the_highest_die_reading_in_tenths_on_every_known_chip() {
     for chip in CHIPS {
         for hot in 0..chip.die_sensors().len() {
             let peak = hottest(chip, |n| Some(if n == hot { 71.26 } else { 40.0 }));
-            assert_eq!(peak, Some(71.3));
+            assert_eq!(peak, Ok(71.3));
         }
-        assert_eq!(hottest(chip, |_| Some(0.1)), Some(0.1));
-        assert_eq!(hottest(chip, |_| Some(200.0)), Some(200.0));
+        assert_eq!(hottest(chip, |_| Some(0.1)), Ok(0.1));
+        assert_eq!(hottest(chip, |_| Some(200.0)), Ok(200.0));
     }
 }
 
@@ -219,9 +249,9 @@ fn temperature_is_the_highest_die_reading_in_tenths_on_every_known_chip() {
 fn a_block_that_is_switched_off_is_skipped_but_never_becomes_a_reading() {
     for chip in CHIPS {
         let only = |on| hottest(chip, |n| Some(if n == on { 33.5 } else { 0.0 }));
-        assert_eq!(only(0), Some(33.5));
-        assert_eq!(only(chip.die_sensors().len() - 1), Some(33.5));
-        assert_eq!(hottest(chip, |_| Some(0.0)), None);
+        assert_eq!(only(0), Ok(33.5));
+        assert_eq!(only(chip.die_sensors().len() - 1), Ok(33.5));
+        assert_eq!(hottest(chip, |_| Some(0.0)), Err(Reason::READ_FAILED));
     }
 }
 
@@ -238,9 +268,9 @@ fn one_missing_or_impossible_sensor_discards_the_temperature() {
     for chip in CHIPS {
         for bad in 0..chip.die_sensors().len() {
             let with = |value| hottest(chip, |n| if n == bad { value } else { Some(90.0) });
-            assert_eq!(with(None), None);
+            assert_eq!(with(None), Err(Reason::INCOMPLETE));
             for value in invalid {
-                assert_eq!(with(Some(value)), None);
+                assert_eq!(with(Some(value)), Err(Reason::OUT_OF_RANGE));
             }
         }
     }
@@ -290,28 +320,37 @@ fn die_sensors_are_exactly_the_checked_plain_keys() {
 
 #[test]
 fn only_chips_with_known_sensors_have_a_temperature() {
-    for (brand, chip) in [
-        (b"Apple M1\0", Chip::M1),
-        (b"Apple M2\0", Chip::M2),
-        (b"Apple M3\0", Chip::M3),
-        (b"Apple M4\0", Chip::M4),
+    for (name, chip) in [
+        ("Apple M1", Chip::M1),
+        ("Apple M2", Chip::M2),
+        ("Apple M3", Chip::M3),
+        ("Apple M4", Chip::M4),
     ] {
-        assert_eq!(Chip::from_brand(brand), Some(chip));
+        assert_eq!(Chip::known(Some(name)), Some(Ok(chip)));
     }
-    // A newer chip, the start of a longer name and a virtual machine.
-    for brand in [b"Apple M5\0", b"Apple M1 ", b"Apple pro"] {
-        assert_eq!(Chip::from_brand(brand), None);
+    // A newer chip, longer names, a virtual machine and another vendor.
+    for name in [
+        "Apple M5",
+        "Apple M1 Pro",
+        "Apple M4 Max",
+        "Apple M1 (Virtual)",
+        "Apple",
+        "Example",
+    ] {
+        assert_eq!(Chip::known(Some(name)), None);
     }
+    // A failed read says nothing about the chip.
+    assert_eq!(Chip::known(None), Some(Err(Reason::READ_FAILED)));
 }
 
 #[test]
 fn system_power_is_one_positive_reading_in_milliwatts() {
     let watts = |value| serve(&[(*b"PSTR", value)], system_watts);
-    assert_eq!(watts(Some(18.4567)), (Some(18.457), 2));
-    assert_eq!(watts(Some(0.01)).0, Some(0.01));
-    assert_eq!(watts(Some(2000.0)).0, Some(2000.0));
-    assert_eq!(watts(None), (None, 1));
+    assert_eq!(watts(Some(18.4567)), (Ok(18.457), 2));
+    assert_eq!(watts(Some(0.01)).0, Ok(0.01));
+    assert_eq!(watts(Some(2000.0)).0, Ok(2000.0));
+    assert_eq!(watts(None), (Err(Reason::READ_FAILED), 1));
     for bad in [f32::NAN, f32::INFINITY, -1.0, 0.0, 0.001, 2000.1] {
-        assert_eq!(watts(Some(bad)).0, None);
+        assert_eq!(watts(Some(bad)).0, Err(Reason::OUT_OF_RANGE));
     }
 }

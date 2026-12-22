@@ -1,30 +1,81 @@
-use crate::thermals::{Sensor, Thermals};
+use crate::thermals::Thermals;
 use std::collections::{HashMap, HashSet};
 use std::str::Split;
+use t3th3r_proto::v2::{MAX_GPUS, Reason};
 
-#[derive(Clone, Copy, Eq, Hash, PartialEq)]
-struct Adapter {
-    luid: u64,
-    physical_index: u32,
+/// One physical device. A linked display adapter has one LUID and several of
+/// them. LUIDs change at every restart, so keep them out of the snapshot.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub(super) struct Adapter {
+    pub luid: u64,
+    pub physical_index: u32,
 }
 
 pub(super) fn luid(high: u32, low: u32) -> u64 {
     (u64::from(high) << 32) | u64::from(low)
 }
 
+/// A place on the PCI bus. WDDM and the key know no other PCI domain than 0.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) struct Address {
+    bus: u32,
+    device: u32,
+    function: u32,
+}
+
+impl Address {
+    /// None if a number is too large for PCI, such as the one that an
+    /// unanswered query leaves behind.
+    pub(super) fn new(bus: u32, device: u32, function: u32) -> Option<Self> {
+        (bus <= 0xff && device <= 0x1f && function <= 7).then_some(Self {
+            bus,
+            device,
+            function,
+        })
+    }
+
+    fn key(self, physical_index: u32) -> String {
+        let Self {
+            bus,
+            device,
+            function,
+        } = self;
+        let key = format!("0000:{bus:02x}:{device:02x}.{function:x}");
+        match physical_index {
+            0 => key,
+            further => format!("{key}#{further}"),
+        }
+    }
+}
+
+/// What WDDM says about one physical device.
 #[derive(Default)]
 pub(super) struct Readings {
+    /// The place of the whole adapter, also for a further device in it.
+    pub address: Option<Address>,
+    pub name: Option<String>,
+    pub vendor: Option<u32>,
     pub capacity: Option<u64>,
     pub thermals: Thermals,
 }
 
-// A linked display adapter has one LUID and several physical devices. Keep
-// the keys private to this sample. Only aggregate values enter the snapshot.
 #[derive(Default)]
 pub(super) struct Inventory {
     excluded: HashSet<u64>,
     devices: HashMap<Adapter, Readings>,
+    /// Set if something that could be a GPU is missing here.
+    pub partial: bool,
 }
+
+/// A GPU that has a key of its own.
+pub(super) struct Listed<'a> {
+    pub key: String,
+    pub adapter: Adapter,
+    pub device: &'a Readings,
+}
+
+/// One result for every GPU of the inventory.
+pub(super) type PerGpu<T> = HashMap<Adapter, Result<T, Reason>>;
 
 impl Inventory {
     pub(super) fn add(
@@ -62,52 +113,63 @@ impl Inventory {
         Some(())
     }
 
-    // The performance counters also list excluded adapters, and can list some
-    // that the adapter list leaves out.
-    fn has_gpu(&self, luid: u64) -> bool {
-        self.devices.contains_key(&Adapter {
-            luid,
-            physical_index: 0,
-        })
+    /// The GPUs in the order of their keys, and how many the machine has. The
+    /// number is unknown if a GPU is missing in the list.
+    pub(super) fn listed(&self) -> (Vec<Listed<'_>>, Result<u64, Reason>) {
+        // Two adapters at one address: the key would not say which one it is.
+        let unique = |adapter: &Adapter, address| {
+            !self
+                .devices
+                .iter()
+                .any(|(other, device)| other.luid != adapter.luid && device.address == address)
+        };
+        let gpus = self.devices.iter().filter_map(|(&adapter, device)| {
+            unique(&adapter, device.address).then_some(Listed {
+                key: device.address?.key(adapter.physical_index),
+                adapter,
+                device,
+            })
+        });
+        let mut gpus: Vec<_> = gpus.collect();
+        gpus.sort_by(|a, b| a.key.cmp(&b.key));
+        let complete = !self.partial && gpus.len() == self.devices.len() && gpus.len() <= MAX_GPUS;
+        let count = complete.then_some(gpus.len() as u64);
+        gpus.truncate(MAX_GPUS);
+        (gpus, count.ok_or(Reason::INCOMPLETE))
     }
+}
 
-    pub(super) fn total(&self) -> Option<u64> {
-        if self.devices.is_empty() {
-            return None;
+/// Sorts the rows of a counter by GPU. A row without an adapter could belong to
+/// any of them.
+fn by_gpu<R>(
+    inventory: &Inventory,
+    rows: impl IntoIterator<Item = Option<(Adapter, R)>>,
+) -> Result<PerGpu<Vec<R>>, Reason> {
+    let gpus = inventory.devices.keys();
+    let mut gpus: PerGpu<Vec<R>> = gpus.map(|&adapter| (adapter, Ok(Vec::new()))).collect();
+    for row in rows {
+        let (adapter, row) = row.ok_or(Reason::INCOMPLETE)?;
+        if let Some(rows) = gpus.get_mut(&adapter) {
+            if let Ok(rows) = rows {
+                rows.push(row);
+            }
+            continue;
         }
-        self.devices
-            .values()
-            .try_fold(0_u64, |sum, device| sum.checked_add(device.capacity?))
-    }
-
-    // A failed query could hide the hottest GPU, so it makes the maximum
-    // unknown. A GPU without the sensor has nothing to hide. The fan and
-    // temperature maxima are independent and can come from different GPUs.
-    fn maximum(&self, field: impl Fn(Thermals) -> Sensor) -> Option<u32> {
-        let mut highest = None;
-        for device in self.devices.values() {
-            match field(device.thermals) {
-                Sensor::Unknown => return None,
-                Sensor::Absent => {}
-                Sensor::Reading(value) => highest = highest.max(Some(value)),
+        // The performance counters also list excluded adapters, and can list
+        // some that the adapter list leaves out. But a further device of a
+        // known adapter contradicts what the inventory says about it.
+        for (known, rows) in &mut gpus {
+            if known.luid == adapter.luid {
+                *rows = Err(Reason::INCOMPLETE);
             }
         }
-        highest
     }
-
-    pub(super) fn temperature(&self) -> Option<f64> {
-        self.maximum(|t| t.temperature_deci_c)
-            .map(|tenths| f64::from(tenths) / 10.0)
+    for rows in gpus.values_mut() {
+        if rows.as_ref().is_ok_and(Vec::is_empty) {
+            *rows = Err(Reason::INCOMPLETE);
+        }
     }
-
-    pub(super) fn fan_speed(&self) -> Option<u64> {
-        self.maximum(|t| t.fan_rpm).map(u64::from)
-    }
-
-    #[cfg(all(windows, test))]
-    pub(super) fn has_hardware(&self) -> bool {
-        !self.devices.is_empty()
-    }
+    Ok(gpus)
 }
 
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
@@ -208,69 +270,71 @@ pub(super) fn engine_shares<'a>(
 pub(super) fn busiest_engine<'a>(
     inventory: &Inventory,
     readings: impl IntoIterator<Item = (&'a str, Option<f64>)>,
-) -> Option<f64> {
+) -> Result<PerGpu<f64>, Reason> {
+    let rows = readings.into_iter().filter(|(name, _)| *name != "_Total");
+    let rows = rows.map(|(name, usage)| {
+        let (process_id, engine) = parse_engine(name)?;
+        Some((engine.adapter, (process_id, engine.index, usage)))
+    });
+    let gpus = by_gpu(inventory, rows)?.into_iter();
+    Ok(gpus
+        .map(|(adapter, rows)| (adapter, rows.and_then(busiest)))
+        .collect())
+}
+
+/// The load of the busiest engine of one GPU, from rows of process, engine and
+/// percentage.
+fn busiest(rows: Vec<(u32, u32, Option<f64>)>) -> Result<f64, Reason> {
     let mut contributions = HashSet::new();
     let mut engine_usage = HashMap::new();
-    let mut adapters = HashSet::new();
-    for (name, usage) in readings {
-        if name == "_Total" {
-            continue;
-        }
-        let (process_id, engine) = parse_engine(name)?;
-        if !inventory.has_gpu(engine.adapter.luid) {
-            continue;
-        }
-        inventory.devices.get(&engine.adapter)?;
-        adapters.insert(engine.adapter);
+    for (process_id, engine, usage) in rows {
         if !contributions.insert((process_id, engine)) {
-            return None;
+            return Err(Reason::READ_FAILED);
         }
-        let usage = usage.filter(|usage| usage.is_finite() && *usage >= 0.0)?;
-        *engine_usage.entry(engine).or_insert(0.0) += usage;
-    }
-    if adapters.len() != inventory.devices.len() {
-        return None;
+        let usage = usage.filter(|usage| usage.is_finite() && *usage >= 0.0);
+        *engine_usage.entry(engine).or_insert(0.0) += usage.ok_or(Reason::INCOMPLETE)?;
     }
     // Processes share each engine. Different engines can run in parallel.
     // Windows books work when it ends, so a busy engine can pass 100% for one
     // window. By default it resets a GPU after two seconds without progress.
     // Work of that length ending in a one-second window is the credible limit.
     const LONGEST_CREDIBLE: f64 = 300.0;
-    engine_usage
-        .into_values()
-        .reduce(f64::max)
-        .filter(|&usage| usage <= LONGEST_CREDIBLE)
-        .map(|usage| usage.min(100.0))
+    let busiest = engine_usage.into_values().reduce(f64::max);
+    let busiest = busiest.ok_or(Reason::INCOMPLETE)?;
+    if busiest > LONGEST_CREDIBLE {
+        return Err(Reason::OUT_OF_RANGE);
+    }
+    Ok(busiest.min(100.0))
 }
 
 pub(super) fn dedicated_memory<'a>(
     inventory: &Inventory,
     readings: impl IntoIterator<Item = (&'a str, Option<i64>)>,
-) -> Option<u64> {
-    let mut adapters = HashSet::new();
-    let mut total = 0_u64;
-    for (name, bytes) in readings {
+) -> Result<PerGpu<u64>, Reason> {
+    let rows = readings.into_iter().map(|(name, bytes)| {
         let mut parts = name.split('_');
         let adapter = parse_adapter(&mut parts)?;
-        if !inventory.has_gpu(adapter.luid) {
-            continue;
-        }
-        if parts.next().is_some() || !adapters.insert(adapter) {
-            return None;
-        }
-        let capacity = inventory.devices.get(&adapter)?.capacity;
-        let used = u64::try_from(bytes?).ok()?;
-        if capacity.is_some_and(|limit| used > limit) {
-            return None;
-        }
-        total = total.checked_add(used)?;
-    }
-    (!adapters.is_empty() && adapters.len() == inventory.devices.len()).then_some(total)
+        Some((adapter, bytes.filter(|_| parts.next().is_none())))
+    });
+    let gpus = by_gpu(inventory, rows)?.into_iter();
+    let used = |adapter: &Adapter, rows: Vec<Option<i64>>| {
+        // Two rows for the same GPU contradict each other.
+        let [Some(bytes)] = rows[..] else {
+            return Err(Reason::READ_FAILED);
+        };
+        let capacity = inventory.devices.get(adapter).and_then(|gpu| gpu.capacity);
+        u64::try_from(bytes)
+            .ok()
+            .filter(|&used| capacity.is_none_or(|limit| used <= limit))
+            .ok_or(Reason::OUT_OF_RANGE)
+    };
+    Ok(gpus
+        .map(|(adapter, rows)| (adapter, rows.and_then(|rows| used(&adapter, rows))))
+        .collect())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::Sensor::{Absent, Reading, Unknown};
     use super::*;
 
     fn memory(capacity: Option<u64>) -> Readings {
@@ -290,109 +354,133 @@ mod tests {
         result
     }
 
-    fn sensors(readings: &[(Sensor, Sensor)]) -> Inventory {
-        let mut result = Inventory::default();
-        for (id, &(temperature_deci_c, fan_rpm)) in (1..).zip(readings) {
-            let thermals = Thermals {
-                temperature_deci_c,
-                fan_rpm,
-            };
-            result
-                .add(
-                    id,
-                    1,
-                    || Some(1),
-                    |_| Readings {
-                        thermals,
-                        ..Readings::default()
-                    },
-                )
-                .unwrap();
+    /// The value of the only GPU.
+    fn only<T>(gpus: Result<PerGpu<T>, Reason>) -> Result<T, Reason> {
+        let mut gpus = gpus?.into_values();
+        let value = gpus.next().expect("one GPU");
+        assert!(gpus.next().is_none(), "one GPU");
+        value
+    }
+
+    /// The values in the order of LUID and physical index.
+    fn each<T>(gpus: Result<PerGpu<T>, Reason>) -> Vec<Result<T, Reason>> {
+        let mut gpus: Vec<_> = gpus.unwrap().into_iter().collect();
+        gpus.sort_by_key(|(adapter, _)| (adapter.luid, adapter.physical_index));
+        gpus.into_iter().map(|(_, value)| value).collect()
+    }
+
+    fn at(bus: u32) -> Readings {
+        Readings {
+            address: Address::new(bus, 0, 0),
+            ..Readings::default()
         }
-        result
+    }
+
+    fn keys(inventory: &Inventory) -> (Vec<String>, Result<u64, Reason>) {
+        let (gpus, count) = inventory.listed();
+        (gpus.into_iter().map(|gpu| gpu.key).collect(), count)
     }
 
     #[test]
-    fn the_two_sensor_maxima_can_come_from_different_gpus() {
-        let scope = sensors(&[
-            (Reading(657), Reading(1200)),
-            (Reading(521), Reading(1500)),
-            (Reading(400), Reading(0)),
-        ]);
-        assert_eq!(scope.temperature(), Some(65.7));
-        assert_eq!(scope.fan_speed(), Some(1500));
-    }
-
-    #[test]
-    fn a_gpu_without_a_sensor_does_not_hide_the_others() {
-        // An integrated GPU without a fan beside a graphics card.
-        let scope = sensors(&[(Reading(370), Absent), (Reading(327), Reading(0))]);
-        assert_eq!(scope.temperature(), Some(37.0));
-        assert_eq!(scope.fan_speed(), Some(0));
-        let scope = sensors(&[(Absent, Absent), (Reading(571), Reading(701))]);
-        assert_eq!(scope.temperature(), Some(57.1));
-        assert_eq!(scope.fan_speed(), Some(701));
-    }
-
-    #[test]
-    fn every_device_of_a_linked_adapter_counts_for_the_maxima() {
-        let linked = |second: Sensor| {
-            let mut scope = Inventory::default();
-            scope
-                .add(
-                    9,
-                    1,
-                    || Some(2),
-                    |index| Readings {
-                        thermals: Thermals {
-                            temperature_deci_c: [Reading(521), second][index as usize],
-                            fan_rpm: Reading(900 + index),
-                        },
-                        ..Readings::default()
-                    },
-                )
-                .unwrap();
-            scope
+    fn a_key_is_the_pci_address_in_lower_case_hex() {
+        let key = |bus, device, function, index| {
+            Address::new(bus, device, function).map(|address| address.key(index))
         };
-        assert_eq!(linked(Reading(657)).temperature(), Some(65.7));
-        assert_eq!(linked(Unknown).temperature(), None);
-        assert_eq!(linked(Unknown).fan_speed(), Some(901));
-    }
-
-    #[test]
-    fn a_failed_sensor_hides_only_its_own_maximum() {
-        let scope = sensors(&[(Reading(657), Unknown), (Reading(521), Reading(1500))]);
-        assert_eq!(scope.temperature(), Some(65.7));
-        assert_eq!(scope.fan_speed(), None);
-        let scope = sensors(&[(Unknown, Reading(900)), (Reading(521), Reading(1200))]);
-        assert_eq!(scope.temperature(), None);
-        assert_eq!(scope.fan_speed(), Some(1200));
-    }
-
-    #[test]
-    fn no_sensor_at_all_is_not_a_zero_reading() {
-        for scope in [
-            sensors(&[]),
-            sensors(&[(Absent, Absent)]),
-            sensors(&[(Absent, Absent), (Absent, Absent)]),
+        assert_eq!(key(1, 0, 0, 0).as_deref(), Some("0000:01:00.0"));
+        assert_eq!(key(0, 2, 0, 0).as_deref(), Some("0000:00:02.0"));
+        assert_eq!(key(0xab, 0x1f, 7, 0).as_deref(), Some("0000:ab:1f.7"));
+        // Further devices of a linked adapter share its address.
+        assert_eq!(key(0xc, 0, 1, 1).as_deref(), Some("0000:0c:00.1#1"));
+        assert_eq!(key(0xc, 0, 1, 12).as_deref(), Some("0000:0c:00.1#12"));
+        for (bus, device, function) in [
+            (0x100, 0, 0),
+            (0, 0x20, 0),
+            (0, 0, 8),
+            // The value that a query leaves behind when it writes nothing.
+            (u32::MAX, u32::MAX, u32::MAX),
         ] {
-            assert_eq!(scope.temperature(), None);
-            assert_eq!(scope.fan_speed(), None);
+            assert_eq!(key(bus, device, function, 0), None);
         }
     }
 
     #[test]
-    fn excluded_adapters_are_never_sampled_for_sensors() {
+    fn gpus_are_listed_by_key_and_linked_devices_have_their_own() {
         let mut scope = Inventory::default();
+        scope.add(7, 1, || Some(1), |_| at(0x41)).unwrap();
+        scope.add(3, 1, || Some(2), |_| at(0x0a)).unwrap();
+        scope.add(5, 1, || Some(1), |_| at(0x01)).unwrap();
         scope
-            .add(4, 5, || panic!("software"), |_| panic!("software"))
+            .add(6, 5, || panic!("software"), |_| panic!())
             .unwrap();
-        assert_eq!(scope.temperature(), None);
-        assert_eq!(scope.fan_speed(), None);
+        let expected = [
+            "0000:01:00.0",
+            "0000:0a:00.0",
+            "0000:0a:00.0#1",
+            "0000:41:00.0",
+        ];
+        assert_eq!(keys(&scope), (expected.map(String::from).into(), Ok(4)));
+        let adapters: Vec<_> = scope.listed().0.iter().map(|gpu| gpu.adapter).collect();
+        let ids = adapters.iter().map(|gpu| (gpu.luid, gpu.physical_index));
+        assert!(ids.eq([(5, 0), (3, 0), (3, 1), (7, 0)]));
     }
 
     #[test]
-    fn linked_capacity_counts_each_node_once_and_checks_each_usage() {
+    fn a_gpu_without_a_key_of_its_own_is_left_out_and_makes_the_count_unknown() {
+        let incomplete = |keys: &[&str]| {
+            let keys = keys.iter().map(|&key| key.into()).collect::<Vec<String>>();
+            (keys, Err(Reason::INCOMPLETE))
+        };
+        let mut scope = Inventory::default();
+        scope.add(1, 1, || Some(1), |_| at(1)).unwrap();
+        scope
+            .add(2, 1, || Some(1), |_| Readings::default())
+            .unwrap();
+        assert_eq!(keys(&scope), incomplete(&["0000:01:00.0"]));
+
+        // The key would not say which of the two it is.
+        let mut scope = Inventory::default();
+        for (luid, bus) in [(1, 1), (2, 3), (3, 1)] {
+            scope.add(luid, 1, || Some(1), |_| at(bus)).unwrap();
+        }
+        assert_eq!(keys(&scope), incomplete(&["0000:03:00.0"]));
+
+        // An adapter that did not say what it is could be a GPU.
+        let mut scope = Inventory::default();
+        scope.add(1, 1, || Some(1), |_| at(1)).unwrap();
+        scope.partial = true;
+        assert_eq!(keys(&scope), incomplete(&["0000:01:00.0"]));
+    }
+
+    #[test]
+    fn no_gpu_is_a_count_of_zero() {
+        let mut scope = Inventory::default();
+        assert_eq!(keys(&scope), (vec![], Ok(0)));
+        scope
+            .add(4, 5, || panic!("software"), |_| panic!())
+            .unwrap();
+        assert_eq!(keys(&scope), (vec![], Ok(0)));
+    }
+
+    #[test]
+    fn only_the_first_64_keys_are_reported() {
+        let many = |count| {
+            let mut scope = Inventory::default();
+            for bus in (0..count).rev() {
+                let id = u64::from(bus) + 1;
+                scope.add(id, 1, || Some(1), |_| at(bus)).unwrap();
+            }
+            keys(&scope)
+        };
+        let (listed, count) = many(64);
+        assert_eq!((listed.len(), count), (64, Ok(64)));
+        let (listed, count) = many(65);
+        assert_eq!((listed.len(), count), (64, Err(Reason::INCOMPLETE)));
+        assert_eq!(listed[0], "0000:00:00.0");
+        assert_eq!(listed[63], "0000:3f:00.0");
+    }
+
+    #[test]
+    fn each_node_of_a_linked_adapter_has_its_own_capacity_and_usage() {
         let mut scope = Inventory::default();
         scope
             .add(
@@ -403,16 +491,23 @@ mod tests {
             )
             .unwrap();
         scope.add(2, 1, || Some(1), |_| memory(Some(128))).unwrap();
-        assert_eq!(scope.total(), Some((1 << 34) + 128));
         let a = "luid_0xFFFFFFFF_0x7_phys_0";
         let b = "luid_0xffffffff_0x7_phys_1";
         let c = "luid_0x0_0x02_phys_0";
         let sample =
             |used| dedicated_memory(&scope, [(a, Some(used)), (b, Some(8)), (c, Some(16))]);
-        assert_eq!(sample(0), Some(24));
-        assert_eq!(sample(1), None); // Over the first node's limit, even if the sum fits.
-        assert_eq!(dedicated_memory(&scope, [(a, Some(0)), (c, Some(0))]), None);
-        assert_eq!(dedicated_memory(&scope, [(a, Some(0)), (b, Some(0))]), None);
+        assert_eq!(each(sample(0)), [Ok(16), Ok(0), Ok(8)]);
+        // Over the first node's limit, even if the sum fits.
+        assert_eq!(each(sample(1)), [Ok(16), Err(Reason::OUT_OF_RANGE), Ok(8)]);
+        // A GPU without a row does not hide the others.
+        assert_eq!(
+            each(dedicated_memory(&scope, [(a, Some(0)), (c, Some(0))])),
+            [Ok(0), Ok(0), Err(Reason::INCOMPLETE)]
+        );
+        assert_eq!(
+            each(dedicated_memory(&scope, [(a, Some(0)), (b, Some(0))])),
+            [Err(Reason::INCOMPLETE), Ok(0), Ok(0)]
+        );
         assert!(scope.add(2, 1, || Some(1), |_| memory(Some(128))).is_none());
     }
 
@@ -435,7 +530,7 @@ mod tests {
                 Some(90.0),
             ),
         ];
-        assert_eq!(busiest_engine(&scope, rows), Some(5.0));
+        assert_eq!(only(busiest_engine(&scope, rows)), Ok(5.0));
     }
 
     #[test]
@@ -446,81 +541,75 @@ mod tests {
                 .add(id, flags, || panic!("excluded"), |_| panic!("excluded"))
                 .unwrap();
         }
-        assert_eq!(scope.total(), None);
         assert_eq!(
             dedicated_memory(&scope, [("luid_0x0_0x1_phys_0", Some(1))]),
-            None
+            Ok(PerGpu::new())
         );
         scope.add(3, 1, || Some(1), |_| memory(Some(0))).unwrap();
-        assert_eq!(scope.total(), Some(0));
         assert_eq!(
-            dedicated_memory(
+            only(dedicated_memory(
                 &scope,
                 [
                     ("luid_0x0_0x1_phys_0", Some(9)),
                     ("luid_0x0_0x2_phys_0", None),
                     ("luid_0x0_0x3_phys_0", Some(0))
                 ]
-            ),
-            Some(0)
+            )),
+            Ok(0)
         );
         assert_eq!(
-            busiest_engine(
+            only(busiest_engine(
                 &scope,
                 [
                     ("pid_1_luid_0x0_0x1_phys_0_eng_0_engtype_3D", Some(95.0)),
                     ("pid_1_luid_0x0_0x3_phys_0_eng_0_engtype_3D", Some(10.0))
                 ]
-            ),
-            Some(10.0)
+            )),
+            Ok(10.0)
         );
         assert_eq!(
-            busiest_engine(
+            only(busiest_engine(
                 &scope,
                 [("pid_1_luid_0x0_0x3_phys_1_eng_0_engtype_3D", Some(10.0))]
-            ),
-            None
+            )),
+            Err(Reason::INCOMPLETE)
         );
     }
 
     #[test]
-    fn incomplete_or_overflowing_capacity_does_not_become_a_partial_sum() {
-        for count in [None, Some(0), Some(u32::MAX)] {
+    fn an_implausible_device_count_is_not_followed() {
+        for count in [None, Some(0), Some(257), Some(u32::MAX)] {
             assert!(
                 Inventory::default()
                     .add(1, 1, || count, |_| panic!("unbounded count"))
                     .is_none()
             );
         }
-        for other in [None, Some(u64::MAX)] {
-            let mut scope = Inventory::default();
-            scope
-                .add(
-                    1,
-                    1,
-                    || Some(2),
-                    |i| memory(if i == 0 { Some(1) } else { other }),
-                )
-                .unwrap();
-            assert_eq!(scope.total(), None);
-            assert_eq!(
-                dedicated_memory(
-                    &scope,
-                    [
-                        ("luid_0x0_0x1_phys_0", Some(1)),
-                        ("luid_0x0_0x1_phys_1", Some(2))
-                    ]
-                ),
-                Some(3)
-            );
-            assert_eq!(
-                busiest_engine(
-                    &scope,
-                    [("pid_1_luid_0x0_0x1_phys_0_eng_0_engtype_3D", Some(10.0))]
-                ),
-                None
-            );
-        }
+    }
+
+    #[test]
+    fn an_unknown_capacity_does_not_hide_the_usage() {
+        let mut scope = Inventory::default();
+        scope
+            .add(1, 1, || Some(2), |i| memory((i == 0).then_some(1)))
+            .unwrap();
+        assert_eq!(
+            each(dedicated_memory(
+                &scope,
+                [
+                    ("luid_0x0_0x1_phys_0", Some(1)),
+                    ("luid_0x0_0x1_phys_1", Some(2))
+                ]
+            )),
+            [Ok(1), Ok(2)]
+        );
+        assert_eq!(
+            each(busiest_engine(
+                &scope,
+                [("pid_1_luid_0x0_0x1_phys_0_eng_0_engtype_3D", Some(10.0))]
+            )),
+            [Ok(10.0), Err(Reason::INCOMPLETE)]
+        );
     }
 
     #[test]
@@ -530,8 +619,11 @@ mod tests {
         let unnamed = "pid_10092_luid_0x00000000_0x0000E7C4_phys_0_eng_11_engtype_";
         let named = "pid_10092_luid_0x00000000_0x0000E7C4_phys_0_eng_0_engtype_3D";
         assert_eq!(
-            busiest_engine(&scope, [(unnamed, Some(18.0)), (named, Some(4.0))]),
-            Some(18.0)
+            only(busiest_engine(
+                &scope,
+                [(unnamed, Some(18.0)), (named, Some(4.0))]
+            )),
+            Ok(18.0)
         );
         // The field itself is still part of the format.
         for broken in [
@@ -539,7 +631,7 @@ mod tests {
             "pid_1_luid_0x0_0xE7C4_phys_0_eng_11_type_3D",
         ] {
             let rows = [(named, Some(4.0)), (broken, Some(18.0))];
-            assert_eq!(busiest_engine(&scope, rows), None);
+            assert_eq!(busiest_engine(&scope, rows), Err(Reason::INCOMPLETE));
         }
     }
 
@@ -548,7 +640,7 @@ mod tests {
         // The counters list neural processors, which the adapter list omits.
         let scope = inventory(&[(1, 1)]);
         assert_eq!(
-            busiest_engine(
+            only(busiest_engine(
                 &scope,
                 [
                     ("pid_1_luid_0x0_0x1_phys_0_eng_0_engtype_3D", Some(30.0)),
@@ -558,35 +650,51 @@ mod tests {
                     ),
                     ("pid_1_luid_0x0_0x2_phys_0_eng_1_engtype_Compute", None),
                 ]
-            ),
-            Some(30.0)
+            )),
+            Ok(30.0)
         );
         assert_eq!(
-            dedicated_memory(
+            only(dedicated_memory(
                 &scope,
                 [
                     ("luid_0x0_0x1_phys_0", Some(512)),
                     ("luid_0x0_0x2_phys_0", Some(64)),
                     ("luid_0x0_0x3_phys_0", None),
                 ]
-            ),
-            Some(512)
+            )),
+            Ok(512)
         );
-        // An unlisted device of a known linked adapter is a contradiction.
-        let rows = [
-            ("pid_1_luid_0x0_0x1_phys_0_eng_0_engtype_3D", Some(30.0)),
-            ("pid_1_luid_0x0_0x1_phys_1_eng_0_engtype_3D", Some(30.0)),
-        ];
-        assert_eq!(busiest_engine(&scope, rows), None);
-        let rows = [
-            ("luid_0x0_0x1_phys_0", Some(1)),
-            ("luid_0x0_0x1_phys_1", Some(1)),
-        ];
-        assert_eq!(dedicated_memory(&scope, rows), None);
     }
 
     #[test]
-    fn load_combines_processes_on_one_engine_and_keeps_other_engines_separate() {
+    fn an_unlisted_device_makes_only_its_own_adapter_unknown() {
+        // It contradicts the inventory of this linked adapter, not of others.
+        let scope = inventory(&[(1, 2), (2, 1)]);
+        let unknown = || Err(Reason::INCOMPLETE);
+        let rows = [
+            ("pid_1_luid_0x0_0x1_phys_0_eng_0_engtype_3D", Some(30.0)),
+            ("pid_1_luid_0x0_0x1_phys_2_eng_0_engtype_3D", Some(30.0)),
+            ("pid_1_luid_0x0_0x1_phys_1_eng_0_engtype_3D", Some(30.0)),
+            ("pid_1_luid_0x0_0x2_phys_0_eng_0_engtype_3D", Some(20.0)),
+        ];
+        assert_eq!(
+            each(busiest_engine(&scope, rows)),
+            [unknown(), unknown(), Ok(20.0)]
+        );
+        let rows = [
+            ("luid_0x0_0x1_phys_0", Some(1)),
+            ("luid_0x0_0x1_phys_1", Some(1)),
+            ("luid_0x0_0x1_phys_2", Some(1)),
+            ("luid_0x0_0x2_phys_0", Some(4)),
+        ];
+        assert_eq!(
+            each(dedicated_memory(&scope, rows)),
+            [Err(Reason::INCOMPLETE), Err(Reason::INCOMPLETE), Ok(4)]
+        );
+    }
+
+    #[test]
+    fn load_combines_processes_on_one_engine_and_keeps_other_engines_and_gpus_separate() {
         let readings = [
             (
                 "pid_1_luid_0x00000000_0x000000AA_phys_0_eng_0_engtype_3D",
@@ -610,8 +718,11 @@ mod tests {
             ),
         ];
         assert_eq!(
-            busiest_engine(&inventory(&[(0xaa, 2), (luid(1, 0xaa), 1)]), readings),
-            Some(60.0)
+            each(busiest_engine(
+                &inventory(&[(0xaa, 2), (luid(1, 0xaa), 1)]),
+                readings
+            )),
+            [Ok(60.0), Ok(50.0), Ok(55.0)]
         );
     }
 
@@ -634,11 +745,11 @@ mod tests {
             ),
         ] {
             assert_eq!(
-                busiest_engine(
+                only(busiest_engine(
                     &inventory(&[(0xaa, 1)]),
                     [(engine, Some(20.0)), (duplicate, Some(40.0))]
-                ),
-                None,
+                )),
+                Err(Reason::READ_FAILED),
                 "{alias}"
             );
         }
@@ -649,28 +760,55 @@ mod tests {
         let engine = "pid_1_luid_0x00000000_0x00000001_phys_0_eng_0_engtype_Compute_0";
         let other = "pid_2_luid_0x00000000_0x00000001_phys_0_eng_0_engtype_Compute_0";
         assert_eq!(
-            busiest_engine(&inventory(&[(1, 1)]), [(engine, Some(0.0))]),
-            Some(0.0)
+            only(busiest_engine(&inventory(&[(1, 1)]), [(engine, Some(0.0))])),
+            Ok(0.0)
         );
         for invalid in [None, Some(f64::NAN), Some(f64::INFINITY), Some(-2.0)] {
             assert_eq!(
-                busiest_engine(
+                only(busiest_engine(
                     &inventory(&[(1, 1)]),
                     [(engine, Some(40.0)), (other, invalid)]
-                ),
-                None
+                )),
+                Err(Reason::INCOMPLETE)
             );
         }
         assert_eq!(
-            busiest_engine(&inventory(&[(1, 1)]), [("_Total", Some(100.0))]),
-            None
+            only(busiest_engine(
+                &inventory(&[(1, 1)]),
+                [("_Total", Some(100.0))]
+            )),
+            Err(Reason::INCOMPLETE)
         );
         assert_eq!(
             busiest_engine(
-                &inventory(&[(1, 1)]),
+                &inventory(&[(1, 1), (2, 1)]),
                 [(engine, Some(40.0)), ("unknown", Some(75.0))]
             ),
-            None
+            Err(Reason::INCOMPLETE)
+        );
+    }
+
+    #[test]
+    fn a_broken_row_makes_only_its_own_gpu_unknown() {
+        let scope = inventory(&[(1, 1), (2, 1), (3, 1)]);
+        let rows = [
+            ("pid_1_luid_0x0_0x1_phys_0_eng_0_engtype_3D", None),
+            ("pid_2_luid_0x0_0x1_phys_0_eng_0_engtype_3D", Some(5.0)),
+            ("pid_1_luid_0x0_0x2_phys_0_eng_0_engtype_3D", Some(301.0)),
+            ("pid_1_luid_0x0_0x3_phys_0_eng_0_engtype_3D", Some(7.0)),
+        ];
+        assert_eq!(
+            each(busiest_engine(&scope, rows)),
+            [Err(Reason::INCOMPLETE), Err(Reason::OUT_OF_RANGE), Ok(7.0)]
+        );
+        let rows = [
+            ("luid_0x0_0x1_phys_0", None),
+            ("luid_0x0_0x2_phys_0", Some(-1)),
+            ("luid_0x0_0x3_phys_0", Some(7)),
+        ];
+        assert_eq!(
+            each(dedicated_memory(&scope, rows)),
+            [Err(Reason::READ_FAILED), Err(Reason::OUT_OF_RANGE), Ok(7)]
         );
     }
 
@@ -761,82 +899,70 @@ mod tests {
     fn a_saturated_engine_reads_100_instead_of_disappearing() {
         let first = "pid_1_luid_0x0_0x1_phys_0_eng_0_engtype_3D";
         let second = "pid_2_luid_0x0_0x1_phys_0_eng_0_engtype_3D";
-        let sum =
-            |a, b| busiest_engine(&inventory(&[(1, 1)]), [(first, Some(a)), (second, Some(b))]);
-        assert_eq!(sum(80.0, 19.5), Some(99.5));
-        assert_eq!(sum(80.0, 20.0), Some(100.0));
+        let sum = |a, b| {
+            only(busiest_engine(
+                &inventory(&[(1, 1)]),
+                [(first, Some(a)), (second, Some(b))],
+            ))
+        };
+        assert_eq!(sum(80.0, 19.5), Ok(99.5));
+        assert_eq!(sum(80.0, 20.0), Ok(100.0));
         // Measured on a graphics card that ran a language model.
-        assert_eq!(sum(99.9, 0.142537), Some(100.0));
+        assert_eq!(sum(99.9, 0.142537), Ok(100.0));
         // One process alone can pass 100, when long work ends in this window.
-        assert_eq!(sum(120.0, 0.0), Some(100.0));
-        assert_eq!(sum(200.0, 100.0), Some(100.0));
+        assert_eq!(sum(120.0, 0.0), Ok(100.0));
+        assert_eq!(sum(200.0, 100.0), Ok(100.0));
         // More than the longest work Windows allows is a broken counter.
-        assert_eq!(sum(200.0, 100.1), None);
-        assert_eq!(sum(1e12, 0.0), None);
+        assert_eq!(sum(200.0, 100.1), Err(Reason::OUT_OF_RANGE));
+        assert_eq!(sum(1e12, 0.0), Err(Reason::OUT_OF_RANGE));
     }
 
     #[test]
-    fn dedicated_memory_sums_distinct_physical_adapters_and_preserves_zero() {
+    fn dedicated_memory_keeps_physical_adapters_apart_and_preserves_zero() {
         let adapter = "luid_0x00000000_0x00000001_phys_0";
         let linked_adapter = "luid_0x00000000_0x00000001_phys_1";
         let separate_adapter = "luid_0x00000000_0x00000002_phys_0";
         assert_eq!(
-            dedicated_memory(&inventory(&[(1, 1)]), [(adapter, Some(0))]),
-            Some(0)
+            only(dedicated_memory(
+                &inventory(&[(1, 1)]),
+                [(adapter, Some(0))]
+            )),
+            Ok(0)
         );
         assert_eq!(
-            dedicated_memory(
+            each(dedicated_memory(
                 &inventory(&[(1, 2), (2, 1)]),
                 [
                     (adapter, Some(4096)),
                     (linked_adapter, Some(1024)),
                     (separate_adapter, Some(2048)),
                 ]
-            ),
-            Some(7168)
+            )),
+            [Ok(4096), Ok(1024), Ok(2048)]
         );
     }
 
     #[test]
-    fn dedicated_memory_requires_complete_distinct_nonnegative_rows_without_overflow() {
+    fn dedicated_memory_requires_one_understood_row_for_each_gpu() {
         let adapter = "luid_0x00000000_0x00000001_phys_0";
-        let other = "luid_0x00000000_0x00000002_phys_0";
-        assert_eq!(dedicated_memory(&inventory(&[(1, 1)]), []), None);
+        let scope = inventory(&[(1, 1)]);
+        let read = |rows: &[(&'static str, Option<i64>)]| {
+            only(dedicated_memory(&scope, rows.iter().copied()))
+        };
+        assert_eq!(read(&[]), Err(Reason::INCOMPLETE));
+        assert_eq!(
+            read(&[(adapter, Some(1)), (adapter, Some(1))]),
+            Err(Reason::READ_FAILED)
+        );
+        let longer = "luid_0x00000000_0x00000001_phys_0_more";
+        assert_eq!(read(&[(longer, Some(1))]), Err(Reason::READ_FAILED));
+        // This row could belong to any GPU.
         assert_eq!(
             dedicated_memory(
                 &inventory(&[(1, 1), (2, 1)]),
-                [(adapter, Some(1)), (other, None)]
-            ),
-            None
-        );
-        assert_eq!(
-            dedicated_memory(&inventory(&[(1, 1)]), [(adapter, Some(-1))]),
-            None
-        );
-        assert_eq!(
-            dedicated_memory(
-                &inventory(&[(1, 1)]),
-                [(adapter, Some(1)), (adapter, Some(1))]
-            ),
-            None
-        );
-        assert_eq!(
-            dedicated_memory(
-                &inventory(&[(1, 1)]),
                 [(adapter, Some(1)), ("_Total", Some(1))]
             ),
-            None
-        );
-        assert_eq!(
-            dedicated_memory(
-                &inventory(&[(1, 1), (2, 1), (3, 1)]),
-                [
-                    (adapter, Some(i64::MAX)),
-                    (other, Some(i64::MAX)),
-                    ("luid_0x00000000_0x00000003_phys_0", Some(2)),
-                ]
-            ),
-            None
+            Err(Reason::INCOMPLETE)
         );
     }
 }

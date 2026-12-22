@@ -1,7 +1,10 @@
 use serde_json::{Value, json};
+use std::cell::RefCell;
 use std::collections::BTreeSet;
+use std::time::Duration;
 use t3th3r_proto::v2::{
-    FormFactor, Metric, ReadError, Reason, SampleWindow, Snapshot, Source, Unit, schema, violations,
+    Clocks, FormFactor, MAX_GPUS, Metric, ReadError, Reason, SampleWindow, Snapshot, Source, Unit,
+    schema, violations,
 };
 
 const MACOS: &str = include_str!("fixtures/snapshot-v2-macos.json");
@@ -122,6 +125,7 @@ fn a_snapshot_has_at_most_64_gpus() {
         snapshot["gpus"] = (0..count).map(gpu).collect();
         snapshot
     };
+    assert_eq!(MAX_GPUS, 64);
     let mut snapshot = read(&with_gpus(64)).unwrap();
     assert_eq!(violations(&snapshot), [""; 0]);
     assert_eq!(read(&with_gpus(65)).err(), Some(ReadError::Invalid));
@@ -218,6 +222,32 @@ fn metrics_carry_only_the_fields_of_their_status() {
 }
 
 #[test]
+fn a_reading_that_is_not_a_number_becomes_unavailable() {
+    let window = SampleWindow::new(1_000, 2_005, std::time::Duration::from_secs(1)).unwrap();
+    let (unit, source) = (Unit::Watts, Source::MACOS_SMC);
+    for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        for (metric, at) in [
+            (Metric::measured(bad, unit, source.clone(), 101), 101),
+            (Metric::estimated(bad, unit, source.clone(), 102), 102),
+            (
+                Metric::measured_over(bad, unit, source.clone(), window),
+                2_005,
+            ),
+            (
+                Metric::estimated_over(bad, unit, source.clone(), window),
+                2_005,
+            ),
+        ] {
+            assert_eq!(
+                metric,
+                Metric::unavailable(unit, source.clone(), at, Reason::OUT_OF_RANGE),
+                "{bad}"
+            );
+        }
+    }
+}
+
+#[test]
 fn known_open_texts_keep_their_text() {
     assert_eq!(json!(FormFactor::LAPTOP), "laptop");
     assert_eq!(json!(FormFactor::DESKTOP), "desktop");
@@ -232,6 +262,34 @@ fn known_open_texts_keep_their_text() {
         (Reason::SYSTEM_DEFAULT, "system_default"),
     ] {
         assert_eq!(json!(reason), text);
+    }
+    // Only device facts use these two, so the table below does not name them.
+    assert_eq!(json!(Source::WINDOWS_REGISTRY), "windows_registry");
+    assert_eq!(json!(Source::WINDOWS_POWER), "windows_power");
+}
+
+#[test]
+fn the_awake_clock_is_read_first_and_both_must_answer() {
+    let order = RefCell::new(Vec::new());
+    let clock = |name, time| {
+        let order = &order;
+        move || {
+            order.borrow_mut().push(name);
+            time
+        }
+    };
+    let (short, long) = (
+        Some(Duration::from_micros(1_999)),
+        Some(Duration::from_secs(5)),
+    );
+    let clocks = Clocks::read(clock("awake", short), clock("boot", long)).unwrap();
+    assert_eq!((clocks.awake_ms, clocks.boot_ms), (1, 5_000));
+    assert_eq!(order.take(), ["awake", "boot"]);
+    for (awake, boot) in [(None, long), (short, None), (None, None)] {
+        assert_eq!(
+            Clocks::read(clock("awake", awake), clock("boot", boot)),
+            None
+        );
     }
 }
 

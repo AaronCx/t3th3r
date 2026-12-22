@@ -7,26 +7,15 @@
 
 use super::*;
 use crate::energy::NANOJOULES;
+use crate::registry::Service;
 use power::Identifier;
 
 #[link(name = "IOKit", kind = "framework")]
 unsafe extern "C" {
-    fn IOServiceMatching(name: *const c_char) -> *mut c_void;
-    fn IOServiceGetMatchingService(
-        main: libc::mach_port_t,
-        matching: *mut c_void,
-    ) -> libc::mach_port_t;
-    fn IOObjectRelease(object: libc::mach_port_t) -> libc::kern_return_t;
     fn IORegistryEntryGetRegistryEntryID(
         entry: libc::mach_port_t,
         id: *mut u64,
     ) -> libc::kern_return_t;
-    fn IORegistryEntryCreateCFProperty(
-        entry: libc::mach_port_t,
-        key: Object,
-        allocator: Object,
-        options: u32,
-    ) -> Object;
 }
 
 unsafe extern "C" {
@@ -62,57 +51,65 @@ const DRIVERS: [(&str, [u32; 4]); 4] = [
     ),
 ];
 
-/// The kernel of macOS 27 has a release that starts with 27 too.
-pub(super) fn counters(release: &[u8], driver: &Owned) -> Option<[u64; 4]> {
+/// The number and the name of a running driver, None if one cannot be read.
+type Driver = Option<(u64, Owned)>;
+
+/// The outer None means that this Mac does not have the driver.
+fn running_driver() -> Option<Driver> {
+    let service = Service::find(c"AppleCLPC")?;
+    let mut id = 0;
+    // SAFETY: The service is live and the output is writable.
+    let result = unsafe { IORegistryEntryGetRegistryEntryID(service.0, &mut id) };
+    let name = service.property(c"CFBundleIdentifier");
+    let name = name.filter(|name| result == 0 && id != 0 && name.text().is_some());
+    Some(name.map(|name| (id, name)))
+}
+
+pub(super) struct LookupFailed;
+
+/// Ok(None) if the table above lacks this chip or this version of macOS. A
+/// failed lookup is an error, because it says nothing about the chip.
+pub(super) fn lookup(
+    release: &[u8],
+    driver: impl FnOnce() -> Option<Driver>,
+) -> Result<Option<(u64, [u64; 4])>, LookupFailed> {
+    // The kernel of macOS 27 has a release that starts with 27 too.
     if !release.starts_with(b"27.") {
-        return None;
+        return Ok(None);
     }
+    let Some(driver) = driver() else {
+        return Ok(None);
+    };
+    let (id, name) = driver.ok_or(LookupFailed)?;
     // SAFETY: The driver name is a live Core Foundation object.
-    let (_, keys) = DRIVERS
+    let known = DRIVERS
         .iter()
-        .find(|(name, _)| unsafe { matches_label(driver.0, name) })?;
-    Some(std::array::from_fn(|n| {
-        POSITIONS[n] << 32 | u64::from(keys[n])
+        .find(|(driver, _)| unsafe { matches_label(name.0, driver) });
+    Ok(known.map(|(_, keys)| {
+        let ids = std::array::from_fn(|n| POSITIONS[n] << 32 | u64::from(keys[n]));
+        (id, ids)
     }))
 }
 
-fn running_driver() -> Option<(u64, Owned)> {
-    let key = Owned::string(c"CFBundleIdentifier")?;
-    let mut id = 0;
-    // SAFETY: GetMatchingService consumes the non-null matching dictionary and
-    // returns one owned service, which is released after its last use. Create
-    // transfers ownership of the property.
-    unsafe {
-        let matching = IOServiceMatching(c"AppleCLPC".as_ptr());
-        if matching.is_null() {
-            return None;
-        }
-        let service = IOServiceGetMatchingService(0, matching);
-        if service == 0 {
-            return None;
-        }
-        let result = IORegistryEntryGetRegistryEntryID(service, &mut id);
-        let name = IORegistryEntryCreateCFProperty(service, key.0, ptr::null(), 0);
-        IOObjectRelease(service);
-        let name = (!name.is_null()).then(|| Owned(name))?;
-        (result == 0 && id != 0).then_some((id, name))
-    }
-}
-
-fn running_counters() -> Option<(u64, [u64; 4])> {
+fn running_counters() -> Result<Option<(u64, [u64; 4])>, LookupFailed> {
     let mut system = MaybeUninit::<libc::utsname>::zeroed();
     // SAFETY: Zero bytes are valid text. Success writes terminated text and
     // can leave the rest of each field as it was.
     let system = unsafe {
         if libc::uname(system.as_mut_ptr()) != 0 {
-            return None;
+            return Err(LookupFailed);
         }
         system.assume_init()
     };
     // SAFETY: The release is terminated and lives as long as system.
     let release = unsafe { CStr::from_ptr(system.release.as_ptr()) };
-    let (driver, name) = running_driver()?;
-    Some((driver, counters(release.to_bytes(), &name)?))
+    lookup(release.to_bytes(), running_driver)
+}
+
+/// Whether the three power readings belong in the snapshot. After a failed
+/// lookup they do, as unavailable, because the chip can have the counters.
+pub(crate) fn has_counters() -> bool {
+    !matches!(running_counters(), Ok(None))
 }
 
 pub(super) fn property_list(xml: &str) -> Option<Owned> {
@@ -199,7 +196,7 @@ impl ChipSource {
         driver_id: Identifier,
         channel_id: Identifier,
     ) -> Option<Self> {
-        let (driver, ids) = running_counters()?;
+        let (driver, ids) = running_counters().ok()??;
         let counters = Counters {
             driver,
             ids,

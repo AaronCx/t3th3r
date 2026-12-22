@@ -1,18 +1,58 @@
 //! Power of NVIDIA GPUs, read from the display driver's own NVML library.
 
-/// The sum over all devices in watts. One missing device would make the sum
-/// too low, so it makes the reading unavailable.
-fn total_watts(devices: u32, mut milliwatts: impl FnMut(u32) -> Option<u32>) -> Option<f64> {
+use crate::gpu::Address;
+use t3th3r_proto::v2::Reason;
+
+/// One device that NVML lists.
+pub(super) struct Board {
+    /// Unknown if NVML did not say it, or if the key cannot hold its PCI domain.
+    pub address: Option<Address>,
+    pub watts: Result<f64, Reason>,
+}
+
+/// The power of the GPU at this address.
+pub(super) fn board_power(boards: &[Board], address: Address) -> Result<f64, Reason> {
+    let mut found = boards.iter().filter(|board| board.address == Some(address));
+    match (found.next(), found.next()) {
+        (Some(board), None) => board.watts.clone(),
+        (Some(_), Some(_)) => Err(Reason::READ_FAILED),
+        // It could be the one that did not say its address.
+        _ if boards.iter().any(|board| board.address.is_none()) => Err(Reason::INCOMPLETE),
+        _ => Err(Reason::NOT_PRESENT),
+    }
+}
+
+fn boards(devices: u32, board: impl FnMut(u32) -> Board) -> Result<Vec<Board>, Reason> {
     const MAX_DEVICES: u32 = 256;
-    if !(1..=MAX_DEVICES).contains(&devices) {
-        return None;
+    if devices > MAX_DEVICES {
+        return Err(Reason::OUT_OF_RANGE);
     }
-    let mut total = 0_u64;
-    for index in 0..devices {
-        let reading = milliwatts(index).filter(|&value| value != u32::MAX)?;
-        total += u64::from(reading);
+    Ok((0..devices).map(board).collect())
+}
+
+fn address(domain: u32, bus: u32, device: u32) -> Option<Address> {
+    // NVML always writes function 0 in its bus ID and has no field for it.
+    Address::new(bus, device, 0).filter(|_| domain == 0)
+}
+
+fn watts(status: i32, milliwatts: u32) -> Result<f64, Reason> {
+    if status != 0 || milliwatts == u32::MAX {
+        return Err(reason(status));
     }
-    Some(total as f64 / 1000.0)
+    Ok(f64::from(milliwatts) / 1000.0)
+}
+
+/// The reason behind an nvmlReturn_t.
+fn reason(status: i32) -> Reason {
+    const NOT_SUPPORTED: i32 = 3;
+    const NO_PERMISSION: i32 = 4;
+    const DRIVER_NOT_LOADED: i32 = 9;
+    match status {
+        NOT_SUPPORTED => Reason::NOT_PRESENT,
+        NO_PERMISSION => Reason::ACCESS_DENIED,
+        DRIVER_NOT_LOADED => Reason::NO_DRIVER,
+        _ => Reason::READ_FAILED,
+    }
 }
 
 #[cfg(windows)]
@@ -20,8 +60,11 @@ pub(super) use native::Nvml;
 
 #[cfg(windows)]
 mod native {
+    use super::{Board, address, boards, reason, watts};
     use std::ffi::{CStr, c_char, c_void};
+    use std::mem::{offset_of, size_of};
     use std::ptr::{NonNull, null_mut};
+    use t3th3r_proto::v2::Reason;
 
     type Device = *mut c_void;
     // nvmlReturn_t. Zero is NVML_SUCCESS.
@@ -29,7 +72,29 @@ mod native {
     type Lifecycle = unsafe extern "C" fn() -> Status;
     type DeviceCount = unsafe extern "C" fn(*mut u32) -> Status;
     type DeviceByIndex = unsafe extern "C" fn(u32, *mut Device) -> Status;
+    type PciInfoV3 = unsafe extern "C" fn(Device, *mut PciInfo) -> Status;
     type PowerUsage = unsafe extern "C" fn(Device, *mut u32) -> Status;
+
+    /// nvmlPciInfo_t in nvml.h.
+    #[repr(C)]
+    #[derive(Default)]
+    struct PciInfo {
+        bus_id_legacy: [u8; 16],
+        domain: u32,
+        bus: u32,
+        device: u32,
+        device_id: u32,
+        subsystem_id: u32,
+        bus_id: [u8; 32],
+    }
+
+    const _: () = {
+        assert!(size_of::<PciInfo>() == 68);
+        assert!(offset_of!(PciInfo, domain) == 16);
+        assert!(offset_of!(PciInfo, bus) == 20);
+        assert!(offset_of!(PciInfo, device) == 24);
+        assert!(offset_of!(PciInfo, bus_id) == 36);
+    };
 
     #[link(name = "kernel32")]
     unsafe extern "system" {
@@ -87,54 +152,76 @@ mod native {
         shutdown: Lifecycle,
         device_count: DeviceCount,
         device_by_index: DeviceByIndex,
+        pci_info: PciInfoV3,
         power_usage: PowerUsage,
         _library: Library,
     }
 
     impl Nvml {
-        /// Returns nothing if no NVIDIA display driver put NVML in System32.
-        /// Older standard drivers keep it under Program Files instead.
-        pub(crate) fn open() -> Option<Self> {
-            let library = Library::from_system32("nvml.dll")?;
+        /// `no_driver` if no NVIDIA display driver put NVML in System32. Older
+        /// standard drivers keep it under Program Files instead.
+        pub(crate) fn open() -> Result<Self, Reason> {
+            let library = Library::from_system32("nvml.dll").ok_or(Reason::NO_DRIVER)?;
             macro_rules! function {
-                ($name:expr, $type:ty) => {
+                ($name:expr, $type:ty) => {{
+                    let symbol = library.symbol($name).ok_or(Reason::READ_FAILED)?;
                     // SAFETY: The type matches the documented NVML prototype.
-                    unsafe { std::mem::transmute::<NonNull<c_void>, $type>(library.symbol($name)?) }
-                };
+                    unsafe { std::mem::transmute::<NonNull<c_void>, $type>(symbol) }
+                }};
             }
             let init = function!(c"nvmlInit_v2", Lifecycle);
             let shutdown = function!(c"nvmlShutdown", Lifecycle);
             let device_count = function!(c"nvmlDeviceGetCount_v2", DeviceCount);
             let device_by_index = function!(c"nvmlDeviceGetHandleByIndex_v2", DeviceByIndex);
+            let pci_info = function!(c"nvmlDeviceGetPciInfo_v3", PciInfoV3);
             let power_usage = function!(c"nvmlDeviceGetPowerUsage", PowerUsage);
             // SAFETY: The library is loaded. Only a started session is shut down.
-            (unsafe { init() } == 0).then(|| Self {
-                shutdown,
-                device_count,
-                device_by_index,
-                power_usage,
-                _library: library,
-            })
+            match unsafe { init() } {
+                0 => Ok(Self {
+                    shutdown,
+                    device_count,
+                    device_by_index,
+                    pci_info,
+                    power_usage,
+                    _library: library,
+                }),
+                status => Err(reason(status)),
+            }
         }
 
-        /// Watts of every NVIDIA GPU together.
-        pub(crate) fn watts(&self) -> Option<f64> {
+        /// The address and power of every NVIDIA GPU.
+        pub(crate) fn boards(&self) -> Result<Vec<Board>, Reason> {
             let mut devices = 0;
-            // SAFETY: The session is initialized. All pointers are valid for writes.
-            if unsafe { (self.device_count)(&mut devices) } != 0 {
-                return None;
+            // SAFETY: The session is initialized and the pointer is valid for writes.
+            match unsafe { (self.device_count)(&mut devices) } {
+                0 => boards(devices, |index| self.board(index)),
+                status => Err(reason(status)),
             }
-            super::total_watts(devices, |index| {
-                let mut device = null_mut();
-                let mut milliwatts = u32::MAX;
-                // SAFETY: As above. The handle is used only if the call succeeded.
-                let read = unsafe {
-                    (self.device_by_index)(index, &mut device) == 0
-                        && !device.is_null()
-                        && (self.power_usage)(device, &mut milliwatts) == 0
+        }
+
+        fn board(&self, index: u32) -> Board {
+            let mut device = null_mut();
+            // SAFETY: The session is initialized and the pointer is valid for writes.
+            let status = unsafe { (self.device_by_index)(index, &mut device) };
+            if status != 0 || device.is_null() {
+                return Board {
+                    address: None,
+                    watts: Err(reason(status)),
                 };
-                read.then_some(milliwatts)
-            })
+            }
+            let mut pci = PciInfo::default();
+            let mut milliwatts = u32::MAX;
+            // SAFETY: The handle is valid, and both outputs have the documented type.
+            let (located, status) = unsafe {
+                (
+                    (self.pci_info)(device, &mut pci) == 0,
+                    (self.power_usage)(device, &mut milliwatts),
+                )
+            };
+            Board {
+                address: address(pci.domain, pci.bus, pci.device).filter(|_| located),
+                watts: watts(status, milliwatts),
+            }
         }
     }
 
@@ -148,9 +235,18 @@ mod native {
 
     #[cfg(test)]
     mod tests {
+        use super::Nvml;
         use crate::WindowsCollector;
         use std::ptr;
-        use t3th3r_proto::v1::{Collector, Metric};
+        use t3th3r_proto::v2::{Collector, Metric, Reason};
+
+        #[test]
+        fn a_pc_without_the_library_says_so() {
+            match Nvml::open() {
+                Ok(session) => assert!(session.boards().is_ok()),
+                Err(reason) => assert_eq!(reason, Reason::NO_DRIVER),
+            }
+        }
 
         #[test]
         #[ignore = "requires an NVIDIA display driver"]
@@ -158,11 +254,12 @@ mod native {
             let collector = WindowsCollector::default();
             let mut sessions = Vec::new();
             for _ in 0..2 {
-                let power = collector.collect().metrics.gpu_power;
-                assert!(
-                    matches!(power, Metric::Measured { value, .. } if (0.5..5_000.0).contains(&value))
-                );
-                let session = collector.nvml.get().and_then(Option::as_ref);
+                let gpus = collector.collect().gpus;
+                assert!(gpus.iter().any(|gpu| matches!(
+                    gpu.metrics.board_power,
+                    Some(Metric::Measured { value, .. }) if (0.5..5_000.0).contains(&value)
+                )));
+                let session = collector.nvml.get().and_then(|nvml| nvml.as_ref().ok());
                 sessions.push(ptr::from_ref(session.expect("one session per run")));
             }
             assert_eq!(sessions[0], sessions[1]);
@@ -172,29 +269,84 @@ mod native {
 
 #[cfg(test)]
 mod tests {
-    use super::total_watts;
+    use super::*;
 
-    #[test]
-    fn power_is_the_sum_over_all_devices_in_watts() {
-        let readings = [8_253, 224_800, 0];
-        let read = |index: u32| Some(readings[index as usize]);
-        assert_eq!(total_watts(1, read), Some(8.253));
-        assert_eq!(total_watts(3, read), Some(233.053));
-        // The sum of two cards can pass the 32-bit range of one reading.
-        assert_eq!(total_watts(2, |_| Some(u32::MAX - 1)), Some(8_589_934.588));
+    fn board(bus: u32, watts: Result<f64, Reason>) -> Board {
+        Board {
+            address: address(0, bus, 0),
+            watts,
+        }
     }
 
     #[test]
-    fn one_device_without_a_reading_makes_the_sum_unknown() {
-        assert_eq!(total_watts(3, |index| (index != 1).then_some(9_000)), None);
-        assert_eq!(total_watts(2, |index| (index != 1).then_some(9_000)), None);
+    fn power_belongs_to_the_gpu_at_the_same_address() {
+        let at = |bus| Address::new(bus, 0, 0).unwrap();
+        let listed = [
+            board(1, Ok(8.25)),
+            board(2, Err(Reason::NOT_PRESENT)),
+            board(0x41, Ok(0.0)),
+        ];
+        assert_eq!(board_power(&listed, at(1)), Ok(8.25));
+        assert_eq!(board_power(&listed, at(2)), Err(Reason::NOT_PRESENT));
+        assert_eq!(board_power(&listed, at(0x41)), Ok(0.0));
+        // A GPU that NVML does not list.
+        assert_eq!(board_power(&listed, at(3)), Err(Reason::NOT_PRESENT));
+        assert_eq!(board_power(&[], at(1)), Err(Reason::NOT_PRESENT));
+        let other_function = Address::new(1, 0, 1).unwrap();
+        assert!(board_power(&listed, other_function).is_err());
+    }
+
+    #[test]
+    fn a_board_without_an_address_hides_only_the_gpu_that_is_missing() {
+        let at = |bus| Address::new(bus, 0, 0).unwrap();
+        let nameless = Board {
+            address: None,
+            watts: Ok(99.0),
+        };
+        let listed = [board(1, Ok(8.25)), nameless];
+        assert_eq!(board_power(&listed, at(1)), Ok(8.25));
+        assert_eq!(board_power(&listed, at(2)), Err(Reason::INCOMPLETE));
+        let twice = [board(1, Ok(8.25)), board(1, Ok(9.25))];
+        assert_eq!(board_power(&twice, at(1)), Err(Reason::READ_FAILED));
+    }
+
+    #[test]
+    fn an_address_has_the_pci_domain_of_the_key() {
+        assert_eq!(address(0, 0x41, 3), Address::new(0x41, 3, 0));
+        assert!(address(0, 0x41, 3).is_some());
+        assert_eq!(address(1, 0x41, 3), None);
+        assert_eq!(address(0, 0x100, 0), None);
+    }
+
+    #[test]
+    fn milliwatts_become_watts_and_a_failure_says_why() {
+        assert_eq!(watts(0, 8_253), Ok(8.253));
+        assert_eq!(watts(0, 0), Ok(0.0));
         // The value that a call leaves behind when it writes nothing.
-        assert_eq!(total_watts(1, |_| Some(u32::MAX)), None);
+        assert_eq!(watts(0, u32::MAX), Err(Reason::READ_FAILED));
+        for (status, expected) in [
+            (3, Reason::NOT_PRESENT),
+            (4, Reason::ACCESS_DENIED),
+            (9, Reason::NO_DRIVER),
+            (15, Reason::READ_FAILED),
+            (999, Reason::READ_FAILED),
+        ] {
+            assert_eq!(watts(status, 1_000), Err(expected), "{status}");
+        }
     }
 
     #[test]
-    fn no_device_is_not_zero_watts_and_a_broken_count_is_not_followed() {
-        assert_eq!(total_watts(0, |_| panic!("no device")), None);
-        assert_eq!(total_watts(u32::MAX, |_| panic!("too many devices")), None);
+    fn every_device_is_read_and_a_broken_count_is_not_followed() {
+        let list = |devices| {
+            let mut indexes = Vec::new();
+            let boards = boards(devices, |index| {
+                indexes.push(index);
+                board(index, Ok(1.0))
+            });
+            (boards.map(|boards| boards.len()), indexes)
+        };
+        assert_eq!(list(3), (Ok(3), vec![0, 1, 2]));
+        assert_eq!(list(0), (Ok(0), vec![]));
+        assert_eq!(list(u32::MAX), (Err(Reason::OUT_OF_RANGE), vec![]));
     }
 }

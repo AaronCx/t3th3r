@@ -2,6 +2,7 @@
 //! installed IOKit/IOReportTypes.h for IOReportElement and IOReportChannelType.
 
 use std::time::Duration;
+use t3th3r_proto::v2::Reason;
 
 pub(crate) const ELEMENT_BYTES: usize = 64;
 
@@ -22,6 +23,15 @@ impl Timebase {
         }
         let ns = u128::from(ticks) * u128::from(self.numer) / u128::from(self.denom);
         Some(Duration::from_nanos(ns.try_into().ok()?))
+    }
+
+    /// The time between two reads, if it is close enough to one second for a rate.
+    pub fn window(self, start: u64, end: u64) -> Result<Duration, Reason> {
+        let range = Duration::from_millis(750)..=Duration::from_millis(1500);
+        end.checked_sub(start)
+            .and_then(|ticks| self.duration(ticks))
+            .filter(|elapsed| range.contains(elapsed))
+            .ok_or(Reason::NO_WINDOW)
     }
 
     pub fn recent(self, observed: u64, timestamp: u64) -> bool {
@@ -51,10 +61,6 @@ pub(crate) fn identity(raw: &[u8], format: u8, count: usize) -> Option<[u8; 22]>
         && u16::from_le_bytes([header[18], header[19]]) != u16::MAX
         && usize::from(u16::from_le_bytes([header[20], header[21]])) == count)
         .then_some(*header)
-}
-
-pub(crate) fn in_range(elapsed: Duration) -> bool {
-    (Duration::from_millis(750)..=Duration::from_millis(1500)).contains(&elapsed)
 }
 
 #[test]

@@ -7,6 +7,9 @@ mod ioreport;
 #[cfg(target_os = "macos")]
 mod native;
 
+#[cfg(target_os = "macos")]
+mod registry;
+
 #[cfg(any(all(target_os = "macos", target_arch = "aarch64"), test))]
 mod report;
 
@@ -21,6 +24,8 @@ pub use native::MacosCollector;
 
 #[cfg(any(target_os = "macos", test))]
 use std::time::Duration;
+#[cfg(any(target_os = "macos", test))]
+use t3th3r_proto::v2::Reason;
 
 #[cfg(any(target_os = "macos", test))]
 fn pressure_level(flags: u32) -> Option<u64> {
@@ -58,9 +63,9 @@ fn cpu_percent(
     end: &[[u32; 4]],
     running: u32,
     elapsed: Duration,
-) -> Option<f64> {
+) -> Result<f64, Reason> {
     if start.len() != end.len() {
-        return None;
+        return Err(Reason::INCOMPLETE);
     }
     let (mut busy, mut total, mut counted) = (0, 0, 0);
     for (start, end) in start.iter().zip(end) {
@@ -76,13 +81,14 @@ fn cpu_percent(
     // ticks, but one that ran before can keep gaining idle ticks. More CPUs than
     // are running may therefore count, but fewer means that a counter is frozen.
     if counted < running {
-        return None;
+        return Err(Reason::INCOMPLETE);
     }
     // Rounding to whole ticks moves the total by about 1%. A larger gap means
     // that the counters do not describe this window.
     let expected = f64::from(counted) * TICKS_PER_SECOND * elapsed.as_secs_f64();
     (total > 0 && (total as f64 - expected).abs() <= expected * 0.05)
         .then(|| 100.0 * busy as f64 / total as f64)
+        .ok_or(Reason::READ_FAILED)
 }
 
 // Activity Monitor's Memory Used: installed RAM without free or file-backed
@@ -139,9 +145,9 @@ mod tests {
         let second = Duration::from_secs(1);
         let start = [[0; 4], [500; 4]];
         let end = [[12, 5, 80, 3], [500, 500, 600, 500]];
-        assert_eq!(cpu_percent(&start, &end, 2, second), Some(10.0));
-        assert_eq!(cpu_percent(&start[..1], &end[..1], 1, second), Some(20.0));
-        assert_eq!(cpu_percent(&start[1..], &end[1..], 1, second), Some(0.0));
+        assert_eq!(cpu_percent(&start, &end, 2, second), Ok(10.0));
+        assert_eq!(cpu_percent(&start[..1], &end[..1], 1, second), Ok(20.0));
+        assert_eq!(cpu_percent(&start[1..], &end[1..], 1, second), Ok(0.0));
     }
 
     #[test]
@@ -150,7 +156,7 @@ mod tests {
         let end = [[49, 0, 50, 0], [0, 0, 90, 0]];
         assert_eq!(
             cpu_percent(&start, &end, 2, Duration::from_secs(1)),
-            Some(25.0)
+            Ok(25.0)
         );
     }
 
@@ -165,13 +171,13 @@ mod tests {
             )
         };
         // Two CPUs at 100 ticks per second each.
-        assert_eq!(percent(50, 1000), Some(50.0));
-        assert!(percent(42, 1000).is_some());
-        assert!(percent(58, 1000).is_some());
-        assert_eq!(percent(38, 1000), None);
-        assert_eq!(percent(62, 1000), None);
-        assert_eq!(percent(50, 900), None);
-        assert_eq!(percent(50, 1100), None);
+        assert_eq!(percent(50, 1000), Ok(50.0));
+        assert!(percent(42, 1000).is_ok());
+        assert!(percent(58, 1000).is_ok());
+        assert_eq!(percent(38, 1000), Err(Reason::READ_FAILED));
+        assert_eq!(percent(62, 1000), Err(Reason::READ_FAILED));
+        assert_eq!(percent(50, 900), Err(Reason::READ_FAILED));
+        assert_eq!(percent(50, 1100), Err(Reason::READ_FAILED));
     }
 
     #[test]
@@ -179,9 +185,9 @@ mod tests {
         let second = Duration::from_secs(1);
         let start = [[0; 4], [7; 4]];
         let no_ticks = [[20, 0, 80, 0], [7; 4]];
-        assert_eq!(cpu_percent(&start, &no_ticks, 1, second), Some(20.0));
+        assert_eq!(cpu_percent(&start, &no_ticks, 1, second), Ok(20.0));
         let only_idle = [[20, 0, 80, 0], [7, 7, 107, 7]];
-        assert_eq!(cpu_percent(&start, &only_idle, 1, second), Some(10.0));
+        assert_eq!(cpu_percent(&start, &only_idle, 1, second), Ok(10.0));
     }
 
     #[test]
@@ -191,7 +197,11 @@ mod tests {
         for frozen in 0..=10 {
             let mut end = [[97, 7, 17, 7]; 10];
             end[..frozen].fill([7; 4]);
-            let expected = (frozen == 0).then_some(90.0);
+            let expected = if frozen == 0 {
+                Ok(90.0)
+            } else {
+                Err(Reason::INCOMPLETE)
+            };
             assert_eq!(cpu_percent(&start, &end, 10, second), expected);
         }
     }
@@ -201,13 +211,17 @@ mod tests {
         let second = Duration::from_secs(1);
         let start = [[100; 4]; 2];
         let end = [[120, 100, 180, 100]; 2];
-        assert_eq!(cpu_percent(&start, &end, 2, second), Some(20.0));
-        assert_eq!(cpu_percent(&start, &start, 2, second), None);
-        assert_eq!(cpu_percent(&start, &start, 2, Duration::ZERO), None);
-        assert_eq!(cpu_percent(&end, &start, 2, second), None);
-        assert_eq!(cpu_percent(&start, &end[..1], 2, second), None);
-        assert_eq!(cpu_percent(&start[..1], &end, 2, second), None);
-        assert_eq!(cpu_percent(&[], &[], 0, second), None);
+        assert_eq!(cpu_percent(&start, &end, 2, second), Ok(20.0));
+        for (start, end, running, elapsed, reason) in [
+            (&start[..], &start[..], 2, second, Reason::INCOMPLETE),
+            (&start, &start, 2, Duration::ZERO, Reason::INCOMPLETE),
+            (&end, &start, 2, second, Reason::READ_FAILED),
+            (&start, &end[..1], 2, second, Reason::INCOMPLETE),
+            (&start[..1], &end, 2, second, Reason::INCOMPLETE),
+            (&[], &[], 0, second, Reason::READ_FAILED),
+        ] {
+            assert_eq!(cpu_percent(start, end, running, elapsed), Err(reason));
+        }
     }
 
     #[test]

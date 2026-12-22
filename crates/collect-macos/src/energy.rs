@@ -2,8 +2,9 @@
 //! Its timestamps describe counter publication, independent of the other rails.
 //! The counters of the performance controller have no timestamps.
 
-use crate::report::{ELEMENT_BYTES, Timebase, identity, in_range, word};
+use crate::report::{ELEMENT_BYTES, Timebase, identity, word};
 use std::time::Duration;
+use t3th3r_proto::v2::Reason;
 
 // XNU kIOReportQuantityEnergy with SI exponent -9 (bias 127).
 pub(crate) const NANOJOULES: u64 = (3 << 56) | (118 << 32);
@@ -21,9 +22,11 @@ fn total(raw: &[u8], channel: [u64; 2]) -> Option<([u8; 22], u64)> {
 }
 
 // Preserve the integer delta before converting. A counter never runs back.
-fn gained(first: u64, last: u64) -> Option<f64> {
-    let delta = last.checked_sub(first)?;
-    (delta <= 1 << f64::MANTISSA_DIGITS).then_some(delta as f64)
+fn gained(first: u64, last: u64) -> Result<f64, Reason> {
+    last.checked_sub(first)
+        .filter(|&delta| delta <= 1 << f64::MANTISSA_DIGITS)
+        .map(|delta| delta as f64)
+        .ok_or(Reason::READ_FAILED)
 }
 
 pub(crate) struct GpuEnergy {
@@ -56,23 +59,16 @@ impl GpuEnergy {
         })
     }
 
-    pub fn watts(&self, end: &Self) -> Option<(f64, Duration)> {
+    pub fn watts(&self, end: &Self) -> Result<(f64, Duration), Reason> {
         if self.layout != end.layout || self.timebase != end.timebase {
-            return None;
+            return Err(Reason::READ_FAILED);
         }
-        let observed = self
-            .timebase
-            .duration(end.observed.checked_sub(self.observed)?)?;
-        let published = self
-            .timebase
-            .duration(end.published.checked_sub(self.published)?)?;
-        if !in_range(observed) || !in_range(published) {
-            return None;
-        }
+        let observed = self.timebase.window(self.observed, end.observed)?;
+        let published = self.timebase.window(self.published, end.published)?;
         // A stale timestamp cannot produce a zero. Both time and energy have
         // a nano scale.
         let energy = gained(self.nanojoules, end.nanojoules)?;
-        Some((energy / published.as_nanos() as f64, observed))
+        Ok((energy / published.as_nanos() as f64, observed))
     }
 }
 
@@ -119,12 +115,8 @@ impl ChipEnergy {
     /// These counters have neither a publication time nor a unit from macOS.
     /// So the CPU and the package must have moved, and the GPU counter must
     /// agree with the named one over the same window (`gpu_power`).
-    pub fn watts(&self, end: &Self, gpu_power: f64) -> Option<(ChipPower, Duration)> {
-        let elapsed = end.observed.checked_sub(self.observed)?;
-        let elapsed = self.timebase.duration(elapsed)?;
-        if !in_range(elapsed) {
-            return None;
-        }
+    pub fn watts(&self, end: &Self, gpu_power: f64) -> Result<(ChipPower, Duration), Reason> {
+        let elapsed = self.timebase.window(self.observed, end.observed)?;
         let mut watts = [0.0; 4];
         for (n, value) in watts.iter_mut().enumerate() {
             let energy = gained(self.nanojoules[n], end.nanojoules[n])?;
@@ -134,8 +126,13 @@ impl ChipEnergy {
         let agrees = (gpu - gpu_power).abs() <= gpu.max(gpu_power) * 0.25 + EDGE_WATTS;
         // The CPU and package totals refresh together, the others do not.
         let covers = cpu > 0.0 && package >= cpu && package + EDGE_WATTS >= cpu + gpu + ane;
-        let possible = PACKAGE_WATTS.contains(&package);
-        (agrees && covers && possible).then_some((ChipPower { cpu, ane, package }, elapsed))
+        if !agrees || !covers {
+            return Err(Reason::READ_FAILED);
+        }
+        if !PACKAGE_WATTS.contains(&package) {
+            return Err(Reason::OUT_OF_RANGE);
+        }
+        Ok((ChipPower { cpu, ane, package }, elapsed))
     }
 }
 
@@ -177,16 +174,18 @@ mod tests {
             2 * SECOND,
         )
         .unwrap();
-        assert_eq!(first.watts(&last), Some((2.0, Duration::from_secs(1))));
+        assert_eq!(first.watts(&last), Ok((2.0, Duration::from_secs(1))));
         assert_eq!(first.watts(&reading(2 * SECOND, baseline)).unwrap().0, 0.0);
         assert_eq!(
             first.watts(&reading(2 * SECOND, baseline + 1)).unwrap().0,
             1e-9
         );
-        assert!(first.watts(&first).is_none());
-        assert!(last.watts(&first).is_none());
-        assert!(first.watts(&reading(2 * SECOND, baseline - 1)).is_none());
-        assert!(first.watts(&reading(2 * SECOND, i64::MAX as u64)).is_none());
+        assert_eq!(first.watts(&first), Err(Reason::NO_WINDOW));
+        assert_eq!(last.watts(&first), Err(Reason::NO_WINDOW));
+        for counter in [baseline - 1, i64::MAX as u64] {
+            let end = reading(2 * SECOND, counter);
+            assert_eq!(first.watts(&end), Err(Reason::READ_FAILED));
+        }
     }
 
     #[test]
@@ -200,13 +199,15 @@ mod tests {
         assert!(read(SECOND, 2 * SECOND).is_none());
         let a = reading(SECOND, 500);
         for elapsed in [0, 17_999_999, 36_000_001, 2 * SECOND] {
-            assert!(a.watts(&reading(SECOND + elapsed, 10_000)).is_none());
+            let end = reading(SECOND + elapsed, 10_000);
+            assert_eq!(a.watts(&end), Err(Reason::NO_WINDOW));
         }
         for elapsed in [18_000_000, 36_000_000] {
-            assert!(a.watts(&reading(SECOND + elapsed, 10_000)).is_some());
+            assert!(a.watts(&reading(SECOND + elapsed, 10_000)).is_ok());
         }
         let slow = read(SECOND, SECOND + 480_000).unwrap();
-        assert!(slow.watts(&reading(SECOND + 36_000_001, 50)).is_none());
+        let end = reading(SECOND + 36_000_001, 50);
+        assert_eq!(slow.watts(&end), Err(Reason::NO_WINDOW));
     }
 
     #[test]
@@ -234,10 +235,10 @@ mod tests {
         let first = reading(SECOND, 0);
         let mut last = reading(2 * SECOND, 1_000_000_000);
         last.layout[0] += 1;
-        assert!(first.watts(&last).is_none());
+        assert_eq!(first.watts(&last), Err(Reason::READ_FAILED));
         last.layout[0] -= 1;
         last.timebase.denom += 1;
-        assert!(first.watts(&last).is_none());
+        assert_eq!(first.watts(&last), Err(Reason::READ_FAILED));
     }
 
     const CHIP: [[u64; 2]; 4] = [[5, 10], [5, 11], [5, 12], [5, 13]];
@@ -258,34 +259,34 @@ mod tests {
     }
 
     // One second in which the counters gain these milliwatt seconds.
-    fn chip_watts(gained: [u64; 4], gpu_power: f64) -> Option<[f64; 3]> {
+    fn chip_watts(gained: [u64; 4], gpu_power: f64) -> Result<[f64; 3], Reason> {
         let start = [7 << 50, 3, 0, 9 << 40];
         let end = std::array::from_fn(|n| start[n] + gained[n] * 1_000_000);
         let (power, elapsed) = chip(SECOND, start).watts(&chip(2 * SECOND, end), gpu_power)?;
         assert_eq!(elapsed, Duration::from_secs(1));
-        Some([power.cpu, power.ane, power.package])
+        Ok([power.cpu, power.ane, power.package])
     }
 
     #[test]
     fn chip_power_is_energy_over_the_time_between_the_two_reads() {
         let watts = chip_watts([6500, 2000, 1250, 11_000], 2.0);
-        assert_eq!(watts, Some([6.5, 1.25, 11.0]));
+        assert_eq!(watts, Ok([6.5, 1.25, 11.0]));
         // An idle Neural Engine reads zero while the others move.
         let idle = chip_watts([40, 0, 0, 90], 0.0);
-        assert_eq!(idle, Some([0.04, 0.0, 0.09]));
+        assert_eq!(idle, Ok([0.04, 0.0, 0.09]));
         let half = [SECOND + 18_000_000, SECOND + 36_000_000].map(|end| {
             let last = chip(end, [3_000_000_000, 0, 0, 6_000_000_000]);
-            chip(SECOND, [0; 4]).watts(&last, 0.0).unwrap().0.cpu
+            chip(SECOND, [0; 4]).watts(&last, 0.0).ok().unwrap().0.cpu
         });
         assert_eq!(half, [4.0, 2.0]);
     }
 
     #[test]
     fn a_frozen_cpu_or_package_counter_is_not_a_zero() {
-        assert!(chip_watts([0; 4], 0.0).is_none());
-        assert!(chip_watts([0, 100, 0, 900], 0.1).is_none());
-        assert!(chip_watts([300, 100, 0, 0], 0.1).is_none());
-        assert!(chip_watts([300, 0, 0, 9000], 4.0).is_none());
+        assert_eq!(chip_watts([0; 4], 0.0), Err(Reason::READ_FAILED));
+        assert_eq!(chip_watts([0, 100, 0, 900], 0.1), Err(Reason::READ_FAILED));
+        assert_eq!(chip_watts([300, 100, 0, 0], 0.1), Err(Reason::READ_FAILED));
+        assert_eq!(chip_watts([300, 0, 0, 9000], 4.0), Err(Reason::READ_FAILED));
     }
 
     #[test]
@@ -298,7 +299,7 @@ mod tests {
             (10_000, 13.9),
             (13_900, 10.0),
         ] {
-            assert!(chip_watts([6000, gpu, 0, 30_000], known).is_some());
+            assert!(chip_watts([6000, gpu, 0, 30_000], known).is_ok());
         }
         // Another counter in its place, or millijoules read as nanojoules.
         for (gpu, known) in [
@@ -308,50 +309,67 @@ mod tests {
             (14_100, 10.0),
             (670, 0.0),
         ] {
-            assert!(chip_watts([6000, gpu, 0, 30_000], known).is_none());
+            assert_eq!(
+                chip_watts([6000, gpu, 0, 30_000], known),
+                Err(Reason::READ_FAILED)
+            );
         }
-        assert!(chip_watts([6000, 0, 0, 30_000], f64::NAN).is_none());
+        assert_eq!(
+            chip_watts([6000, 0, 0, 30_000], f64::NAN),
+            Err(Reason::READ_FAILED)
+        );
     }
 
     #[test]
     fn package_power_must_be_possible_for_the_chip() {
         let watts = |cpu: u64, package: u64| {
             let end = chip(2 * SECOND, [cpu, 0, 0, package]);
-            chip(SECOND, [0; 4]).watts(&end, 0.0).is_some()
+            chip(SECOND, [0; 4]).watts(&end, 0.0).err()
         };
         // In nanojoules over one second, so 1,000,000 are 1 mW.
-        assert!(watts(5_000_000, 10_000_000));
-        assert!(watts(100_000_000_000, 200_000_000_000));
+        assert_eq!(watts(5_000_000, 10_000_000), None);
+        assert_eq!(watts(100_000_000_000, 200_000_000_000), None);
         // Millijoules read as nanojoules while the GPU is idle.
-        assert!(!watts(6_500, 11_000));
-        assert!(!watts(5_000_000, 9_999_999));
+        assert_eq!(watts(6_500, 11_000), Some(Reason::OUT_OF_RANGE));
+        assert_eq!(watts(5_000_000, 9_999_999), Some(Reason::OUT_OF_RANGE));
         // A counter that stood still for a minute and then caught up.
-        assert!(!watts(600_000_000_000, 720_000_000_000));
-        assert!(!watts(100_000_000_000, 200_000_000_001));
+        assert_eq!(
+            watts(600_000_000_000, 720_000_000_000),
+            Some(Reason::OUT_OF_RANGE)
+        );
+        assert_eq!(
+            watts(100_000_000_000, 200_000_000_001),
+            Some(Reason::OUT_OF_RANGE)
+        );
     }
 
     #[test]
     fn package_power_covers_its_parts() {
-        assert!(chip_watts([6000, 5000, 1000, 11_600], 5.0).is_some());
-        assert!(chip_watts([6000, 5000, 1000, 11_400], 5.0).is_none());
-        assert!(chip_watts([6000, 0, 0, 5999], 0.0).is_none());
+        assert!(chip_watts([6000, 5000, 1000, 11_600], 5.0).is_ok());
+        assert_eq!(
+            chip_watts([6000, 5000, 1000, 11_400], 5.0),
+            Err(Reason::READ_FAILED)
+        );
+        assert_eq!(
+            chip_watts([6000, 0, 0, 5999], 0.0),
+            Err(Reason::READ_FAILED)
+        );
     }
 
     #[test]
     fn chip_energy_rejects_bad_intervals_resets_and_other_counters() {
         let first = chip(SECOND, [500; 4]);
         for end in [SECOND, SECOND + 17_999_999, SECOND + 36_000_001] {
-            assert!(first.watts(&chip(end, [900; 4]), 0.0).is_none());
+            let refused = first.watts(&chip(end, [900; 4]), 0.0).err();
+            assert_eq!(refused, Some(Reason::NO_WINDOW));
         }
-        assert!(
-            chip(2 * SECOND, [500; 4])
-                .watts(&chip(SECOND, [900; 4]), 0.0)
-                .is_none()
-        );
+        let backwards = chip(2 * SECOND, [500; 4]).watts(&chip(SECOND, [900; 4]), 0.0);
+        assert_eq!(backwards.err(), Some(Reason::NO_WINDOW));
         for n in 0..4 {
             let mut reset = [9_000_000; 4];
             reset[n] = 499;
-            assert!(first.watts(&chip(2 * SECOND, reset), 0.0).is_none());
+            let refused = first.watts(&chip(2 * SECOND, reset), 0.0).err();
+            assert_eq!(refused, Some(Reason::READ_FAILED));
 
             let decode = |raw: &_| ChipEnergy::decode(raw, CHIP, CLOCK, SECOND);
             let good = chip_elements([5; 4]);

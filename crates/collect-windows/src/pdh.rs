@@ -1,7 +1,10 @@
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use t3th3r_proto::v1::{Metric, Metrics, SAMPLE_INTERVAL, SampleWindow, Source, Unit, unix_ms};
+use t3th3r_proto::v2::{
+    Metric, Metrics, Reason, SAMPLE_INTERVAL, SampleWindow, Source, Unit, unix_ms,
+};
 
+use crate::gpu::{Adapter, PerGpu};
 use crate::metric;
 use crate::power::ProcessorWatts;
 
@@ -56,82 +59,143 @@ impl Sample {
     }
 }
 
+/// The reason behind an error code from pdhmsg.h.
+pub(super) fn reason(status: u32) -> Reason {
+    const NO_OBJECT: u32 = 0xC000_0BB8;
+    const NO_COUNTER: u32 = 0xC000_0BB9;
+    const ACCESS_DENIED: u32 = 0xC000_0BDB;
+    match status {
+        NO_OBJECT | NO_COUNTER => Reason::NOT_PRESENT,
+        ACCESS_DENIED => Reason::ACCESS_DENIED,
+        _ => Reason::READ_FAILED,
+    }
+}
+
 pub(super) trait Counter<T> {
     fn collect(&self) -> Option<Sample>;
-    fn read(&self) -> Option<T>;
+    fn read(&self) -> Result<T, Reason>;
 }
 
-fn start<T, C: Counter<T>>(counter: Option<&C>) -> Option<(&C, Sample)> {
+/// A value and the window that it covers.
+type Rate<T> = Result<(T, SampleWindow), Reason>;
+
+fn start<T, C: Counter<T>>(counter: Result<&C, Reason>) -> Result<(&C, Sample), Reason> {
     let counter = counter?;
-    Some((counter, counter.collect()?))
+    Ok((counter, counter.collect().ok_or(Reason::NO_WINDOW)?))
 }
 
-fn over<T>(
-    start: Option<(&impl Counter<T>, Sample)>,
-    end: Option<Sample>,
-) -> Option<(T, SampleWindow)> {
+fn end<T, C: Counter<T>>(start: &Result<(&C, Sample), Reason>) -> Option<Sample> {
+    start.as_ref().ok()?.0.collect()
+}
+
+fn over<T>(start: Result<(&impl Counter<T>, Sample), Reason>, end: Option<Sample>) -> Rate<T> {
     let (counter, start) = start?;
-    let window = end?.window_since(&start)?;
-    Some((counter.read()?, window))
+    let window = end.and_then(|end| end.window_since(&start));
+    let window = window.ok_or(Reason::NO_WINDOW)?;
+    Ok((counter.read()?, window))
 }
 
-fn rate(start: Option<(&impl Counter<f64>, Sample)>, end: Option<Sample>) -> Metric<f64> {
-    match over(start, end) {
-        Some((value, window)) => {
-            Metric::measured_over(value, Unit::Percent, Source::WindowsPdh, window)
-        }
-        None => Metric::unavailable(Unit::Percent, Source::WindowsPdh, unix_ms()),
+/// One part of a reading, over the same window.
+fn part<T, U>(rate: &Rate<T>, pick: impl FnOnce(&T) -> Result<U, Reason>) -> Rate<U> {
+    match rate {
+        Ok((value, window)) => Ok((pick(value)?, *window)),
+        Err(reason) => Err(reason.clone()),
     }
 }
 
-fn watts(value: Option<f64>, window: Option<SampleWindow>) -> Metric<f64> {
-    match value.zip(window) {
-        Some((value, window)) => {
-            Metric::estimated_over(value, Unit::Watts, Source::WindowsPdh, window)
+fn percent(rate: Rate<f64>) -> Metric<f64> {
+    match rate {
+        Ok((value, window)) => {
+            Metric::measured_over(value, Unit::Percent, Source::WINDOWS_PDH, window)
         }
-        None => Metric::unavailable(Unit::Watts, Source::WindowsPdh, unix_ms()),
+        Err(reason) => Metric::unavailable(Unit::Percent, Source::WINDOWS_PDH, unix_ms(), reason),
     }
+}
+
+fn watts(rate: Rate<f64>) -> Metric<f64> {
+    match rate {
+        Ok((value, window)) => {
+            Metric::estimated_over(value, Unit::Watts, Source::WINDOWS_PDH, window)
+        }
+        Err(reason) => Metric::unavailable(Unit::Watts, Source::WINDOWS_PDH, unix_ms(), reason),
+    }
+}
+
+/// What the counters say about the GPUs. Each counter covers all of them, so
+/// they share one window and one time.
+pub(super) struct GpuCounters {
+    pub usage: Rate<PerGpu<f64>>,
+    pub memory: Result<PerGpu<u64>, Reason>,
+    pub memory_at_ms: u64,
+}
+
+impl GpuCounters {
+    pub(super) fn usage(&self, adapter: Adapter) -> Metric<f64> {
+        percent(part(&self.usage, |gpus| of(gpus, adapter)))
+    }
+
+    pub(super) fn memory(&self, adapter: Adapter) -> Metric<u64> {
+        let gpus = self.memory.as_ref().map_err(Reason::clone);
+        metric(
+            gpus.and_then(|gpus| of(gpus, adapter)),
+            Unit::Bytes,
+            Source::WINDOWS_PDH,
+            self.memory_at_ms,
+        )
+    }
+}
+
+fn of<T: Clone>(gpus: &PerGpu<T>, adapter: Adapter) -> Result<T, Reason> {
+    gpus.get(&adapter)
+        .cloned()
+        .unwrap_or(Err(Reason::INCOMPLETE))
 }
 
 pub(super) fn collect(
     metrics: &mut Metrics,
-    cpu: Option<&impl Counter<f64>>,
-    gpu: Option<&impl Counter<f64>>,
-    processor: Option<&impl Counter<ProcessorWatts>>,
-    dedicated: Option<&impl Counter<u64>>,
+    cpu: Result<&impl Counter<f64>, Reason>,
+    gpu: Result<&impl Counter<PerGpu<f64>>, Reason>,
+    processor: Result<&impl Counter<ProcessorWatts>, Reason>,
+    dedicated: Result<&impl Counter<PerGpu<u64>>, Reason>,
     wait: impl FnOnce(Duration),
-) {
+) -> GpuCounters {
+    let has_processor = processor.is_ok();
     let cpu_start = start(cpu);
     let gpu_start = start(gpu);
     // The time of this refresh is part of the CPU and GPU windows.
     let begun = Instant::now();
     let processor_start = start(processor);
-    let spent = processor.map_or(Duration::ZERO, |_| begun.elapsed());
-    if cpu_start.is_some() || gpu_start.is_some() {
+    let spent = if has_processor {
+        begun.elapsed()
+    } else {
+        Duration::ZERO
+    };
+    if cpu_start.is_ok() || gpu_start.is_ok() {
         wait(SAMPLE_INTERVAL.saturating_sub(spent));
-    } else if processor_start.is_some() {
+    } else if processor_start.is_ok() {
         wait(SAMPLE_INTERVAL);
     }
-    let cpu_end = cpu_start
-        .as_ref()
-        .and_then(|(counter, _)| counter.collect());
-    let gpu_end = gpu_start
-        .as_ref()
-        .and_then(|(counter, _)| counter.collect());
-    let dedicated_reading = dedicated.and_then(|counter| Some((counter, counter.collect()?.at_ms)));
+    let cpu_end = end(&cpu_start);
+    let gpu_end = end(&gpu_start);
+    let dedicated = dedicated.and_then(|counter| {
+        let sample = counter.collect().ok_or(Reason::READ_FAILED)?;
+        Ok((counter, sample.at_ms))
+    });
     // Last, so that a slow energy meter delays no other counter.
-    let processor_end = processor_start
+    let processor_end = end(&processor_start);
+    metrics.cpu_usage = Some(percent(over(cpu_start, cpu_end)));
+    let usage = over(gpu_start, gpu_end);
+    let power = over(processor_start, processor_end);
+    metrics.processor_power = Some(watts(part(&power, |power| power.package.clone())));
+    metrics.cpu_power = Some(watts(part(&power, |power| power.cores.clone())));
+    let memory_at_ms = dedicated
         .as_ref()
-        .and_then(|(counter, _)| counter.collect());
-    metrics.cpu_usage = rate(cpu_start, cpu_end);
-    metrics.gpu_usage = rate(gpu_start, gpu_end);
-    let (power, window) = over(processor_start, processor_end).unzip();
-    metrics.package_power = watts(power.and_then(|power| power.package), window);
-    metrics.cpu_power = watts(power.and_then(|power| power.cores), window);
-    metrics.gpu_memory_used = match dedicated_reading {
-        Some((counter, at_ms)) => metric(counter.read(), Unit::Bytes, Source::WindowsPdh, at_ms),
-        None => Metric::unavailable(Unit::Bytes, Source::WindowsPdh, unix_ms()),
-    };
+        .map_or_else(|_| unix_ms(), |(_, at_ms)| *at_ms);
+    GpuCounters {
+        usage,
+        memory: dedicated.and_then(|(counter, _)| counter.read()),
+        memory_at_ms,
+    }
 }
 
 #[cfg(test)]
@@ -141,7 +205,17 @@ mod tests {
 
     use super::*;
 
-    const NO_METER: Option<&SyntheticCounter<ProcessorWatts>> = None;
+    const NO_METER: Result<&SyntheticCounter<ProcessorWatts>, Reason> = Err(Reason::NOT_PRESENT);
+    const NO_GPU: Result<&SyntheticCounter<PerGpu<f64>>, Reason> = Err(Reason::NOT_PRESENT);
+    const NO_MEMORY: Result<&SyntheticCounter<PerGpu<u64>>, Reason> = Err(Reason::NOT_PRESENT);
+    const GPU: Adapter = Adapter {
+        luid: 1,
+        physical_index: 0,
+    };
+
+    fn one<T>(value: T) -> PerGpu<T> {
+        [(GPU, Ok(value))].into()
+    }
 
     struct SyntheticCounter<T> {
         samples: RefCell<VecDeque<Option<Sample>>>,
@@ -159,15 +233,15 @@ mod tests {
         }
     }
 
-    impl<T: Copy> Counter<T> for SyntheticCounter<T> {
+    impl<T: Clone> Counter<T> for SyntheticCounter<T> {
         fn collect(&self) -> Option<Sample> {
             self.samples.borrow_mut().pop_front().unwrap()
         }
 
-        fn read(&self) -> Option<T> {
+        fn read(&self) -> Result<T, Reason> {
             assert!(self.samples.borrow().is_empty());
             self.reads.set(self.reads.get() + 1);
-            Some(self.value)
+            Ok(self.value.clone())
         }
     }
 
@@ -193,30 +267,22 @@ mod tests {
         )
     }
 
-    fn assert_rate(reading: &Metric<f64>, expected_value: f64, start_ms: u64, end_ms: u64) {
-        assert!(
-            matches!(
-                reading,
-                Metric::Measured {
-                    value,
-                    unit: Unit::Percent,
-                    source: Source::WindowsPdh,
-                    observed_at_unix_ms,
-                    window_start_unix_ms: Some(window_start_unix_ms),
-                } if *value == expected_value && *window_start_unix_ms == start_ms && *observed_at_unix_ms == end_ms
-            ),
-            "{reading:?}"
-        );
+    fn window(start_ms: u64, end_ms: u64) -> SampleWindow {
+        SampleWindow::new(start_ms, end_ms, Duration::from_millis(end_ms - start_ms)).unwrap()
     }
 
-    fn assert_unavailable<T: std::fmt::Debug>(reading: &Metric<T>) {
+    fn assert_rate(reading: &Metric<f64>, value: f64, start_ms: u64, end_ms: u64) {
+        let (unit, source) = (Unit::Percent, Source::WINDOWS_PDH);
+        let expected = Metric::measured_over(value, unit, source, window(start_ms, end_ms));
+        assert_eq!(*reading, expected);
+    }
+
+    fn assert_unavailable<T: std::fmt::Debug>(reading: &Metric<T>, expected: Reason) {
         assert!(
             matches!(
                 reading,
-                Metric::Unavailable {
-                    source: Source::WindowsPdh,
-                    ..
-                }
+                Metric::Unavailable { source, reason, .. }
+                    if *source == Source::WINDOWS_PDH && *reason == expected
             ),
             "{reading:?}"
         );
@@ -235,22 +301,27 @@ mod tests {
                 bracket(utc - half, utc + half, mono - half, mono + half)
             };
             let cpu = SyntheticCounter::new([refresh(0, 1), refresh(1_000, 2)], 47.0);
-            let gpu = SyntheticCounter::new([refresh(8, 2), refresh(1_008, 3)], 83.0);
-            let dedicated = SyntheticCounter::new([refresh(1_020, 4)], 8192);
+            let gpu = SyntheticCounter::new([refresh(8, 2), refresh(1_008, 3)], one(83.0));
+            let dedicated = SyntheticCounter::new([refresh(1_020, 4)], one(8192));
             let mut metrics = Metrics::default();
-            collect(
+            let gpus = collect(
                 &mut metrics,
-                Some(&cpu),
-                Some(&gpu),
+                Ok(&cpu),
+                Ok(&gpu),
                 NO_METER,
-                Some(&dedicated),
+                Ok(&dedicated),
                 |_| {},
             );
 
-            assert_rate(&metrics.cpu_usage, 47.0, base, base + 1_000);
-            assert_rate(&metrics.gpu_usage, 83.0, base + 8, base + 1_008);
+            assert_rate(
+                metrics.cpu_usage.as_ref().unwrap(),
+                47.0,
+                base,
+                base + 1_000,
+            );
+            assert_rate(&gpus.usage(GPU), 83.0, base + 8, base + 1_008);
             assert!(matches!(
-                metrics.gpu_memory_used,
+                gpus.memory(GPU),
                 Metric::Measured {
                     observed_at_unix_ms,
                     window_start_unix_ms: None,
@@ -316,17 +387,18 @@ mod tests {
         let now = Instant::now();
         let at = |ms| now + Duration::from_millis(ms);
         let cpu = SyntheticCounter::new([sample(1_000, at(0)), sample(2_030, at(1_030))], 47.0);
-        let gpu = SyntheticCounter::new([sample(1_030, at(30)), sample(2_330, at(1_330))], 83.0);
-        let dedicated = SyntheticCounter::new([sample(2_380, at(1_380))], 8192);
+        let gpu =
+            SyntheticCounter::new([sample(1_030, at(30)), sample(2_330, at(1_330))], one(83.0));
+        let dedicated = SyntheticCounter::new([sample(2_380, at(1_380))], one(8192));
         let mut metrics = Metrics::default();
         let mut waits = 0;
 
-        collect(
+        let gpus = collect(
             &mut metrics,
-            Some(&cpu),
-            Some(&gpu),
+            Ok(&cpu),
+            Ok(&gpu),
             NO_METER,
-            Some(&dedicated),
+            Ok(&dedicated),
             |duration| {
                 waits += 1;
                 assert_eq!(duration, Duration::from_secs(1));
@@ -337,18 +409,10 @@ mod tests {
         );
 
         assert_eq!(waits, 1);
-        assert_rate(&metrics.cpu_usage, 47.0, 1_000, 2_030);
-        assert_rate(&metrics.gpu_usage, 83.0, 1_030, 2_330);
-        assert!(matches!(
-            metrics.gpu_memory_used,
-            Metric::Measured {
-                value: 8192,
-                unit: Unit::Bytes,
-                source: Source::WindowsPdh,
-                observed_at_unix_ms: 2_380,
-                window_start_unix_ms: None,
-            }
-        ));
+        assert_rate(metrics.cpu_usage.as_ref().unwrap(), 47.0, 1_000, 2_030);
+        assert_rate(&gpus.usage(GPU), 83.0, 1_030, 2_330);
+        let expected = Metric::measured(8192, Unit::Bytes, Source::WINDOWS_PDH, 2_380);
+        assert_eq!(gpus.memory(GPU), expected);
     }
 
     #[test]
@@ -358,22 +422,23 @@ mod tests {
         let invalid = UNIX_EPOCH - Duration::from_millis(1);
         let cpu = SyntheticCounter::new([bracket(invalid, invalid, now, now)], 47.0);
         // The GPU refresh finished 300 ms later than its wall timestamp indicates.
-        let gpu = SyntheticCounter::new([sample(1_000, at(0)), sample(2_000, at(1_300))], 83.0);
-        let dedicated = SyntheticCounter::new([sample(0, at(1_300))], 8192);
+        let gpu =
+            SyntheticCounter::new([sample(1_000, at(0)), sample(2_000, at(1_300))], one(83.0));
+        let dedicated = SyntheticCounter::new([sample(0, at(1_300))], one(8192));
         let mut metrics = Metrics::default();
 
-        collect(
+        let gpus = collect(
             &mut metrics,
-            Some(&cpu),
-            Some(&gpu),
+            Ok(&cpu),
+            Ok(&gpu),
             NO_METER,
-            Some(&dedicated),
+            Ok(&dedicated),
             |_| {},
         );
 
-        assert_unavailable(&metrics.cpu_usage);
-        assert_unavailable(&metrics.gpu_usage);
-        assert_unavailable(&metrics.gpu_memory_used);
+        assert_unavailable(metrics.cpu_usage.as_ref().unwrap(), Reason::NO_WINDOW);
+        assert_unavailable(&gpus.usage(GPU), Reason::NO_WINDOW);
+        assert_unavailable(&gpus.memory(GPU), Reason::READ_FAILED);
         assert_eq!(
             [cpu.reads.get(), gpu.reads.get(), dedicated.reads.get()],
             [0, 0, 0]
@@ -386,22 +451,22 @@ mod tests {
         let end = now + Duration::from_secs(1);
         let failed = || Sample::capture(|| 1, || UNIX_EPOCH + Duration::from_secs(2), || end);
         let cpu = SyntheticCounter::new([sample(1_000, now), sample(2_000, end)], 47.0);
-        let gpu = SyntheticCounter::new([sample(1_000, now), failed()], 83.0);
-        let dedicated = SyntheticCounter::new([failed()], 8192);
+        let gpu = SyntheticCounter::new([sample(1_000, now), failed()], one(83.0));
+        let dedicated = SyntheticCounter::new([failed()], one(8192));
         let mut metrics = Metrics::default();
 
-        collect(
+        let gpus = collect(
             &mut metrics,
-            Some(&cpu),
-            Some(&gpu),
+            Ok(&cpu),
+            Ok(&gpu),
             NO_METER,
-            Some(&dedicated),
+            Ok(&dedicated),
             |_| {},
         );
 
-        assert_rate(&metrics.cpu_usage, 47.0, 1_000, 2_000);
-        assert_unavailable(&metrics.gpu_usage);
-        assert_unavailable(&metrics.gpu_memory_used);
+        assert_rate(metrics.cpu_usage.as_ref().unwrap(), 47.0, 1_000, 2_000);
+        assert_unavailable(&gpus.usage(GPU), Reason::NO_WINDOW);
+        assert_unavailable(&gpus.memory(GPU), Reason::READ_FAILED);
         assert_eq!(
             [cpu.reads.get(), gpu.reads.get(), dedicated.reads.get()],
             [1, 0, 0]
@@ -414,53 +479,61 @@ mod tests {
         let at = |ms| now + Duration::from_millis(ms);
         let meter = |end| {
             let power = ProcessorWatts {
-                package: Some(38.25),
-                cores: None,
+                package: Ok(38.25),
+                cores: Err(Reason::INCOMPLETE),
             };
             SyntheticCounter::new([sample(1_010, at(10)), end], power)
         };
         let cpu = || SyntheticCounter::new([sample(1_000, at(0)), sample(2_000, at(1_000))], 47.0);
-        let none: Option<&SyntheticCounter<f64>> = None;
-        let bytes: Option<&SyntheticCounter<u64>> = None;
+        let no_cpu: Result<&SyntheticCounter<f64>, Reason> = Err(Reason::NOT_PRESENT);
         let mut metrics = Metrics::default();
 
         let good = meter(sample(2_020, at(1_020)));
-        collect(&mut metrics, Some(&cpu()), none, Some(&good), bytes, |_| {});
-        assert!(matches!(
-            metrics.package_power,
-            Metric::Estimated {
-                value: 38.25,
-                unit: Unit::Watts,
-                source: Source::WindowsPdh,
-                observed_at_unix_ms: 2_020,
-                window_start_unix_ms: Some(1_010),
-            }
-        ));
-        assert_unavailable(&metrics.cpu_power);
+        collect(
+            &mut metrics,
+            Ok(&cpu()),
+            NO_GPU,
+            Ok(&good),
+            NO_MEMORY,
+            |_| {},
+        );
+        let (unit, source) = (Unit::Watts, Source::WINDOWS_PDH);
+        let expected = Metric::estimated_over(38.25, unit, source, window(1_010, 2_020));
+        assert_eq!(metrics.processor_power, Some(expected));
+        assert_unavailable(metrics.cpu_power.as_ref().unwrap(), Reason::INCOMPLETE);
 
         // A failed second refresh hides both values but not the CPU usage.
         let failed = meter(None);
         collect(
             &mut metrics,
-            Some(&cpu()),
-            none,
-            Some(&failed),
-            bytes,
+            Ok(&cpu()),
+            NO_GPU,
+            Ok(&failed),
+            NO_MEMORY,
             |_| {},
         );
-        assert_unavailable(&metrics.package_power);
-        assert_unavailable(&metrics.cpu_power);
+        for power in [&metrics.processor_power, &metrics.cpu_power] {
+            assert_unavailable(power.as_ref().unwrap(), Reason::NO_WINDOW);
+        }
         assert_eq!(failed.reads.get(), 0);
-        assert_rate(&metrics.cpu_usage, 47.0, 1_000, 2_000);
+        assert_rate(metrics.cpu_usage.as_ref().unwrap(), 47.0, 1_000, 2_000);
 
         // The meter alone still gets its full window.
         let alone = meter(sample(2_020, at(1_020)));
         let mut waited = Duration::ZERO;
-        collect(&mut metrics, none, none, Some(&alone), bytes, |time| {
-            waited = time
-        });
+        collect(
+            &mut metrics,
+            no_cpu,
+            NO_GPU,
+            Ok(&alone),
+            NO_MEMORY,
+            |time| waited = time,
+        );
         assert_eq!(waited, SAMPLE_INTERVAL);
-        assert!(matches!(metrics.package_power, Metric::Estimated { .. }));
+        assert!(matches!(
+            metrics.processor_power,
+            Some(Metric::Estimated { .. })
+        ));
     }
 
     #[test]
@@ -471,22 +544,20 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(40));
                 None
             }
-            fn read(&self) -> Option<ProcessorWatts> {
-                None
+            fn read(&self) -> Result<ProcessorWatts, Reason> {
+                panic!("no refresh")
             }
         }
         let now = Instant::now();
         let later = now + Duration::from_secs(1);
         let cpu = SyntheticCounter::new([sample(1_000, now), sample(2_000, later)], 47.0);
-        let none: Option<&SyntheticCounter<f64>> = None;
-        let bytes: Option<&SyntheticCounter<u64>> = None;
         let mut waited = Duration::MAX;
         collect(
             &mut Metrics::default(),
-            Some(&cpu),
-            none,
-            Some(&SlowMeter),
-            bytes,
+            Ok(&cpu),
+            NO_GPU,
+            Ok(&SlowMeter),
+            NO_MEMORY,
             |time| waited = time,
         );
         assert!(waited <= Duration::from_millis(960), "{waited:?}");
@@ -496,25 +567,25 @@ mod tests {
     fn processor_power_is_refreshed_last() {
         let order = RefCell::new(Vec::new());
         struct Logged<'a, T>(&'a RefCell<Vec<&'static str>>, &'static str, T);
-        impl<T: Copy> Counter<T> for Logged<'_, T> {
+        impl<T: Clone> Counter<T> for Logged<'_, T> {
             fn collect(&self) -> Option<Sample> {
                 self.0.borrow_mut().push(self.1);
                 sample(1_000, Instant::now())
             }
-            fn read(&self) -> Option<T> {
-                Some(self.2)
+            fn read(&self) -> Result<T, Reason> {
+                Ok(self.2.clone())
             }
         }
         let power = ProcessorWatts {
-            package: None,
-            cores: None,
+            package: Err(Reason::NOT_PRESENT),
+            cores: Err(Reason::NOT_PRESENT),
         };
         collect(
             &mut Metrics::default(),
-            Some(&Logged(&order, "cpu", 1.0)),
-            Some(&Logged(&order, "gpu", 1.0)),
-            Some(&Logged(&order, "processor", power)),
-            Some(&Logged(&order, "dedicated", 1)),
+            Ok(&Logged(&order, "cpu", 1.0)),
+            Ok(&Logged(&order, "gpu", one(1.0))),
+            Ok(&Logged(&order, "processor", power)),
+            Ok(&Logged(&order, "dedicated", one(1))),
             |_| order.borrow_mut().push("wait"),
         );
         assert_eq!(
@@ -530,5 +601,89 @@ mod tests {
                 "processor"
             ]
         );
+    }
+    #[test]
+    fn a_missing_counter_and_a_failed_read_say_why() {
+        struct Broken;
+        impl<T> Counter<T> for Broken {
+            fn collect(&self) -> Option<Sample> {
+                let now = Instant::now();
+                let since = now.duration_since(*START.get_or_init(|| now));
+                sample(1_000 + since.as_millis() as u64, now)
+            }
+            fn read(&self) -> Result<T, Reason> {
+                Err(Reason::OUT_OF_RANGE)
+            }
+        }
+        static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+        let wait = |_| std::thread::sleep(Duration::from_millis(2));
+        let mut metrics = Metrics::default();
+        let broken = Ok(&Broken);
+        let gpus = collect(
+            &mut metrics,
+            broken,
+            Ok(&Broken),
+            Ok(&Broken),
+            Ok(&Broken),
+            wait,
+        );
+        for metric in [&metrics.cpu_usage, &metrics.cpu_power] {
+            assert_unavailable(metric.as_ref().unwrap(), Reason::OUT_OF_RANGE);
+        }
+        assert_unavailable(&gpus.usage(GPU), Reason::OUT_OF_RANGE);
+        assert_unavailable(&gpus.memory(GPU), Reason::OUT_OF_RANGE);
+
+        let no_cpu: Result<&SyntheticCounter<f64>, Reason> = Err(Reason::ACCESS_DENIED);
+        let gpus = collect(&mut metrics, no_cpu, NO_GPU, NO_METER, NO_MEMORY, |_| {
+            panic!("nothing to wait for")
+        });
+        assert_unavailable(metrics.cpu_usage.as_ref().unwrap(), Reason::ACCESS_DENIED);
+        for power in [&metrics.processor_power, &metrics.cpu_power] {
+            assert_unavailable(power.as_ref().unwrap(), Reason::NOT_PRESENT);
+        }
+        assert_unavailable(&gpus.usage(GPU), Reason::NOT_PRESENT);
+        assert_unavailable(&gpus.memory(GPU), Reason::NOT_PRESENT);
+    }
+
+    #[test]
+    fn every_gpu_has_its_own_value_in_the_shared_window() {
+        let now = Instant::now();
+        let later = now + Duration::from_secs(1);
+        let other = Adapter {
+            physical_index: 1,
+            ..GPU
+        };
+        let usage = [(GPU, Err(Reason::INCOMPLETE)), (other, Ok(40.0))].into();
+        let gpu = SyntheticCounter::new([sample(1_000, now), sample(2_000, later)], usage);
+        let bytes = [(GPU, Ok(7)), (other, Err(Reason::READ_FAILED))].into();
+        let dedicated = SyntheticCounter::new([sample(2_010, later)], bytes);
+        let no_cpu: Result<&SyntheticCounter<f64>, Reason> = Err(Reason::NOT_PRESENT);
+        let mut metrics = Metrics::default();
+        let gpus = collect(
+            &mut metrics,
+            no_cpu,
+            Ok(&gpu),
+            NO_METER,
+            Ok(&dedicated),
+            |_| {},
+        );
+        assert_unavailable(&gpus.usage(GPU), Reason::INCOMPLETE);
+        assert_rate(&gpus.usage(other), 40.0, 1_000, 2_000);
+        let expected = Metric::measured(7, Unit::Bytes, Source::WINDOWS_PDH, 2_010);
+        assert_eq!(gpus.memory(GPU), expected);
+        assert_unavailable(&gpus.memory(other), Reason::READ_FAILED);
+    }
+
+    #[test]
+    fn a_missing_counter_and_denied_access_have_their_own_reasons() {
+        for (status, expected) in [
+            (0xC000_0BB8, Reason::NOT_PRESENT),
+            (0xC000_0BB9, Reason::NOT_PRESENT),
+            (0xC000_0BDB, Reason::ACCESS_DENIED),
+            (0x8000_07D5, Reason::READ_FAILED),
+            (5, Reason::READ_FAILED),
+        ] {
+            assert_eq!(reason(status), expected, "{status:#x}");
+        }
     }
 }

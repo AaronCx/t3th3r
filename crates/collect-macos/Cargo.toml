@@ -8,3 +8,7 @@ publish.workspace = true
 [target.'cfg(target_os = "macos")'.dependencies]
 libc = "0.2.186"
 t3th3r-proto.workspace = true
+
+# The tests of the plain calculations run on every system.
+[dev-dependencies]
+t3th3r-proto.workspace = true

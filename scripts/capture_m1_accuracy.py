@@ -35,6 +35,10 @@ BYTE_UNITS = {
     "B": 1, "KB": 1000, "MB": 1000**2, "GB": 1000**3, "TB": 1000**4,
     "KiB": 1024, "MiB": 1024**2, "GiB": 1024**3, "TiB": 1024**4,
 }
+SNAPSHOT_FIELDS = ("version", "agent_version", "platform", "run_id", "seq", "taken_at_unix_ms",
+                   "boot_ms", "awake_ms", "device", "metrics", "gpus")
+# The agent has these for each GPU. From Task Manager the observer enters one number for all of them.
+COMBINED = {"busiest_engine_usage": max, "vram_used": sum, "vram_total": sum, "temperature": max}
 MAX_SNAPSHOT_BYTES = 64 * 1024
 AGENT_TIMEOUT_SECONDS = 5
 READY = b"ready\n"
@@ -116,9 +120,9 @@ def transcribe(platform, pane):
         total = byte_count("Usable physical capacity?")
         return {"memory_total": total, "memory_used": total - available}
     return {
-        "gpu_usage": percent("Busiest adapter percentage?"),
-        "gpu_memory_used": byte_count("Combined dedicated GPU memory in use?"),
-        "gpu_memory_total": byte_count("Combined dedicated GPU memory capacity?"),
+        "busiest_engine_usage": percent("Busiest adapter percentage?"),
+        "vram_used": byte_count("Combined dedicated GPU memory in use?"),
+        "vram_total": byte_count("Combined dedicated GPU memory capacity?"),
     }
 
 
@@ -140,18 +144,51 @@ def snapshot_metrics(data, platform, names):
         )
     except (ValueError, ArithmeticError, RecursionError):
         raise gate.InputError("invalid agent JSON") from None
-    gate.require_fields(snapshot, ("version", "platform", "agent_version", "metrics"), "agent snapshot")
-    if (type(snapshot["version"]) is not int or snapshot["version"] != 1
+    gate.require_fields(snapshot, SNAPSHOT_FIELDS, "agent snapshot")
+    metrics, gpus = snapshot["metrics"], snapshot["gpus"]
+    if (type(snapshot["version"]) is not int or snapshot["version"] != 2
             or not isinstance(snapshot["agent_version"], str) or not snapshot["agent_version"]
-            or snapshot["platform"] != platform or not isinstance(snapshot["metrics"], dict)
-            or not all(name in snapshot["metrics"] for name in names)):
-        raise gate.InputError("expected a local v1 snapshot with the required metrics")
+            or snapshot["platform"] != platform or not isinstance(metrics, dict) or not isinstance(gpus, list)):
+        raise gate.InputError("expected a local v2 snapshot")
+    for gpu in gpus:
+        gate.require_fields(gpu, ("key", "name", "metrics"), "agent GPU")
+        if not isinstance(gpu["metrics"], dict):
+            raise gate.InputError("expected a local v2 snapshot")
+    gpus = [gpu["metrics"] for gpu in gpus]
+    for name in names:
+        if not all(name in readings for readings in (gpus if name in COMBINED else [metrics])):
+            raise gate.InputError("expected a local v2 snapshot with the required metrics")
     # Keep percentage limits even on panes outside the current selection.
-    for metric in snapshot["metrics"].values():
+    for metric in (metric for readings in (metrics, *gpus) for metric in readings.values()):
         if (isinstance(metric, dict) and metric.get("unit") == "percent"
                 and "value" in metric and not gate.safe_percent(metric["value"])):
             raise gate.InputError("invalid agent percentage")
-    return {name: snapshot["metrics"][name] for name in names}
+    return {name: combined(name, metrics.get("gpu_count"), [readings[name] for readings in gpus])
+            if name in COMBINED else metrics[name] for name in names}
+
+
+def combined(name, count, readings):
+    """One Windows reading for all GPUs. It is unavailable if any of them has none."""
+    unit, source = gate.unit_and_source("windows", name)
+    parsed = [gate.parse_agent_metric(metric, "windows", name)[1] for metric in readings]
+    if not isinstance(count, dict):
+        raise gate.InputError("expected the number of GPUs")
+    if count.get("status") == "unavailable":
+        # The agent could not list every GPU.
+        attempted, reason = count.get("attempted_at_unix_ms"), count.get("reason")
+    elif not gate.safe_integer(count.get("value")) or count["value"] != len(readings):
+        raise gate.InputError("unexpected number of GPUs")
+    elif not readings:
+        attempted, reason = count.get("observed_at_unix_ms"), "not_present"
+    elif None in parsed:
+        return readings[parsed.index(None)]
+    else:
+        # The agent reads all GPUs in one pass.
+        if len({(reading.start, reading.end) for reading in parsed}) > 1:
+            raise gate.InputError("GPU readings from different times")
+        return dict(readings[0], value=COMBINED[name](reading.value for reading in parsed))
+    return {"status": "unavailable", "unit": unit, "source": source,
+            "attempted_at_unix_ms": attempted, "reason": reason}
 
 
 def selected_metrics(data, platform, pane):
