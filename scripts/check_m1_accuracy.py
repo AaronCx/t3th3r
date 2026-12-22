@@ -2,7 +2,7 @@
 
 from collections import Counter
 from dataclasses import dataclass, field
-from decimal import Decimal, InvalidOperation, ROUND_CEILING, localcontext
+from decimal import Decimal, InvalidOperation, ROUND_CEILING, ROUND_UP, localcontext
 from fractions import Fraction
 from itertools import pairwise
 import json
@@ -101,6 +101,9 @@ class Reading:
 @dataclass
 class MetricResult:
     display_step: Fraction = Fraction(0)
+    report_unit: int = 1
+    pairs: int = 0
+    total_difference: Fraction = Fraction(0)
     counts: Counter = field(default_factory=Counter)
     max_error_percent: Fraction | None = None
     max_skew_ms: int | None = None
@@ -116,7 +119,10 @@ class MetricResult:
             return "unaligned"
         # Exact even at the tolerance boundary and for very small readings.
         expected = Fraction(reference.value)
-        error = abs(Fraction(agent.value) - expected)
+        difference = Fraction(agent.value) - expected
+        self.pairs += 1
+        self.total_difference += difference
+        error = abs(difference)
         passed = error <= expected * MAX_ERROR_PERCENT / 100 + self.display_step / 2
         if expected == 0:
             self.zero_references += 1
@@ -134,8 +140,14 @@ class MetricResult:
             with localcontext(prec=6, rounding=ROUND_CEILING):
                 display = str(Decimal(error.numerator) / Decimal(error.denominator))
         skew = self.max_skew_ms if self.max_skew_ms is not None else "n/a"
+        average = "n/a"
+        if self.pairs:
+            mean = self.total_difference / self.pairs / self.report_unit
+            # Round away from zero so a small difference never displays as less.
+            with localcontext(prec=6, rounding=ROUND_UP):
+                average = f"{Decimal(mean.numerator) / Decimal(mean.denominator):+}" if mean else "0"
         return (f"{details} max_error_pct={display} zero_references={self.zero_references} "
-                f"zero_mismatches={self.zero_mismatches} max_skew_ms={skew}")
+                f"zero_mismatches={self.zero_mismatches} max_skew_ms={skew} mean_diff={average}")
 
 
 def unique_object(items):
@@ -331,11 +343,18 @@ def point_timing_issues(samples, platform):
                     yield number, name, f"{side}_too_close"
 
 
+def new_result(platform, name):
+    return MetricResult(
+        display_step=DISPLAY_STEPS[platform][name],
+        report_unit=GIB if METRICS[platform][name][0] == "bytes" else 1,
+    )
+
+
 def compare(capture):
     platform = capture["platform"]
     metrics = METRICS[platform]
     results = {
-        scenario: {name: MetricResult(DISPLAY_STEPS[platform][name]) for name in metrics}
+        scenario: {name: new_result(platform, name) for name in metrics}
         for scenario in SCENARIOS
     }
     issues = []

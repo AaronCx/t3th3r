@@ -75,6 +75,16 @@ def perfect_capture(platform, rows=60):
     return {"version": CAPTURE_VERSION, "platform": platform, "evidence": "synthetic", "samples": samples}
 
 
+def with_values(platform, scenario, name, pairs):
+    """The bundled capture with other values for one metric in one scenario."""
+    capture = json.loads(fixture(platform))
+    rows = [sample for sample in capture["samples"] if sample["scenario"] == scenario]
+    for row, (agent, reference) in zip(rows, pairs, strict=True):
+        row["agent"][name]["value"] = agent
+        row["reference"][name]["value"] = reference
+    return capture
+
+
 class AccuracyCheckTests(unittest.TestCase):
     def check_capture(self, capture, exit_code):
         if not isinstance(capture, bytes):
@@ -188,6 +198,26 @@ class AccuracyCheckTests(unittest.TestCase):
                 self.assertIn(f"sample=1 metric={name} issue=outside_tolerance", report)
                 self.assertIn("issues outside_tolerance=1", report.splitlines())
 
+    def test_average_difference_is_reported_with_its_sign(self):
+        report = self.check_capture(fixture("windows"), 0).splitlines()
+        for start, difference in (
+            ("idle cpu_usage ", "+0.25"), ("steady cpu_usage ", "-1"), ("steady gpu_usage ", "-2"),
+            ("idle gpu_usage ", "0"), ("idle uptime ", "0"),
+            # Memory is in GB of 2**30 bytes, like the display.
+            ("idle memory_used ", "-0.0352832"), ("steady gpu_memory_used ", "+0.00745059"),
+        ):
+            with self.subTest(start=start):
+                line = next(line for line in report if line.startswith(start))
+                self.assertTrue(line.endswith(f" mean_diff={difference}"), line)
+
+        # A one-sided miss that rounding could explain passes, but it is visible.
+        for reference in (0, 1):
+            with self.subTest(reference=reference):
+                pairs = ((reference + 0.4, reference),) * 3
+                report = self.check_capture(with_values("windows", "idle", "gpu_usage", pairs), 0)
+                line = next(line for line in report.splitlines() if line.startswith("idle gpu_usage "))
+                self.assertTrue(line.endswith(" mean_diff=+0.4"), line)
+
     def test_exact_percent_limits_and_extra_pair(self):
         # 5% of 5 is 0.25. Half of a hundredth, the last digit shown, adds 0.005.
         capture = fixture().replace(b'"value": 5.25', b'"value": 4.745', 1)
@@ -260,7 +290,7 @@ class AccuracyCheckTests(unittest.TestCase):
                 "attempted_at_unix_ms": 1700000002000,
             }
         report = self.check_capture(capture, 3)
-        self.assertIn("max_error_pct=n/a zero_references=0 zero_mismatches=0 max_skew_ms=n/a", report)
+        self.assertIn("max_error_pct=n/a zero_references=0 zero_mismatches=0 max_skew_ms=n/a mean_diff=n/a", report)
         self.assertIn("sample=6 metric=cpu_usage issue=unavailable", report)
 
     def test_summary_is_bounded_and_reports_all_counts(self):
