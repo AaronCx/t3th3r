@@ -7,13 +7,13 @@ T3TH3R is an [MIT-licensed](LICENSE), local-first fleet monitor for people runni
 | CPU | Busy percentage, logical cores | Busy percentage, logical processors |
 | Memory | Physical, used (estimated), pressure, swap | Usable physical, used, page file use |
 | GPU | Non-OFF residency and the configured wired limit, on Apple Silicon | Busiest engine, dedicated memory used and capacity, on supported WDDM hardware |
-| Power in watts | GPU and the whole Mac, on Apple Silicon. CPU, Neural Engine and the whole chip, on base M1 to M4 with macOS 27 | All NVIDIA GPUs, with a current driver. Processor package and its cores, where Windows offers the counters |
-| Heat and fans | Thermal state. System fan speed, on Apple Silicon. Hottest CPU or GPU die sensor, on base M1 to M4 | Main GPU temperature and main GPU fan speed |
+| Power in watts | The whole Mac and the GPU (estimated), on Apple Silicon. CPU, Neural Engine and the whole chip (all estimated), on base M1 to M4 with macOS 27 | All NVIDIA GPUs, with a current driver. Processor package and its cores (both estimated), where Windows offers the counters |
+| Heat and fans | Thermal state. System fan speed, on Apple Silicon. Hottest CPU or GPU die sensor, on base M1 to M4 | Main GPU temperature and main GPU fan speed, on supported WDDM hardware |
 | Uptime | Yes | Yes |
 
 On Linux the CLI and the v1 schema work, and every reading is `unsupported`.
 
-Linux metrics, inference-server adapters, the fleet dashboard and optional local routing are planned. The [M1 accuracy check](#m1-accuracy) against Activity Monitor and Task Manager has passed.
+Linux metrics, inference-server adapters, the fleet dashboard and optional local routing are planned. In the [M1 accuracy check](#m1-accuracy) the averages were within 5% of Activity Monitor and Task Manager, or within half of the last digit shown. Single CPU and GPU readings were not always.
 
 ## Goals
 
@@ -197,23 +197,23 @@ The Python tests cover the observer and offline comparison tools using synthetic
 
 The goal is **within 5% of the corresponding UI readings, plus half of the last digit the UI shows,** on both macOS and Windows. The average difference in each scenario must also be within 5% or half of that digit, whichever is larger. For Windows RAM used and GPU memory a whole digit counts instead of half, because two rounded numbers can be behind one reading. The report shows the average with its sign. The [M1 accuracy procedure](docs/m1-accuracy.md) covers the one-terminal observer, aligned idle and steady samples, equivalent UI definitions and offline replay. Synthetic fixtures, CI and resource checks cannot establish physical accuracy.
 
-**Result in December 2026: the averages passed in every recording.** On both systems a script read the numbers from the UI while the agent ran. The table shows the average difference, agent minus UI.
+**Result in December 2026: the averages were within the limit in all five recordings. The strict rule for every single reading was not met.** On both systems a script read the numbers from the UI while the agent ran. This was not a run of the checker described below. The table shows the average difference, agent minus UI, over the same moments. For Windows it assumes that Task Manager shows a number half a second late. The averages are within the limit for any delay from 0 to 1 second.
 
 | Reading | Mac with M1, quiet | Mac with M1, busy | Windows PC, quiet (earlier build) | Windows PC, half busy | Windows PC, busy |
 | --- | --- | --- | --- | --- | --- |
-| CPU usage, points | +0.5 | -0.1 | +0.1 | -0.3 | -0.3 |
-| RAM used | under 0.1% | under 0.1% | -0.4% | +0.3% | +0.2% |
+| CPU usage, points | +0.5 | -0.1 | -0.5 | -0.6 | -0.3 |
+| RAM used | under 0.1% | under 0.1% | -0.2% | +0.1% | +0.1% |
 | Swap used | +0.1% | +0.1% | not shown | not shown | not shown |
-| GPU usage, points | not shown | not shown | 0.0 | +0.3 | +0.1 |
-| GPU memory used | not shown | not shown | +0.8% | +0.7% | -0.3% |
+| GPU usage, points | not shown | not shown | 0.0 | +0.3 | +0.5 |
+| GPU memory used | not shown | not shown | -1.4% | +0.4% | -0.3% |
 
-The quiet Windows recording is from a build before the last changes. CPU and RAM are calculated the same way today. The GPU calculation is new, and the GPU was nearly idle in the half busy recording.
+The quiet Windows recording is from a build before the last changes. CPU and RAM are calculated the same way today. The GPU calculation is new, and the GPU was nearly idle in the half busy recording. The CPU difference in the quiet recording is close to the limit of 0.6 points. Windows’ own processor counter was also lower than Task Manager there.
 
-Physical RAM, logical processors and uptime also agreed. For GPU memory capacity the agent reads 1.9% less than Task Manager, which includes memory that the hardware reserves.
+Physical RAM agreed on both systems, and logical processors and uptime agreed on Windows. For GPU memory capacity the agent reads 1.9% less than the sum of what Task Manager shows. The likely reason is memory that the hardware reserves.
 
-- **Single CPU and GPU readings can be further apart than 5%.** The two programs do not measure the same second, and Task Manager draws its number later. It differed from Windows’ own processor counter just as often. The agent and that counter agreed in 134 of 135 readings.
-- **Windows’ GPU counters can fail for a moment.** This happened once in 140 samples. Task Manager showed 0% while the card was fully busy, and the agent reported `unavailable`.
-- **Not every reading has a counterpart.** Activity Monitor and Task Manager show no watts and no fan speed. The sections above say how those readings were checked.
+- **Single CPU and GPU readings can be further apart than 5%,** most of all on a quiet machine. On Windows 89 of 125 single CPU readings were within the limit: 13 of 45 quiet, 36 of 40 half busy and 40 of 40 busy. These counts use the delay that fits each recording best. The programs do not measure the same second. Windows’ own processor counter missed Task Manager about as often, with 82 of 120. On the Mac at most 3 of 9 quiet CPU readings were within the limit. There was no second source to test the cause there, or for the GPU.
+- **Windows’ GPU counters can fail for a moment.** This happened once in 140 samples of the current build. Task Manager showed 0% while the card was fully busy, and the agent reported `unavailable`.
+- **Watts and fan speed are not part of this check.** Activity Monitor and Task Manager do not show them.
 
 This is a small sample: one Mac and one PC. To repeat the check by hand, build the agent and use the matching `scripts/capture_m1_accuracy.py` in a private terminal. On Windows, starting a new process at a Task Manager refresh can use up the entire 250 ms alignment allowance. For **CPU and GPU** the helper now prepares a separate `--once` process and its counters first. Wait for **Ready**, then press Enter at one visible refresh and again at the next. The first mark triggers real collection. Both ends of the measured window must still align within 250 ms. Windows CI [checks the timing path](docs/m1-accuracy.md#windows-observer-timing) using independent clock marks. GPU coverage requires working hardware counters.
 
