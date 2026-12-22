@@ -1,0 +1,187 @@
+{
+  "version": 2,
+  "agent_version": "0.1.0",
+  "platform": "macos",
+  "run_id": "00000000000000000000000000000001",
+  "seq": 42,
+  "taken_at_unix_ms": 1700000000000,
+  "boot_ms": 90000123,
+  "awake_ms": 36000123,
+  "device": {
+    "os_version": {
+      "value": "27.0",
+      "source": "macos_sysctl"
+    },
+    "model": {
+      "value": "Example Mac",
+      "source": "macos_sysctl"
+    },
+    "cpu_name": {
+      "value": "Example Chip",
+      "source": "macos_sysctl"
+    },
+    "form_factor": {
+      "value": "laptop",
+      "source": "macos_ioregistry"
+    }
+  },
+  "metrics": {
+    "cpu_usage": {
+      "status": "measured",
+      "value": 12.345678901234567,
+      "unit": "percent",
+      "source": "mach_cpu",
+      "observed_at_unix_ms": 1699999999988,
+      "window_start_unix_ms": 1699999998988
+    },
+    "cpu_logical_cores": {
+      "status": "measured",
+      "value": 12,
+      "unit": "count",
+      "source": "macos_sysctl",
+      "observed_at_unix_ms": 1700000000000
+    },
+    "cpu_physical_cores": {
+      "status": "measured",
+      "value": 12,
+      "unit": "count",
+      "source": "macos_sysctl",
+      "observed_at_unix_ms": 1700000000000
+    },
+    "cpu_power": {
+      "status": "estimated",
+      "value": 4.1,
+      "unit": "watts",
+      "source": "macos_ioreport",
+      "observed_at_unix_ms": 1699999999988,
+      "window_start_unix_ms": 1699999998988
+    },
+    "memory_total": {
+      "status": "measured",
+      "value": 51539607552,
+      "unit": "bytes",
+      "source": "macos_sysctl",
+      "observed_at_unix_ms": 1700000000000
+    },
+    "memory_used": {
+      "status": "estimated",
+      "value": 32212254720,
+      "unit": "bytes",
+      "source": "mach_vm",
+      "observed_at_unix_ms": 1700000000000
+    },
+    "uptime": {
+      "status": "measured",
+      "value": 90000,
+      "unit": "seconds",
+      "source": "macos_process_info",
+      "observed_at_unix_ms": 1700000000000
+    },
+    "gpu_count": {
+      "status": "measured",
+      "value": 1,
+      "unit": "count",
+      "source": "macos_ioregistry",
+      "observed_at_unix_ms": 1700000000000
+    },
+    "memory_pressure": {
+      "status": "measured",
+      "value": 0,
+      "unit": "level",
+      "source": "macos_sysctl",
+      "observed_at_unix_ms": 1700000000000
+    },
+    "swap_used": {
+      "status": "measured",
+      "value": 0,
+      "unit": "bytes",
+      "source": "macos_sysctl",
+      "observed_at_unix_ms": 1700000000000
+    },
+    "gpu_wired_limit": {
+      "status": "unavailable",
+      "unit": "bytes",
+      "source": "macos_sysctl",
+      "attempted_at_unix_ms": 1700000000000,
+      "reason": "system_default"
+    },
+    "thermal_state": {
+      "status": "measured",
+      "value": 1,
+      "unit": "level",
+      "source": "macos_process_info",
+      "observed_at_unix_ms": 1700000000000
+    },
+    "system_fan_speed": {
+      "status": "unavailable",
+      "unit": "rpm",
+      "source": "macos_smc",
+      "attempted_at_unix_ms": 1700000000000,
+      "reason": "not_present"
+    },
+    "system_power": {
+      "status": "measured",
+      "value": 18.5,
+      "unit": "watts",
+      "source": "macos_smc",
+      "observed_at_unix_ms": 1700000000000
+    },
+    "ane_power": {
+      "status": "estimated",
+      "value": 0.0,
+      "unit": "watts",
+      "source": "macos_ioreport",
+      "observed_at_unix_ms": 1699999999988,
+      "window_start_unix_ms": 1699999998988
+    },
+    "chip_power": {
+      "status": "estimated",
+      "value": 9.25,
+      "unit": "watts",
+      "source": "macos_ioreport",
+      "observed_at_unix_ms": 1699999999988,
+      "window_start_unix_ms": 1699999998988
+    },
+    "die_temperature": {
+      "status": "measured",
+      "value": 51.3,
+      "unit": "celsius",
+      "source": "macos_smc",
+      "observed_at_unix_ms": 1700000000000
+    }
+  },
+  "gpus": [
+    {
+      "key": "apple",
+      "name": {
+        "value": "Example GPU",
+        "source": "macos_ioregistry"
+      },
+      "metrics": {
+        "cores": {
+          "status": "measured",
+          "value": 20,
+          "unit": "count",
+          "source": "macos_ioregistry",
+          "observed_at_unix_ms": 1700000000000
+        },
+        "active_residency": {
+          "status": "measured",
+          "value": 100.0,
+          "unit": "percent",
+          "source": "macos_ioreport",
+          "observed_at_unix_ms": 1699999999988,
+          "window_start_unix_ms": 1699999998988
+        },
+        "core_power": {
+          "status": "estimated",
+          "value": 0.30000000000000004,
+          "unit": "watts",
+          "source": "macos_ioreport",
+          "observed_at_unix_ms": 1699999999988,
+          "window_start_unix_ms": 1699999998988
+        }
+      }
+    }
+  ]
+}
