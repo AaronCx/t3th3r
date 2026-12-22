@@ -1,5 +1,7 @@
 # M1 accuracy acceptance
 
+**The M1 gate is closed.** The owner accepted the averages in the [README](../README.md#m1-accuracy) as the M1 gate on 2026-12-21. The checker’s stricter rule for every single reading was not met. The checker stays as it is, and this page describes how to run a later check.
+
 Run this procedure on one authorized Mac and one authorized Windows machine during an idle and steady-workload validation window. Keep a capture per platform and keep the original observations outside the checkout. Use the existing agent against the local machine only. Schedule physical validation away from active experiments and benchmarks.
 
 ## Compare equivalent readings
@@ -21,7 +23,7 @@ Windows usable RAM excludes hardware-reserved RAM. Record the displayed usable c
 
 For Windows GPU comparisons, use the **Dedicated GPU memory** row in each applicable Task Manager pane. Add the in-use numerators and the capacity denominators separately. Use the same set of physical hardware render adapters for both sums and for the highest usage percentage. Count linked physical GPUs once each. Exclude software and display-only adapters, shared memory, combined memory and process totals. See [Microsoft’s GPU comparison semantics](https://devblogs.microsoft.com/directx/gpus-in-the-task-manager/).
 
-The agent queries dedicated capacity per physical GPU using WDDM 2.2 or later. A displayed zero dedicated capacity requires zero dedicated use. A missing row or unavailable counter cannot stand in for zero. The checker rejects used bytes above total bytes on either side. A single physical GPU is easiest to verify. If coverage is uncertain or you cannot see all relevant GPU panes at the same refresh, leave the GPU gate open.
+The agent queries dedicated capacity per physical GPU using WDDM 2.2 or later. A displayed zero dedicated capacity requires zero dedicated use. A missing row or unavailable counter cannot stand in for zero. The checker rejects used bytes above total bytes on either side. A single physical GPU is easiest to verify. If coverage is uncertain or you cannot see all relevant GPU panes at the same refresh, leave the GPU comparison incomplete.
 
 ### Windows PDH timestamps
 
@@ -64,7 +66,7 @@ Use `node scripts/check_snapshot_schema.cjs` after the build and dependency setu
 - `/usr/sbin/sysctl -n kern.memorystatus_vm_pressure_level` returns a dispatch flag. Values 1, 2 and 4 map to `memory_pressure` levels 0, 1 and 2 respectively. Unknown or combined flags are unavailable. A thermal level of 3 is valid only for `thermal_state`.
 - On native Apple Silicon, `/usr/sbin/sysctl -n iogpu.wired_limit_mb` can expose an explicit override. Compare a positive 32-bit setting to `gpu_wired_limit` in bytes by multiplying by 1,048,576. Zero means system default and must produce no byte value, with status `unavailable` and reason `system_default`. An inaccessible or invalid setting has no reason or value. Other architectures report `unsupported`.
 
-Both signals use `macos_sysctl` and point timestamps. Agreement with the source checks the mapping only. It cannot establish effective GPU capacity, an equivalent pressure graph, or the 5% UI gate.
+Both signals use `macos_sysctl` and point timestamps. Agreement with the source checks the mapping only. It cannot establish effective GPU capacity, an equivalent pressure graph, or agreement with the UI within 5%.
 
 #### GPU residency on native Apple Silicon
 
@@ -233,7 +235,7 @@ The tests simulate a UI that shows whole percents. A reading that stands still k
 
 ## Capture format and tool
 
-Use the synthetic [macOS](../tests/fixtures/m1-accuracy/macos-synthetic.json) or [Windows](../tests/fixtures/m1-accuracy/windows-synthetic.json) capture as a format example. The offline comparison file uses `version: 3` for both platforms. Windows now requires dedicated GPU capacity as a byte point reading from `windows_d3dkmt`. Recollect older v1 and v2 captures with the current tools. The Rust snapshot schema stays at v1.
+Use the synthetic [macOS](../tests/fixtures/m1-accuracy/macos-synthetic.json) or [Windows](../tests/fixtures/m1-accuracy/windows-synthetic.json) capture as a format example. The offline comparison file uses `version: 3` for both platforms. Windows now requires dedicated GPU capacity as a byte point reading from `windows_d3dkmt`. Recollect older v1 and v2 captures with the current tools. The agent still prints snapshot format 1.
 
 Each `samples` row has a `scenario`, an `agent` map holding the corresponding metric objects copied unchanged from the agent, and a `reference` map with the same metric keys. A reference object has `value`, `unit`, `observed_at_unix_ms`, and for rate metrics `window_start_unix_ms`. Use `percent`, `bytes`, `count` or `seconds` as applicable. Set `evidence` to `physical` only for genuine on-machine observations. The label is operator-supplied. The tool checks the format, internal consistency, timing and accuracy of the submitted values.
 
@@ -263,7 +265,7 @@ The Windows fixture includes three exact zero-reference GPU comparisons. Both fi
 
 Keep build/revision, OS version or Windows build, UI view and cadence, measurement definitions, conversion and rounding notes, idle or workload context, capture date and comparator summary in the private hardware validation log. Keep the raw numeric capture private, reduce shared notes to sanitized decision summaries, and omit host names, device identifiers, screenshots and unrelated application data.
 
-| Check | Evidence that closes it |
+| Check | Evidence that closes it in a later check |
 | --- | --- |
 | Synthetic comparison | Passing fixtures for both platforms and checker regression tests |
 | Native Windows execution | A successful native build/test and agent JSON/schema check on Windows |
