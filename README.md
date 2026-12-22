@@ -91,13 +91,13 @@ CPU, Neural Engine and package watts are `unsupported` on Macs. On macOS 27 the 
 
 #### Apple Silicon whole-Mac power
 
-`system_power` is the power that the whole Mac draws, in watts. It is the controller key `PSTR`, which Linux calls [Total System Power](https://github.com/torvalds/linux/blob/master/arch/arm64/boot/dts/apple/hwmon-common.dtsi) on every Apple Silicon Mac. The source is `macos_smc`, with its own pass and the same 100 ms limit as the fan speed below.
+`system_power` is the power that the whole Mac draws, in watts. It is the controller key `PSTR`, which Linux calls [Total System Power](https://github.com/torvalds/linux/blob/master/arch/arm64/boot/dts/apple/hwmon-common.dtsi). The source is `macos_smc`, with its own pass and the same 100 ms limit as the fan speed below.
 
 - It is measured on the low-voltage side. The power from the wall is higher by the loss in the power supply or charger. For electricity cost, treat it as a lower bound.
-- In [published readings](https://github.com/dkorunic/iSMC/tree/master/internal/reports) it equals input volts times amps on a desktop, and battery volts times amps on battery. While a battery charges, the charging power is left out.
+- On an M4 Mac mini each value repeated the input power of about one second earlier. In most [published readings](https://github.com/dkorunic/iSMC/tree/master/internal/reports) it is close to input volts times amps on a desktop, and to battery volts times amps on battery. A few differ clearly, as they can when the load changes within that second. While a battery charges, the charging power is left out.
 - It includes everything the Mac feeds, such as its own display and USB devices. An external display with its own plug is not included.
-- The controller updates it about once a second, and it can be one more second behind. It has not been compared with a power meter yet.
-- It is not package power. A missing key, a zero or an impossible value makes it `unavailable`. Other Mac architectures report `unsupported`.
+- The controller updates it about once a second, so it is one to two seconds behind. It has not been compared with a power meter yet.
+- It is not package power. A missing key, a zero or an impossible value makes it `unavailable`. A Mac Studio with M5 Ultra [reports 0 for this key](https://github.com/metaspartan/mactop/pull/96), so it has no reading there. Other Mac architectures report `unsupported`.
 
 #### Apple Silicon system fans
 

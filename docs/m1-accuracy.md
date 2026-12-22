@@ -94,9 +94,9 @@ Use the schema check for availability and format only. Do not adjust fans, enume
 
 #### Whole-Mac power on native Apple Silicon
 
-Activity Monitor shows no watts for the whole Mac, so `system_power` has no reference in this procedure. Require `measured`, `watts`, `macos_smc`, a value above 0 and an increasing point timestamp. The value must be higher than `gpu_power` at the same time and must rise with a CPU load.
+Activity Monitor shows no watts for the whole Mac, so `system_power` has no reference in this procedure. Require `measured`, `watts`, `macos_smc`, a value above 0 and an increasing point timestamp. The value must rise with a CPU load. After about five seconds of steady load it must be higher than `gpu_power`. Right after a load starts it can be lower, because it is one to two seconds behind.
 
-A power meter at the wall is the right reference on a desktop Mac. Compare averages over at least a minute of steady load, because the reading is one to two seconds behind. The meter shows more, because the reading leaves out the loss in the power supply. Keep the readings private. On a laptop, wait until the battery is full, because a meter also counts the charging.
+A power meter at the wall is the right reference on a desktop Mac. Compare averages over at least a minute of steady load, because of that delay. The meter shows more, because the reading leaves out the loss in the power supply. Keep the readings private. On a laptop, wait until the battery is full, because a meter also counts the charging.
 
 #### Die temperature on native Apple Silicon
 
