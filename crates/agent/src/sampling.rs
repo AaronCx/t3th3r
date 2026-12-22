@@ -1,7 +1,7 @@
 //! The loop that takes one sample each second.
 
 use std::time::{Duration, Instant};
-use t3th3r_proto::v2::{Collector, Snapshot, VERSION, unix_ms};
+use t3th3r_proto::v2::{Clocks, Collector, Snapshot, VERSION, unix_ms};
 
 /// The least time between the beginnings of two samples, because a rate needs half a second.
 const SHORTEST_STEP: Duration = Duration::from_millis(600);
@@ -19,32 +19,69 @@ fn run_id() -> Result<String, &'static str> {
     Ok(id.map(|byte| format!("{byte:02x}")).concat())
 }
 
-/// Takes `count` samples and passes on each snapshot. Calls `ready` once, when the sources are
-/// open and nothing is read yet.
+fn clocks(collector: &impl Collector) -> Result<Clocks, &'static str> {
+    collector
+        .clocks()
+        .ok_or("Could not read the system clocks.")
+}
+
+/// What the loop tells its caller.
+pub enum Event<'a> {
+    /// The run begins. No source is open yet.
+    Started {
+        run_id: &'a str,
+    },
+    Paused,
+    /// The next sample follows at once.
+    Resumed {
+        /// How long the machine was awake during the pause.
+        paused_ms: u64,
+    },
+    Sample(Box<Snapshot>),
+}
+
+/// Takes a sample for each of the numbers and passes on what happens. Calls `ready` once, when the
+/// sources are open and nothing is read yet. Takes no sample while `paused` is true, apart from
+/// the reading before the first one.
 pub fn run<C: Collector>(
     collector: &mut C,
-    count: u16,
+    numbers: impl Iterator<Item = u64>,
     ready: impl FnOnce(),
     now: impl Fn() -> Instant,
     wait: impl Fn(Duration),
-    mut pass_on: impl FnMut(Snapshot) -> Result<(), &'static str>,
+    paused: impl Fn() -> bool,
+    mut pass_on: impl FnMut(Event) -> Result<(), &'static str>,
 ) -> Result<(), &'static str> {
     let run_id = run_id()?;
+    pass_on(Event::Started { run_id: &run_id })?;
     collector.open();
     ready();
     let start = now();
     let mut last = Duration::ZERO;
     // This one has no rates. It only begins the windows of the first sample.
     collector.collect();
-    for seq in 1..=count.into() {
-        let time = now() - start;
-        wait(next_tick(time, last) - time);
-        last = now() - start;
+    for seq in numbers {
+        // The time awake when a pause began.
+        let mut pause = None;
+        loop {
+            let time = now() - start;
+            wait(next_tick(time, last) - time);
+            last = now() - start;
+            if !paused() {
+                break;
+            }
+            if pause.is_none() {
+                pause = Some(clocks(collector)?.awake_ms);
+                pass_on(Event::Paused)?;
+            }
+        }
+        if let Some(begin) = pause {
+            let paused_ms = clocks(collector)?.awake_ms - begin;
+            pass_on(Event::Resumed { paused_ms })?;
+        }
         let sample = collector.collect();
-        let clocks = collector
-            .clocks()
-            .ok_or("Could not read the system clocks.")?;
-        pass_on(Snapshot {
+        let clocks = clocks(collector)?;
+        pass_on(Event::Sample(Box::new(Snapshot {
             version: VERSION,
             agent_version: env!("CARGO_PKG_VERSION").into(),
             platform: C::PLATFORM,
@@ -56,7 +93,7 @@ pub fn run<C: Collector>(
             device: sample.device,
             metrics: sample.metrics,
             gpus: sample.gpus,
-        })?;
+        })))?;
     }
     Ok(())
 }
@@ -65,7 +102,8 @@ pub fn run<C: Collector>(
 mod tests {
     use super::*;
     use std::cell::{Cell, RefCell};
-    use t3th3r_proto::v2::{Clocks, Collected, Fact, Platform, Source, violations};
+    use std::ops::Range;
+    use t3th3r_proto::v2::{Collected, Fact, Platform, Source, violations};
 
     const fn ms(ms: u64) -> Duration {
         Duration::from_millis(ms)
@@ -101,7 +139,10 @@ mod tests {
         work: &'static [u64],
         /// How much too long each wait takes.
         late: u64,
+        /// From when to when there is a pause.
+        pause: Range<u64>,
         has_clocks: bool,
+        paused_ms: Cell<u64>,
         /// What the loop did, and when.
         log: RefCell<Vec<(&'static str, u64)>>,
     }
@@ -112,7 +153,9 @@ mod tests {
                 now: Cell::new(Duration::ZERO),
                 work,
                 late: 0,
+                pause: 0..0,
                 has_clocks: true,
+                paused_ms: Cell::default(),
                 log: RefCell::default(),
             }
         }
@@ -130,16 +173,33 @@ mod tests {
         ) -> (Result<(), &'static str>, Vec<Snapshot>) {
             let start = Instant::now();
             let mut snapshots = Vec::new();
+            let mut id = String::new();
             let result = run(
                 &mut &*self,
-                count,
+                1..=count.into(),
                 || self.note("ready"),
                 || start + self.now.get(),
                 |time| self.now.set(self.now.get() + time + ms(self.late)),
-                |snapshot| {
-                    self.note("pass on");
-                    snapshots.push(snapshot);
-                    pass_on()
+                || self.pause.contains(&(self.now.get().as_millis() as u64)),
+                |event| {
+                    match event {
+                        Event::Started { run_id } => {
+                            self.note("started");
+                            id = run_id.into();
+                        }
+                        Event::Paused => self.note("paused"),
+                        Event::Resumed { paused_ms } => {
+                            self.note("resumed");
+                            self.paused_ms.set(paused_ms);
+                        }
+                        Event::Sample(snapshot) => {
+                            self.note("pass on");
+                            assert_eq!(snapshot.run_id, id);
+                            snapshots.push(*snapshot);
+                            return pass_on();
+                        }
+                    }
+                    Ok(())
                 },
             );
             (result, snapshots)
@@ -184,6 +244,7 @@ mod tests {
         assert_eq!(
             *fake.log.borrow(),
             [
+                ("started", 0),
                 ("open", 0),
                 ("ready", 0),
                 ("collect", 0),
@@ -220,6 +281,43 @@ mod tests {
         let log = fake.log.borrow();
         let begun = log.iter().filter(|(what, _)| *what == "collect");
         assert!(begun.map(|(_, at)| *at).eq([0, 1_450, 3_450]));
+    }
+
+    #[test]
+    fn a_pause_takes_no_sample_and_leaves_no_hole_in_the_numbers() {
+        let mut fake = Fake::new(&[0, 0, 100, 0, 0]);
+        fake.pause = 2_500..5_500;
+        let (result, snapshots) = fake.run(4, || Ok(()));
+        assert_eq!(result, Ok(()));
+        assert_eq!(
+            fake.log.borrow()[4..],
+            [
+                ("collect", 1_000),
+                ("pass on", 1_000),
+                ("collect", 2_000),
+                ("pass on", 2_100),
+                ("paused", 3_000),
+                ("resumed", 6_000),
+                ("collect", 6_000),
+                ("pass on", 6_000),
+                ("collect", 7_000),
+                ("pass on", 7_000),
+            ]
+        );
+        assert_eq!(fake.paused_ms.get(), 3_000);
+        assert!(snapshots.iter().map(|snapshot| snapshot.seq).eq(1..=4));
+        let id = &snapshots[0].run_id;
+        assert!(snapshots.iter().all(|snapshot| snapshot.run_id == *id));
+    }
+
+    #[test]
+    fn a_failed_clock_ends_a_pause_with_an_error() {
+        let mut fake = Fake::new(&[0]);
+        fake.pause = 0..10_000;
+        fake.has_clocks = false;
+        let (result, _) = fake.run(1, || Ok(()));
+        assert_eq!(result, Err("Could not read the system clocks."));
+        assert_eq!(fake.now.get(), ms(1_000));
     }
 
     #[test]

@@ -380,6 +380,13 @@ fn rejected_arguments_emit_only_usage() {
         &["agent", "--count", "1", "--json", "--on-mark"],
         &["agent", "--on-mark", "--json"],
         &["agent", "--once", "--json", "--on-mark", "--on-mark"],
+        &["agent"],
+        &["agent", "run", "--json"],
+        &["agent", "run", "synthetic-sensitive-input"],
+        &["agent", "--once", "run"],
+        &["agent", "install", "--force"],
+        &["agent", "uninstall", "uninstall"],
+        &["run"],
         #[cfg(not(windows))]
         &["agent", "--once", "--json", "--on-mark"],
     ];
@@ -388,6 +395,189 @@ fn rejected_arguments_emit_only_usage() {
         assert_eq!(output.status.code(), Some(2), "argument case {index}");
         assert!(output.stdout.is_empty(), "argument case {index}");
         assert!(output.stderr == help.stdout, "argument case {index}");
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn there_is_no_background_agent_on_linux() {
+    for command in ["run", "install", "uninstall"] {
+        let output = run(&["agent", command]);
+        assert_eq!(output.status.code(), Some(2));
+        assert!(output.stdout.is_empty());
+        assert_eq!(
+            String::from_utf8_lossy(&output.stderr).trim(),
+            "This command works only on macOS and Windows so far."
+        );
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[test]
+fn a_failed_background_command_prints_an_error_and_returns_1() {
+    for command in ["run", "install", "uninstall"] {
+        // Without the full path of a home folder nothing is installed or changed.
+        let output = Command::new(env!("CARGO_BIN_EXE_t3th3r"))
+            .args(["agent", command])
+            .env("HOME", "relative")
+            .env("LOCALAPPDATA", "relative")
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        assert!(output.stdout.is_empty());
+        assert_eq!(
+            String::from_utf8_lossy(&output.stderr).trim(),
+            "Could not find your home folder."
+        );
+    }
+}
+
+/// `agent run` in a home folder of its own.
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+mod background {
+    use std::fs::{self, File};
+    use std::io::Read;
+    use std::path::{Path, PathBuf};
+    use std::process::{Child, Command, Stdio};
+    use std::thread::sleep;
+    use std::time::{Duration, Instant};
+
+    const WAITING: &str = "Another agent is running. Waiting for it to end.";
+
+    /// Goes away at the end, also after a failure.
+    struct Home(PathBuf);
+
+    impl Home {
+        fn new() -> Self {
+            let name = format!("t3th3r run {}", std::process::id());
+            let home = Self(std::env::temp_dir().join(name));
+            fs::create_dir_all(&home.0).unwrap();
+            home
+        }
+
+        /// The path on a Mac and the path on Windows.
+        fn path(&self, macos: &str, windows: &str) -> PathBuf {
+            let path = if cfg!(windows) { windows } else { macos };
+            self.0.join(path)
+        }
+
+        fn log(&self) -> PathBuf {
+            self.path("Library/Logs/T3TH3R/agent.log", "T3TH3R/logs/agent.log")
+        }
+
+        /// What the log says, without the times.
+        fn lines(&self) -> Vec<String> {
+            let text = fs::read_to_string(self.log()).unwrap_or_default();
+            let lines = text.lines().map(|line| line.split_once(' ').unwrap().1);
+            lines.map(String::from).collect()
+        }
+
+        fn wait_for_lines(&self, count: usize) -> Vec<String> {
+            let start = Instant::now();
+            loop {
+                let lines = self.lines();
+                if lines.len() >= count {
+                    assert_eq!(lines.len(), count, "{lines:?}");
+                    return lines;
+                }
+                assert!(start.elapsed() < Duration::from_secs(30), "{lines:?}");
+                sleep(Duration::from_millis(50));
+            }
+        }
+    }
+
+    impl Drop for Home {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    struct Agent {
+        process: Child,
+        stderr: PathBuf,
+    }
+
+    impl Agent {
+        /// Its stderr goes into a file, because nobody can read a pipe with a time limit.
+        fn start(home: &Path, stderr: &str) -> Self {
+            let stderr = home.join(stderr);
+            let process = Command::new(env!("CARGO_BIN_EXE_t3th3r"))
+                .args(["agent", "run"])
+                .env("HOME", home)
+                .env("LOCALAPPDATA", home)
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(File::create(&stderr).unwrap())
+                .spawn()
+                .unwrap();
+            Self { process, stderr }
+        }
+
+        fn stderr(&self) -> String {
+            fs::read_to_string(&self.stderr).unwrap()
+        }
+
+        /// Kills it, and gives what it wrote.
+        fn kill(&mut self) -> String {
+            self.process.kill().unwrap();
+            self.process.wait().unwrap();
+            let mut text = String::new();
+            let stdout = self.process.stdout.as_mut().unwrap();
+            stdout.read_to_string(&mut text).unwrap();
+            text + &self.stderr()
+        }
+
+        /// The random ID in its `started` line.
+        fn run_id(&self, started: &str) -> String {
+            let fields: Vec<_> = started.split(' ').collect();
+            let version = concat!("version=", env!("CARGO_PKG_VERSION"));
+            assert_eq!(fields[..2], ["started", version]);
+            assert_eq!(fields[3..], [format!("pid={}", self.process.id())]);
+            fields[2].strip_prefix("run_id=").unwrap().into()
+        }
+    }
+
+    impl Drop for Agent {
+        fn drop(&mut self) {
+            let _ = self.process.kill();
+            let _ = self.process.wait();
+        }
+    }
+
+    #[test]
+    fn a_second_agent_waits_and_takes_over_when_the_first_is_killed() {
+        let home = Home::new();
+        let mut first = Agent::start(&home.0, "first");
+        let lines = home.wait_for_lines(1);
+        let first_id = first.run_id(&lines[0]);
+
+        let mut second = Agent::start(&home.0, "second");
+        let start = Instant::now();
+        while !second.stderr().ends_with('\n') {
+            let lines = home.lines();
+            assert!(start.elapsed() < Duration::from_secs(30), "{lines:?}");
+            sleep(Duration::from_millis(50));
+        }
+
+        // The first one still samples, and only that one sees the pause.
+        let pause = home.path(
+            "Library/Application Support/T3TH3R/agent.pause",
+            "T3TH3R/agent.pause",
+        );
+        fs::write(&pause, "").unwrap();
+        assert_eq!(home.wait_for_lines(2)[1], "paused");
+        fs::remove_file(&pause).unwrap();
+        assert_eq!(home.wait_for_lines(3)[2], "resumed");
+
+        assert_eq!(first.kill(), "");
+        let lines = home.wait_for_lines(4);
+        assert_ne!(second.run_id(&lines[3]), first_id);
+        // It goes on, and says nothing more.
+        sleep(Duration::from_millis(1_500));
+        assert!(second.process.try_wait().unwrap().is_none());
+        assert_eq!(home.lines(), lines);
+        assert_eq!(second.kill().trim_end(), WAITING);
+        assert_eq!(fs::metadata(pause.with_extension("lock")).unwrap().len(), 0);
     }
 }
 

@@ -1,6 +1,6 @@
 # T3TH3R
 
-T3TH3R is an [MIT-licensed](LICENSE), local-first fleet monitor for people running models on their own machines. **The current build is a read-only Rust agent for one machine.** It prints hardware readings as JSON on macOS and Windows. The agent runs in the foreground without a hub, network access or elevated privileges.
+T3TH3R is an [MIT-licensed](LICENSE), local-first fleet monitor for people running models on their own machines. **The current build is a read-only Rust agent for one machine.** It prints hardware readings as JSON on macOS and Windows. It can also [run in the background](#run-it-in-the-background) all the time. It needs no hub, no network access and no elevated privileges.
 
 | Reading | macOS | Windows |
 | --- | --- | --- |
@@ -18,7 +18,7 @@ Linux metrics, inference-server adapters, the fleet dashboard and optional local
 
 ## Goals
 
-The plan is one dashboard that shows every machine you own, the models each one is serving and how much of your AI subscriptions you have used. **Most of this is planned.** Only the hardware readings in the table above exist today.
+The plan is one dashboard that shows every machine you own, the models each one is serving and how much of your AI subscriptions you have used. **Most of this is planned.** Only the hardware readings in the table above and the background agent exist today.
 
 1. One install per machine, with no required setup on a local or Tailscale network. *Planned.*
 2. Support for any inference server through adapters. *Planned.*
@@ -54,7 +54,105 @@ The first read only begins the windows, so the first output comes about one seco
 
 Sources that take long to open stay open for the whole run. If one fails in three samples in a row, the agent closes it and opens it again. It waits at least a minute between two openings, then twice as long each time, up to one hour. So a counter that is missing right after sign-in can still appear later.
 
-The agent stores no history. **A snapshot names your hardware:** the model of the computer, the processor and the GPUs, the system version and, on Windows, the PCI address of each GPU. It has no computer name, account, serial number, process list or network data. Its `run_id` is random and new at every start. The clocks still show when the machine was last started, so outputs of the same machine can be matched. Readings and timestamps can still reveal patterns of activity. Keep any redirected output private.
+With `--once` and `--count` the agent stores nothing. The background agent keeps [a small log](#the-log) without readings. **A snapshot names your hardware:** the model of the computer, the processor and the GPUs, the system version and, on Windows, the PCI address of each GPU. It has no computer name, account, serial number, process list or network data. Its `run_id` is random and new at every start. The clocks still show when the machine was last started, so outputs of the same machine can be matched. Readings and timestamps can still reveal patterns of activity. Keep any redirected output private.
+
+## Run it in the background
+
+`agent install` sets up the agent on a Mac or a Windows PC, so that it runs all the time. It starts when you sign in. If it ends, the system starts it again, within about 10 seconds on a Mac and within about a minute on Windows.
+
+**You cannot see its readings yet.** The background agent takes one sample each second and drops it. It keeps only a log. The hub that collects the samples comes next.
+
+### Install and uninstall
+
+Build the program, then let it install itself for your account.
+
+```sh
+cargo build --release --locked
+target/release/t3th3r agent install
+```
+
+On Windows the second line is `target\release\t3th3r.exe agent install`.
+
+- **Use a normal terminal.** The command refuses `sudo` on a Mac, and a terminal that runs as administrator on Windows.
+- On a Mac you must be signed in on the Mac itself, also if you install over SSH. macOS can show a notice about a new background item. If you switch that item off in **System Settings → General → Login Items & Extensions**, the agent does not run.
+- The command copies the program, so you can delete the source checkout afterwards. To update, build again and install again. That replaces the running agent.
+- At the end it prints `Installed.` and the path of the log. It does so only after the new agent has run for 5 seconds without a break.
+- The system starts the agent with `agent run`. You can also run this in a terminal, but not with `sudo`. If another agent is running, it waits until that one ends.
+
+To remove the agent:
+
+```sh
+target/release/t3th3r agent uninstall
+```
+
+This stops the agent and deletes the job and the program. **The data folder and the log folder stay.** The command prints their paths. Delete them yourself if you do not need them.
+
+If you no longer have the source checkout, run the installed program from the table below with `agent uninstall`. If Windows does not let it delete itself, the command prints its path, and you can delete the file afterwards.
+
+### Where the files are
+
+| | macOS | Windows |
+| --- | --- | --- |
+| Program | `~/Library/Application Support/T3TH3R/bin/t3th3r-agent` | `%LOCALAPPDATA%\Programs\T3TH3R\t3th3r-agent.exe` |
+| Data | `~/Library/Application Support/T3TH3R/` | `%LOCALAPPDATA%\T3TH3R\` |
+| Log | `~/Library/Logs/T3TH3R/agent.log` | `%LOCALAPPDATA%\T3TH3R\logs\agent.log` |
+| Job | `~/Library/LaunchAgents/t3th3r.agent.plist` | The task `T3TH3R agent` in Task Scheduler |
+
+The data folder holds `agent.lock`. This empty file makes sure that only one agent takes samples. Do not delete it while an agent runs.
+
+### The log
+
+The log has at most two files of 1 MB each: `agent.log` and the older `agent.old.log`. All times in it are UTC.
+
+- **It holds:** when the agent started, its version, a random ID and its process number, pauses and errors. After the first minute and then every 10 minutes awake, a `timing` line says how regular the samples were, how long the computer slept, and which readings were missing how often and why.
+- **It does not hold:** readings, names of hardware or people, or paths.
+- **It can still show when the computer was in use.** Keep that in mind before you share it.
+
+### Pause
+
+The agent takes no samples while a file with the name `agent.pause` is in the data folder. The process keeps running. On a Mac:
+
+```sh
+touch ~/Library/"Application Support"/T3TH3R/agent.pause
+rm ~/Library/"Application Support"/T3TH3R/agent.pause
+```
+
+In PowerShell on Windows:
+
+```powershell
+New-Item "$env:LOCALAPPDATA\T3TH3R\agent.pause"
+Remove-Item "$env:LOCALAPPDATA\T3TH3R\agent.pause"
+```
+
+The first line of each pair begins the pause, and the second ends it. The log then says `paused` and `resumed`. After a pause of more than 10 seconds the first sample has no rates. `--once` and `--count` ignore this file.
+
+### Limits
+
+- The agent starts when you sign in, not when the computer starts.
+- On a Windows PC only one account can have it.
+- **Before Windows 11 version 24H2 a console window stays open while the agent runs.** If you close it, the agent ends and starts again within about a minute.
+- On a PC with User Account Control switched off, every terminal runs as administrator. You cannot install the agent there.
+- There is no background agent for Linux yet.
+
+### Check the installed agent
+
+This script measures how regular the samples are, how many readings are missing, and how much CPU and memory the agent uses. It needs Python 3.12 or later and is part of the source checkout. On Windows, use `py -3.12` instead of `python3`.
+
+```sh
+python3 -B scripts/check_background_agent.py
+```
+
+**It kills the installed agent** to see whether the system starts it again, and then measures the new one for a minute. It never kills another program.
+
+| Option | What it does |
+| --- | --- |
+| `--full` | Measures 10 more minutes, and only these count. About 12 minutes in all. |
+| `--load` | Keeps every processor core busy during the measurement |
+| `--running FILE` | Kills nothing. The first call saves the memory use of the agent in the file, and on Windows also its number of handles. A later call with the same file shows whether they have grown. The agent must have run for an hour before the first call. |
+
+To pass, the median time between two samples must be 980 to 1020 ms, with samples for at least 99% of the seconds. CPU usage and used memory may be missing in at most 1% of the samples. The agent must use less than 1% of one core and less than 50 MB of memory. Between two calls with `--running` its memory may grow by at most 5 MB and its handles by at most 50.
+
+The exit code is 0 for a pass, 1 for a value outside its limit, and 2 if the script could not measure. If you pause the agent, the script stops at once, also its load. A call with `--running` needs a `timing` line from the last 11 minutes. If there is none, the agent was paused, the computer slept, or the agent no longer takes samples.
 
 ## Read a snapshot
 
@@ -233,7 +331,9 @@ python3 -B scripts/check_blocked_sources.py
 node scripts/check_snapshot_schema.cjs
 ```
 
-The Python tests cover the observer and offline comparison tools using synthetic captures. The blocked-source check reads every file Git tracks, and every new file it does not ignore, and looks for known private-backend, stored-credential, browser-session and terminal-scraping references. It leaves out only itself and its own test. The schema check validates a native snapshot, two example snapshots and the synthetic captures, and it makes sure that the schema refuses broken ones. It runs the debug binary, so build first. On the hosted Mac it also requires measured CPU usage, physical RAM and swap, and a reading for RAM used. Windows CI also checks GDI32 declarations against the installed x64 Windows SDK, runs WDDM enumeration, checks the reason on a PC without energy meters and [checks live PDH timestamps](docs/m1-accuracy.md#windows-pdh-timestamps) against the CLI process lifetime. That timing test requires measured CPU usage and checks GPU readings when available. Enumeration can succeed without exposing an eligible GPU.
+The Python tests cover the observer and offline comparison tools using synthetic captures, and the check of the background agent using invented logs. The blocked-source check reads every file Git tracks, and every new file it does not ignore, and looks for known private-backend, stored-credential, browser-session and terminal-scraping references. It leaves out only itself and its own test. The schema check validates a native snapshot, two example snapshots and the synthetic captures, and it makes sure that the schema refuses broken ones. It runs the debug binary, so build first. On the hosted Mac it also requires measured CPU usage, physical RAM and swap, and a reading for RAM used. Windows CI also checks GDI32 declarations against the installed x64 Windows SDK, runs WDDM enumeration, checks the reason on a PC without energy meters and [checks live PDH timestamps](docs/m1-accuracy.md#windows-pdh-timestamps) against the CLI process lifetime. That timing test requires measured CPU usage and checks GPU readings when available. Enumeration can succeed without exposing an eligible GPU.
+
+On macOS and Windows, CI also installs the real background agent, replaces it, kills it, waits for its return and removes it. This test is ignored by default. On Windows, CI checks that the program asks for no console window and that `agent install` refuses an administrator.
 
 ## M1 accuracy
 
@@ -265,7 +365,7 @@ On Windows, run `py -3.12 -B scripts/capture_m1_accuracy.py --gpu-temperature` s
 
 ## What’s next
 
-M1, the agent for one machine, is finished, and work on M2, a hub with one dashboard for several machines, has started. The agent already prints snapshot format 2, which the hub will use. Its types are in `crates/proto`.
+M1, the agent for one machine, is finished, and work on M2, a hub with one dashboard for several machines, has started. The agent can already run in the background. It prints snapshot format 2, which the hub will use. The types of that format are in `crates/proto`.
 
 Linux collectors and adapters for oMLX, LM Studio, llama.cpp, Ollama and vLLM follow. Other planned work includes optional local inference routing, vendor API spending and electricity cost estimates where measured power and throughput are available. The standalone agent has no provider or account integration. Planned subscription readings would use documented Claude Code and Codex interfaces. A versioned API for optional consumers is planned for M5.
 

@@ -460,6 +460,17 @@ fn every_row_is_accepted_only_as_the_table_has_it() {
         if row.name != "gpu_wired_limit" {
             rejects(&missing, "reason", json!("system_default"), "wrong reason");
         }
+
+        let named = |metric: &Value| {
+            let Snapshot { metrics, gpus, .. } = row.snapshot(row.platform, metric).unwrap();
+            let found = [metrics.missing(), gpus[0].metrics.missing()].concat();
+            json!(found)
+        };
+        assert_eq!(named(&good), json!([]), "{label}");
+        assert_eq!(named(&missing), json!([[row.name, "read_failed"]]));
+        let mut default = missing.clone();
+        default["reason"] = json!("system_default");
+        assert_eq!(named(&default), json!([]), "{label}");
         let time = "time is out of range";
         rejects(&good, "observed_at_unix_ms", json!(MAX_WHOLE + 1), time);
         for ms in [0, MAX_WHOLE + 1] {

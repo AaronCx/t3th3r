@@ -128,6 +128,18 @@ macro_rules! metrics {
                 })+
                 problems
             }
+
+            /// The readings without a value, each with the reason. `system_default` is an answer,
+            /// so it does not count.
+            pub fn missing(&self) -> Vec<(&'static str, &str)> {
+                let mut missing = Vec::new();
+                $(if let Some(Metric::Unavailable { reason, .. }) = &self.$field
+                    && *reason != Reason::SYSTEM_DEFAULT
+                {
+                    missing.push((stringify!($field), &*reason.0));
+                })+
+                missing
+            }
         }
     };
 }
