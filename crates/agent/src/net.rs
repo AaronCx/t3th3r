@@ -27,9 +27,7 @@ fn tailscale(interfaces: &[Interface]) -> Vec<Ipv4Addr> {
         let mut has_v6 = false;
         for address in &interface.addresses {
             match address {
-                IpAddr::V4(address) if matches!(address.octets(), [100, 64..=127, ..]) => {
-                    own.push(*address);
-                }
+                IpAddr::V4(address) if in_tailscale_range(*address) => own.push(*address),
                 IpAddr::V6(address) => {
                     has_v6 |= matches!(address.segments(), [0xfd7a, 0x115c, 0xa1e0, ..]);
                 }
@@ -41,6 +39,11 @@ fn tailscale(interfaces: &[Interface]) -> Vec<Ipv4Addr> {
         }
     }
     found
+}
+
+/// Whether Tailscale could have given this address to a device.
+pub fn in_tailscale_range(address: Ipv4Addr) -> bool {
+    matches!(address.octets(), [100, 64..=127, ..])
 }
 
 #[cfg(target_os = "macos")]

@@ -13,7 +13,8 @@ fn next_tick(now: Duration, last: Duration) -> Duration {
     Duration::from_secs(earliest.as_secs() + u64::from(earliest.subsec_nanos() > 0))
 }
 
-fn run_id() -> Result<String, &'static str> {
+/// A random ID of 32 digits.
+pub fn new_id() -> Result<String, &'static str> {
     let mut id = [0; 16];
     getrandom::fill(&mut id).map_err(|_| "Could not get random numbers from the system.")?;
     Ok(id.map(|byte| format!("{byte:02x}")).concat())
@@ -52,7 +53,7 @@ pub fn run<C: Collector>(
     paused: impl Fn() -> bool,
     mut pass_on: impl FnMut(Event) -> Result<(), &'static str>,
 ) -> Result<(), &'static str> {
-    let run_id = run_id()?;
+    let run_id = new_id()?;
     pass_on(Event::Started { run_id: &run_id })?;
     collector.open();
     ready();

@@ -386,6 +386,15 @@ fn rejected_arguments_emit_only_usage() {
         &["agent", "--once", "run"],
         &["agent", "install", "--force"],
         &["agent", "uninstall", "uninstall"],
+        &["agent", "pair"],
+        &["agent", "pair", "http://127.0.0.1:1"],
+        &[
+            "agent",
+            "pair",
+            "http://127.0.0.1:1",
+            "WDJB-MJHT",
+            "--force",
+        ],
         &["run"],
         #[cfg(not(windows))]
         &["agent", "--once", "--json", "--on-mark"],
@@ -405,6 +414,7 @@ fn there_is_no_background_agent_and_no_hub_on_linux() {
         &["agent", "run"],
         &["agent", "install"],
         &["agent", "uninstall"],
+        &["agent", "pair", "http://127.0.0.1:1", "WDJB-MJHT"],
         &["hub", "run"],
         &["hub", "run", "--listen", "127.0.0.1:0"],
         &["hub", "install"],
@@ -426,10 +436,16 @@ fn there_is_no_background_agent_and_no_hub_on_linux() {
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 #[test]
 fn a_failed_background_command_prints_an_error_and_returns_1() {
-    for command in ["run", "install", "uninstall"] {
+    for command in [
+        &["run"][..],
+        &["install"],
+        &["uninstall"],
+        &["pair", "http://127.0.0.1:1", "WDJB-MJHT"],
+    ] {
         // Without the full path of a home folder nothing is installed or changed.
         let output = Command::new(env!("CARGO_BIN_EXE_t3th3r"))
-            .args(["agent", command])
+            .arg("agent")
+            .args(command)
             .env("HOME", "relative")
             .env("LOCALAPPDATA", "relative")
             .output()

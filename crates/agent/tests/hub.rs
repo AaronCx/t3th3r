@@ -1,5 +1,5 @@
-//! The commands of the hub, each time in a home folder of its own. Every hub here listens only on
-//! 127.0.0.1, with a port that the system chooses.
+//! The commands of the hub and of an agent that pairs with it, each time in a home folder of its own.
+//! Every hub here listens only on 127.0.0.1, with a port that the system chooses.
 #![cfg(any(target_os = "macos", target_os = "windows"))]
 
 use serde_json::{Value, json};
@@ -9,7 +9,8 @@ use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::SeqCst};
-use std::thread::{self, sleep};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::thread::{self, JoinHandle, sleep};
 use std::time::{Duration, Instant};
 use t3th3r_hub::database::{open, open_and_migrate};
 
@@ -54,8 +55,12 @@ impl Home {
     }
 
     fn command(&self, words: &[&str]) -> Command {
+        self.command_of("hub", words)
+    }
+
+    fn command_of(&self, role: &str, words: &[&str]) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_t3th3r"));
-        command.arg("hub").args(words).stdin(Stdio::null());
+        command.arg(role).args(words).stdin(Stdio::null());
         command.env("HOME", &self.0).env("LOCALAPPDATA", &self.0);
         command
     }
@@ -74,24 +79,32 @@ impl Home {
         )
     }
 
-    /// Starts a hub. Its output goes into a file, because nobody can read a pipe with a time limit.
-    fn start(&self, output: &str, address: &str) -> Hub {
+    fn start(&self, output: &str, address: &str) -> Running {
+        self.spawn(output, self.command(&["run", "--listen", address]))
+    }
+
+    /// The output goes into a file, because nobody can read a pipe with a time limit.
+    fn spawn(&self, output: &str, mut command: Command) -> Running {
         let output = self.0.join(output);
         let file = File::create(&output).unwrap();
-        let mut command = self.command(&["run", "--listen", address]);
         command.stdout(file.try_clone().unwrap()).stderr(file);
         let process = command.spawn().unwrap();
-        Hub { process, output }
+        Running { process, output }
+    }
+
+    fn log(&self) -> Vec<String> {
+        self.log_of("hub")
     }
 
     /// What the log says, without the times.
-    fn log(&self) -> Vec<String> {
+    fn log_of(&self, role: &str) -> Vec<String> {
         let folder = if cfg!(windows) {
             "T3TH3R/logs"
         } else {
             "Library/Logs/T3TH3R"
         };
-        let text = fs::read_to_string(self.0.join(folder).join("hub.log")).unwrap_or_default();
+        let file = self.0.join(folder).join(format!("{role}.log"));
+        let text = fs::read_to_string(file).unwrap_or_default();
         let lines = text.lines().map(|line| line.split_once(' ').unwrap().1);
         lines.map(String::from).collect()
     }
@@ -147,12 +160,13 @@ impl Drop for Home {
     }
 }
 
-struct Hub {
+/// A hub or an agent.
+struct Running {
     process: Child,
     output: PathBuf,
 }
 
-impl Hub {
+impl Running {
     fn output(&self) -> String {
         fs::read_to_string(&self.output).unwrap()
     }
@@ -169,7 +183,7 @@ impl Hub {
     }
 }
 
-impl Drop for Hub {
+impl Drop for Running {
     fn drop(&mut self) {
         self.kill();
     }
@@ -181,7 +195,7 @@ fn eventually<T>(mut look: impl FnMut() -> Option<T>) -> T {
         if let Some(found) = look() {
             return found;
         }
-        assert!(start.elapsed() < Duration::from_secs(30), "it never came");
+        assert!(start.elapsed() < Duration::from_secs(60), "it never came");
         sleep(Duration::from_millis(20));
     }
 }
@@ -439,4 +453,312 @@ fn windows_does_not_install_a_hub() {
     let only = "The hub runs in the background only on a Mac so far. Use: t3th3r hub run\n";
     assert_eq!(home.say(&["install"]), (2, String::new(), only.into()));
     assert_eq!(fs::read_dir(&home.0).unwrap().count(), 0);
+}
+
+#[test]
+fn agent_pair_says_what_is_wrong() {
+    let home = Home::new("agent pair");
+    let pair = |url: &str, code: &str| {
+        let (exit, text, problem) = said(&mut home.command_of("agent", &["pair", url, code]));
+        // Never show the text, because it has the name of this computer.
+        assert!(text.is_empty(), "it paired");
+        (exit, problem.trim_end().to_string())
+    };
+    let wrong = "Use the address that \"t3th3r hub pair\" prints.";
+    for url in [
+        "synthetic-sensitive-input",
+        "127.0.0.1:1",
+        "http://localhost:1",
+        "https://127.0.0.1:1",
+        "http://192.0.2.1:7433",
+    ] {
+        assert_eq!(pair(url, "WDJB-MJHT"), (2, wrong.into()), "{url}");
+    }
+    // Nobody uses this port.
+    let nobody = "Could not reach the hub. Check that it runs, that Tailscale is on, and that no \
+                  firewall blocks it.";
+    assert_eq!(pair("http://127.0.0.1:1", "WDJB-MJHT"), (1, nobody.into()));
+    assert_eq!(fs::read_dir(&home.0).unwrap().count(), 0);
+
+    let _hub = home.start("hub", LOCAL);
+    let url = format!("http://127.0.0.1:{}", home.port(1));
+    let refused = "The hub did not accept this code. Make a new one with \"t3th3r hub pair\".";
+    for code in ["WDJB-MJHT", ""] {
+        assert_eq!(pair(&url, code), (1, refused.into()));
+    }
+
+    // Another command holds this file as long as it runs.
+    let first = File::open(home.data("agent.node")).unwrap();
+    first.lock().unwrap();
+    let command = home.command_of("agent", &["pair", &url, "WDJB-MJHT"]);
+    let mut second = home.spawn("second", command);
+    let waiting = "Another \"agent pair\" is running. Waiting for it to end.\n";
+    eventually(|| (second.output() == waiting).then_some(()));
+    assert!(second.process.try_wait().unwrap().is_none());
+    first.unlock().unwrap();
+    assert_eq!(second.end(), (1, format!("{waiting}{refused}\n")));
+    assert!(!home.data("agent.token").exists());
+}
+
+/// Sits between the agent and the hub, because no network breaks at the right moment by itself.
+struct Proxy {
+    port: u16,
+    state: Arc<Mutex<Between>>,
+    /// Takes the connections.
+    thread: Option<JoinHandle<()>>,
+}
+
+/// Only one request at a time gets this.
+struct Between {
+    home: Arc<Home>,
+    hub: Running,
+    /// How many hubs have run.
+    starts: usize,
+    hub_port: u16,
+    /// The first sample of each bucket, for each request that had buckets.
+    seen: Vec<Vec<u64>>,
+    /// The `Authorization` of the last request with buckets that was passed on with its answer.
+    delivered: String,
+    is_over: bool,
+}
+
+/// The first line with the headers, and the body.
+type Message = (String, Vec<u8>);
+
+impl Proxy {
+    /// Also starts the hub.
+    fn start(home: &Arc<Home>) -> Self {
+        let state = Arc::new(Mutex::new(Between {
+            hub: home.start("hub 1", LOCAL),
+            hub_port: home.port(1),
+            home: home.clone(),
+            starts: 1,
+            seen: Vec::new(),
+            delivered: String::new(),
+            is_over: false,
+        }));
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let own = state.clone();
+        let thread = thread::spawn(move || {
+            thread::scope(|scope| {
+                for agent in listener.incoming() {
+                    if own.lock().unwrap().is_over {
+                        break;
+                    }
+                    scope.spawn(|| pass_on(agent.unwrap(), &own));
+                }
+            });
+        });
+        Self {
+            port,
+            state,
+            thread: Some(thread),
+        }
+    }
+
+    fn state(&self) -> MutexGuard<'_, Between> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Ends the hub and all threads. The agent must have ended before.
+    fn end(&mut self) -> thread::Result<()> {
+        let mut state = self.state();
+        state.hub.kill();
+        state.is_over = true;
+        drop(state);
+        // This wakes the thread.
+        let _ = TcpStream::connect((Ipv4Addr::LOCALHOST, self.port));
+        self.thread.take().map_or(Ok(()), JoinHandle::join)
+    }
+}
+
+impl Drop for Proxy {
+    fn drop(&mut self) {
+        let _ = self.end();
+    }
+}
+
+impl Between {
+    fn restart_hub(&mut self) {
+        self.hub.kill();
+        self.starts += 1;
+        self.hub = self.home.start(&format!("hub {}", self.starts), LOCAL);
+        self.hub_port = self.home.port(self.starts);
+    }
+}
+
+/// Passes on the requests of one connection. The first three with buckets end it in different ways.
+fn pass_on(mut agent: TcpStream, state: &Mutex<Between>) {
+    let mut open = None;
+    while let Some((head, body)) = read_message(&mut agent) {
+        let mut state = state.lock().unwrap();
+        let hub = open.get_or_insert_with(|| {
+            TcpStream::connect((Ipv4Addr::LOCALHOST, state.hub_port)).unwrap()
+        });
+        // The hub wants to see its own address.
+        let host = |port| format!("\r\nHost: 127.0.0.1:{port}\r\n");
+        let own = host(agent.local_addr().unwrap().port());
+        assert!(head.contains(&own));
+        let head = head.replace(&own, &host(state.hub_port));
+        let request = [head.as_bytes(), &body].concat();
+
+        let ingest: Value = serde_json::from_slice(&body).unwrap();
+        let buckets = ingest["buckets"].as_array().into_iter().flatten();
+        let buckets: Vec<_> = buckets
+            .map(|one| one["first_seq"].as_u64().unwrap())
+            .collect();
+        let has_buckets = !buckets.is_empty();
+        if has_buckets {
+            state.seen.push(buckets);
+        }
+        let case = if has_buckets { state.seen.len() } else { 0 };
+        if case == 2 {
+            // The hub dies in the middle of the request.
+            hub.write_all(&request[..head.len() + body.len() / 2])
+                .unwrap();
+            return state.restart_hub();
+        }
+        hub.write_all(&request).unwrap();
+        let (answer, stored) = read_message(hub).expect("the hub answers");
+        if (1..=3).contains(&case) {
+            // The hub has it, but the agent never hears of that.
+            assert!(answer.starts_with("HTTP/1.1 200 ") && stored == br#"{"rejected":0}"#);
+            if case == 3 {
+                state.restart_hub();
+            }
+            return;
+        }
+        // The agent can have given up.
+        let _ = agent.write_all(&[answer.as_bytes(), &stored].concat());
+        if has_buckets && answer.starts_with("HTTP/1.1 200 ") {
+            let line = head.lines().find(|line| line.starts_with("Authorization"));
+            state.delivered = line.unwrap().into();
+        }
+    }
+}
+
+/// None if the connection ends.
+fn read_message(stream: &mut TcpStream) -> Option<Message> {
+    let mut head = Vec::new();
+    while !head.ends_with(b"\r\n\r\n") {
+        let mut byte = [0];
+        stream.read_exact(&mut byte).ok()?;
+        head.push(byte[0]);
+    }
+    let head = String::from_utf8(head).unwrap();
+    let mut lengths = head.lines().filter_map(|line| {
+        let (name, length) = line.split_once(": ")?;
+        let is_length = name.eq_ignore_ascii_case("content-length");
+        is_length.then(|| length.parse().unwrap())
+    });
+    let mut body = vec![0; lengths.next().unwrap()];
+    stream.read_exact(&mut body).ok()?;
+    Some((head, body))
+}
+
+/// The messages here never show the name of this computer or a token.
+#[test]
+fn an_agent_and_a_hub_that_is_killed_lose_nothing_and_store_nothing_twice() {
+    let home = Arc::new(Home::new("two processes"));
+    let mut proxy = Proxy::start(&home);
+    let url = format!("http://127.0.0.1:{}", proxy.port);
+    let read = |file: &str| fs::read_to_string(home.data(file)).unwrap();
+    // Pairs, and gives the code, the text and the token.
+    let pair = || {
+        let code = home.code(proxy.state().hub_port, true);
+        let said = said(&mut home.command_of("agent", &["pair", &url, &code]));
+        assert!(said.0 == 0 && said.2.is_empty(), "{}", said.2);
+        let file = read("agent.token");
+        let lines: Vec<_> = file.lines().collect();
+        assert_eq!(lines[..2], [&url["http://".len()..], "127.0.0.1"]);
+        (code, said.1, lines[2].to_string())
+    };
+    let (first_code, text, first_token) = pair();
+    let name: String = {
+        let db = open(&home.data("hub.db")).unwrap();
+        let query = "SELECT name FROM nodes";
+        db.query_row(query, [], |row| row.get(0)).unwrap()
+    };
+    let paired = format!("Paired. The hub calls this machine \"{name}\".\n");
+    assert!(text == format!("{paired}Now run: t3th3r agent install\n"));
+    let node = read("agent.node");
+
+    let mut agent = home.spawn("agent", home.command_of("agent", &["run"]));
+    // The first bucket needs up to 10 seconds.
+    eventually(|| (proxy.state().starts == 3).then_some(()));
+    // The agent runs now, and it sees the new token by itself.
+    let (second_code, text, second_token) = pair();
+    assert!(text == paired);
+    assert!(read("agent.node") == node && second_token != first_token);
+    let new = format!("Authorization: Bearer {second_token}");
+    eventually(|| (proxy.state().delivered == new).then_some(()));
+    assert!(agent.process.try_wait().unwrap().is_none());
+    agent.kill();
+    assert_eq!(agent.output(), "");
+    proxy.end().expect("every request was as expected");
+
+    let seen = &proxy.state().seen;
+    for case in [1, 3] {
+        // Without this the hub had no chance to store something twice.
+        let mut later = seen[case..].iter().flatten();
+        let first = seen[case - 1][0];
+        assert!(later.any(|again| *again == first), "{case}: {seen:?}");
+    }
+
+    let db = open(&home.data("hub.db")).unwrap();
+    let rows = |query: &str| -> Vec<(i64, i64)> {
+        let mut query = db.prepare(query).unwrap();
+        let rows = query.query_map([], |row| Ok((row.get(0)?, row.get(1)?)));
+        rows.unwrap().map(Result::unwrap).collect()
+    };
+    let log = home.log_of("agent");
+    let run_id: String = {
+        let query = "SELECT group_concat(DISTINCT run_id) FROM buckets";
+        db.query_row(query, [], |row| row.get(0)).unwrap()
+    };
+    assert!(log[0].contains(&format!(" run_id={run_id} ")), "{log:?}");
+    let buckets = rows("SELECT first_seq, last_seq FROM buckets ORDER BY first_seq");
+    for pair in buckets.windows(2) {
+        assert_eq!(pair[1].0, pair[0].1 + 1, "{buckets:?}");
+    }
+    let samples = buckets.last().unwrap().1 - buckets[0].0 + 1;
+    let sum = "SELECT count(DISTINCT node), sum(n) FROM buckets";
+    assert_eq!(rows(sum), [(1, samples)]);
+    let of = |table: &str, rest: &str| {
+        let from = format!("FROM {table} JOIN series ON id = series");
+        rows(&format!("SELECT series, sum(n) {from} {rest}"))
+    };
+    let memory = "WHERE metric = 'memory_used'";
+    let each = "GROUP BY series ORDER BY series";
+    let all = of("p10", each);
+    assert_eq!(all, of("p300", each));
+    assert!(all.len() > 1 && all.iter().all(|(_, n)| *n <= samples));
+    for table in ["p10", "p300"] {
+        // A bucket that was stored twice would show here.
+        assert_eq!(of(table, memory)[0].1, samples);
+    }
+
+    let connected = |line: &String| line.starts_with("hub connected waiting=");
+    assert!(log.iter().any(connected), "{log:?}");
+    // On a slow computer the failures can take long enough for the log.
+    let is_known = |line: &String| connected(line) || line.starts_with("hub failed reason=");
+    assert!(log[1..].iter().all(is_known), "{log:?}");
+    let logs = [log, home.log()].concat().join("\n");
+    for private in [
+        &first_token,
+        &second_token,
+        &first_code,
+        &second_code,
+        &name,
+    ] {
+        assert!(!logs.contains(private.as_str()));
+    }
+    assert!(!logs.contains("127.0.0.1") && !logs.contains("http"));
+    #[cfg(unix)]
+    for file in ["agent.node", "agent.token"] {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(home.data(file)).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600, "{file}");
+    }
 }

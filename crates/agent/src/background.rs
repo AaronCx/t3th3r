@@ -1,21 +1,28 @@
 //! What runs all the time, the agent or the hub: the lock, the log and the pause of the agent.
 
+mod buckets;
+mod client;
 mod files;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 pub mod hub;
 pub mod install;
 mod job;
 mod log;
+mod outbox;
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+pub mod pair;
+mod sender;
 mod timing;
+mod token;
 
 use crate::sampling::{self, Event};
 use files::{Files, create_folder, private_file};
 use job::{Native, User};
 use log::Log;
+use sender::Sending;
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io;
 use std::process;
-use std::thread;
 use std::time::{Duration, Instant};
 use t3th3r_proto::v2::Collector;
 use timing::Timing;
@@ -24,10 +31,20 @@ use timing::Timing;
 pub const AGENT: &str = "agent";
 pub const HUB: &str = "hub";
 
-/// Samples without an end. Only one process at a time does that for one role.
-pub fn run(role: &str, collector: &mut impl Collector) -> Result<(), &'static str> {
-    let (files, _lock, log) = start(role)?;
-    sample(&files, &log, collector, Instant::now, thread::sleep)
+/// Runs the agent. It takes samples without an end, and only one process at a time does that.
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+pub fn run() -> Result<(), &'static str> {
+    use crate::{NativeCollector, net::own_tailscale};
+    let (files, _lock, log) = start(AGENT)?;
+    // The sender has a collector of its own, but only for the time.
+    let system = || sender::Native {
+        clock: NativeCollector::default(),
+        own_tailscale,
+    };
+    let sending = Sending::start(files.token.clone(), log.clone(), system);
+    let collector = &mut NativeCollector::default();
+    let wait = std::thread::sleep;
+    sample(&files, &log, collector, sending, Instant::now, wait)
 }
 
 /// What every role does first. The caller keeps the lock.
@@ -54,15 +71,20 @@ fn own_files(role: &str) -> Result<Files, &'static str> {
 fn lock(role: &str, files: &Files) -> io::Result<File> {
     create_folder(&files.data)?;
     let lock = private_file().write(true).open(&files.lock)?;
-    match lock.try_lock() {
-        Ok(()) => {}
-        Err(TryLockError::WouldBlock) => {
-            eprintln!("Another {role} is running. Waiting for it to end.");
-            lock.lock()?;
-        }
-        Err(TryLockError::Error(error)) => return Err(error),
-    }
+    wait_for_lock(&lock, role)?;
     Ok(lock)
+}
+
+/// Says so if it has to wait. `holder` is what can hold the lock.
+fn wait_for_lock(file: &File, holder: &str) -> io::Result<()> {
+    match file.try_lock() {
+        Ok(()) => Ok(()),
+        Err(TryLockError::WouldBlock) => {
+            eprintln!("Another {holder} is running. Waiting for it to end.");
+            file.lock()
+        }
+        Err(TryLockError::Error(error)) => Err(error),
+    }
 }
 
 /// Whether a process holds the lock now.
@@ -83,6 +105,7 @@ fn sample(
     files: &Files,
     log: &Log,
     collector: &mut impl Collector,
+    mut sending: Sending,
     now: impl Fn() -> Instant,
     wait: impl Fn(Duration),
 ) -> Result<(), &'static str> {
@@ -103,16 +126,20 @@ fn sample(
                         "started version={version} run_id={run_id} pid={pid}"
                     ));
                 }
-                Event::Paused => log.write("paused"),
+                Event::Paused => {
+                    log.write("paused");
+                    sending.paused();
+                }
                 Event::Resumed { paused_ms } => {
                     log.write("resumed");
                     timing.resumed(paused_ms);
+                    sending.resumed(paused_ms);
                 }
-                // The hub gets the samples later. Until then only the log looks at them.
                 Event::Sample(snapshot) => {
                     if let Some(line) = timing.sample(&snapshot) {
                         log.write(&line);
                     }
+                    sending.sample(snapshot)?;
                 }
             }
             Ok(())
@@ -126,11 +153,15 @@ fn sample(
 
 #[cfg(test)]
 mod tests {
-    use super::files::tests::TestHome;
+    use super::client::tests::{Answer, FakeHub, answer};
+    use super::files::{Replacement, tests::TestHome};
+    use super::token::Pairing;
     use super::*;
-    use std::cell::Cell;
     use std::fs;
-    use t3th3r_proto::v2::{Clocks, Collected, Platform};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
+    use std::thread;
+    use t3th3r_proto::v2::{Clocks, Collected, Ingest, Platform};
 
     #[test]
     fn a_held_lock_is_seen_from_outside_and_ends_with_the_file() {
@@ -158,29 +189,65 @@ mod tests {
         }
     }
 
-    /// A collector without readings, with a clock that only the loop moves.
-    struct Fake<'a> {
-        now_ms: &'a Cell<u64>,
-        slept_ms: &'a Cell<u64>,
+    /// A collector without readings. Only the loop moves its clock.
+    #[derive(Clone, Default)]
+    struct Fake {
+        now_ms: Arc<AtomicU64>,
+        slept_ms: Arc<AtomicU64>,
+        /// The clocks fail at this time. Nothing else ends the loop.
+        end_ms: u64,
         collected_ms: Vec<u64>,
     }
 
-    impl Collector for Fake<'_> {
+    impl Collector for Fake {
         const PLATFORM: Platform = Platform::Linux;
 
-        /// The clocks fail after 90 seconds. Nothing else ends the loop.
         fn clocks(&self) -> Option<Clocks> {
-            let now = self.now_ms.get();
-            (now < 90_000).then_some(Clocks {
-                boot_ms: now + self.slept_ms.get(),
+            let now = self.now_ms.load(SeqCst);
+            (now < self.end_ms).then_some(Clocks {
+                boot_ms: now + self.slept_ms.load(SeqCst),
                 awake_ms: now,
             })
         }
 
         fn collect(&mut self) -> Collected {
-            self.collected_ms.push(self.now_ms.get());
+            self.collected_ms.push(self.now_ms.load(SeqCst));
             Collected::default()
         }
+    }
+
+    impl Fake {
+        /// Samples until the clocks fail. `at` hears each new time before the loop goes on.
+        fn run(&mut self, files: &Files, at: impl Fn(u64)) -> Result<(), &'static str> {
+            let clock = Self {
+                end_ms: u64::MAX,
+                ..self.clone()
+            };
+            let log = Log::new(&files.log);
+            let sending = Sending::start(files.token.clone(), log.clone(), || sender::Native {
+                clock,
+                own_tailscale: Vec::new,
+            });
+            let (start, now_ms) = (Instant::now(), self.now_ms.clone());
+            sample(
+                files,
+                &log,
+                self,
+                sending,
+                || start + Duration::from_millis(now_ms.load(SeqCst)),
+                |time| {
+                    let time = time.as_millis() as u64;
+                    at(now_ms.fetch_add(time, SeqCst) + time);
+                },
+            )
+        }
+    }
+
+    /// What the log says, without the times.
+    fn lines(files: &Files) -> Vec<String> {
+        let text = fs::read_to_string(&files.log).unwrap();
+        let lines = text.lines().map(|line| line.split_once(' ').unwrap().1);
+        lines.map(String::from).collect()
     }
 
     #[test]
@@ -188,44 +255,30 @@ mod tests {
         let home = TestHome::new("pause");
         let files = home.files();
         create_folder(&files.data).unwrap();
-        let (now_ms, slept_ms) = (Cell::new(0), Cell::new(0));
         let mut collector = Fake {
-            now_ms: &now_ms,
-            slept_ms: &slept_ms,
-            collected_ms: Vec::new(),
+            end_ms: 90_000,
+            ..Fake::default()
         };
-        let start = Instant::now();
-        let result = sample(
-            &files,
-            &Log::new(&files.log),
-            &mut collector,
-            || start + Duration::from_millis(now_ms.get()),
-            |time| {
-                now_ms.set(now_ms.get() + time.as_millis() as u64);
-                match now_ms.get() {
-                    5_000 => fs::write(&files.pause, "").unwrap(),
-                    // An hour of sleep during the pause.
-                    10_000 => slept_ms.set(3_600_000),
-                    25_000 => fs::remove_file(&files.pause).unwrap(),
-                    _ => {}
-                }
-            },
-        );
+        let slept_ms = collector.slept_ms.clone();
+        let result = collector.run(&files, |now_ms| match now_ms {
+            5_000 => fs::write(&files.pause, "").unwrap(),
+            // An hour of sleep during the pause.
+            10_000 => slept_ms.store(3_600_000, SeqCst),
+            25_000 => fs::remove_file(&files.pause).unwrap(),
+            _ => {}
+        });
         assert_eq!(result, Err("Could not read the system clocks."));
         let ticks = (0..5).chain(25..=90).map(|second| second * 1_000);
         assert!(collector.collected_ms.into_iter().eq(ticks));
 
-        let text = fs::read_to_string(&files.log).unwrap();
-        let lines: Vec<_> = text
-            .lines()
-            .map(|line| line.split_once(' ').unwrap().1)
-            .collect();
+        let lines = lines(&files);
         let started: Vec<_> = lines[0].split(' ').collect();
         assert_eq!(started.len(), 4);
         assert_eq!(started[0], "started");
         assert_eq!(started[1], concat!("version=", env!("CARGO_PKG_VERSION")));
         assert_eq!(started[2].strip_prefix("run_id=").unwrap().len(), 32);
         assert_eq!(started[3], format!("pid={}", process::id()));
+        // It is not paired, so there is no word about a hub.
         assert_eq!(
             lines[1..],
             [
@@ -236,5 +289,96 @@ mod tests {
                 "error Could not read the system clocks.",
             ]
         );
+    }
+
+    #[test]
+    fn a_paired_agent_sends_each_sample_and_the_last_bucket_before_a_pause() {
+        let home = TestHome::new("sends");
+        let files = home.files();
+        create_folder(&files.data).unwrap();
+        let hub = FakeHub::start(|_| Answer::Bytes(answer(200, r#"{"rejected":0}"#)));
+        let pairing = Pairing {
+            hub: hub.address,
+            own: *hub.address.ip(),
+            token: "a".repeat(64),
+        };
+        let file = Replacement::new(&files.token).unwrap();
+        pairing.write(file).unwrap();
+        // The time stands still until so many requests are there.
+        let arrive = |count| {
+            let start = Instant::now();
+            while hub.requests().len() < count {
+                assert!(start.elapsed() < Duration::from_secs(20), "it never came");
+                thread::sleep(Duration::from_millis(1));
+            }
+        };
+        let mut collector = Fake {
+            end_ms: 13_000,
+            ..Fake::default()
+        };
+        // The samples come at 1 to 4, 9 and 10 seconds, and the pauses begin at 5 and 11. The end
+        // of a pause needs the clocks.
+        let result = collector.run(&files, |now_ms| {
+            arrive(match now_ms / 1_000 {
+                second @ 0..=5 => (second as usize).saturating_sub(1),
+                6..=9 => 5,
+                second @ 10..=12 => second as usize - 4,
+                _ => 8,
+            });
+            match now_ms {
+                5_000 | 11_000 => fs::write(&files.pause, "").unwrap(),
+                9_000 | 13_000 => fs::remove_file(&files.pause).unwrap(),
+                _ => {}
+            }
+        });
+        assert_eq!(result, Err("Could not read the system clocks."));
+
+        let requests = hub.requests();
+        let requests = requests.iter().map(|one| Ingest::read(&one.body).unwrap());
+        let requests: Vec<_> = requests.map(|(ingest, _)| ingest).collect();
+        let newest: Vec<_> = requests.iter().map(|one| one.live.seq).collect();
+        assert_eq!(newest, [1, 2, 3, 4, 4, 5, 6, 6]);
+        // The samples and the pauses. The end of 10 seconds can lie between two samples, so there
+        // can be one more bucket.
+        let sums = |range: std::ops::Range<usize>| {
+            let buckets = requests[range].iter().flat_map(|one| &one.buckets);
+            buckets.fold((0, 0), |(n, ms), one| (n + one.n, ms + one.paused_ms))
+        };
+        assert_eq!([sums(0..5), sums(5..8)], [(4, 0), (2, 4_000)]);
+        assert_eq!(hub.connections(), 1);
+        assert_eq!(
+            lines(&files)[1..],
+            [
+                "hub connected waiting=0",
+                "paused",
+                "resumed",
+                "paused",
+                "error Could not read the system clocks.",
+            ]
+        );
+    }
+
+    #[test]
+    fn without_the_sender_the_agent_ends() {
+        let home = TestHome::new("no sender");
+        let files = home.files();
+        let log = Log::new(&files.log);
+        // This ends the thread like a panic, but another test watches the messages of panics.
+        let system = || -> sender::Native<Fake> { std::panic::resume_unwind(Box::new(())) };
+        let sending = Sending::start(files.token.clone(), log.clone(), system);
+        let mut collector = Fake {
+            end_ms: 1_000_000,
+            ..Fake::default()
+        };
+        let (start, now_ms) = (Instant::now(), collector.now_ms.clone());
+        let now = || start + Duration::from_millis(now_ms.load(SeqCst));
+        let wait = |time: Duration| {
+            thread::sleep(Duration::from_millis(1));
+            now_ms.fetch_add(time.as_millis() as u64, SeqCst);
+        };
+        let result = sample(&files, &log, &mut collector, sending, now, wait);
+        let problem = "The part that sends to the hub has stopped.";
+        assert_eq!(result, Err(problem));
+        assert_eq!(lines(&files)[1..], [format!("error {problem}")]);
     }
 }

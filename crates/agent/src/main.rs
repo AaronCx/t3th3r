@@ -17,6 +17,7 @@ const USAGE: &str = "Usage: t3th3r agent --once --json
        t3th3r agent run
        t3th3r agent install
        t3th3r agent uninstall
+       t3th3r agent pair URL CODE
        t3th3r hub run [--listen IP:PORT]...  (at most 3)
        t3th3r hub install
        t3th3r hub uninstall
@@ -102,6 +103,16 @@ fn run_hub(command: HubCommand) -> ExitCode {
         HubCommand::Pair => hub::pair(),
         HubCommand::Revoke(name) => hub::revoke(&name),
     })
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+fn pair_agent(url: Option<&str>, code: &str) -> ExitCode {
+    use background::pair;
+    let Some(hub) = url.and_then(pair::hub_address) else {
+        eprintln!("Use the address that \"t3th3r hub pair\" prints.");
+        return ExitCode::from(2);
+    };
+    report(pair::pair(hub, code))
 }
 
 /// Prints what a command says, or its problem.
@@ -215,7 +226,7 @@ fn main() -> ExitCode {
         {
             #[cfg(any(target_os = "macos", target_os = "windows"))]
             if command == "run" {
-                background::run(background::AGENT, &mut NativeCollector::default())
+                background::run()
             } else {
                 return report(if command == "install" {
                     background::install::install(background::AGENT)
@@ -225,6 +236,19 @@ fn main() -> ExitCode {
             }
             #[cfg(not(any(target_os = "macos", target_os = "windows")))]
             {
+                eprintln!("{NOT_HERE}");
+                return ExitCode::from(2);
+            }
+        }
+        [mode, command, url, code] if mode == "agent" && command == "pair" => {
+            let Some(code) = code.to_str() else {
+                return usage_error();
+            };
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            return pair_agent(url.to_str(), code);
+            #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+            {
+                let _ = (url, code);
                 eprintln!("{NOT_HERE}");
                 return ExitCode::from(2);
             }

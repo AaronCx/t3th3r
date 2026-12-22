@@ -1,6 +1,6 @@
 # T3TH3R
 
-T3TH3R is an [MIT-licensed](LICENSE), local-first fleet monitor for people running models on their own machines. **The current build is a read-only Rust agent for one machine.** It prints hardware readings as JSON on macOS and Windows. It can also [run in the background](#run-it-in-the-background) all the time. The agent needs no hub, no network access and no elevated privileges. A first version of [the hub](#the-hub) can store the history of several machines, but no agent sends to it yet.
+T3TH3R is an [MIT-licensed](LICENSE), local-first fleet monitor for people running models on their own machines. **The current build is a read-only Rust agent for one machine.** It prints hardware readings as JSON on macOS and Windows. It can also [run in the background](#run-it-in-the-background) all the time. If you [pair it with a hub](#pair-a-machine), it sends its readings there, and [the hub](#the-hub) stores the history of several machines. **You cannot view that history yet.** An agent without a hub uses no network, and no agent needs elevated privileges.
 
 | Reading | macOS | Windows |
 | --- | --- | --- |
@@ -54,13 +54,13 @@ The first read only begins the windows, so the first output comes about one seco
 
 Sources that take long to open stay open for the whole run. If one fails in three samples in a row, the agent closes it and opens it again. It waits at least a minute between two openings, then twice as long each time, up to one hour. So a counter that is missing right after sign-in can still appear later.
 
-With `--once` and `--count` the agent stores nothing. The background agent keeps [a small log](#the-log) without readings. **A snapshot names your hardware:** the model of the computer, the processor and the GPUs, the system version and, on Windows, the PCI address of each GPU. It has no computer name, account, serial number, process list or network data. Its `run_id` is random and new at every start. The clocks still show when the machine was last started, so outputs of the same machine can be matched. Readings and timestamps can still reveal patterns of activity. Keep any redirected output private.
+With `--once` and `--count` the agent stores and sends nothing. The background agent keeps [a small log](#the-log) without readings, and it sends snapshots only to [the hub that you paired it with](#what-an-agent-sends). **A snapshot names your hardware:** the model of the computer, the processor and the GPUs, the system version and, on Windows, the PCI address of each GPU. It has no computer name, account, serial number, process list or network data. Its `run_id` is random and new at every start. The clocks still show when the machine was last started, so outputs of the same machine can be matched. Readings and timestamps can still reveal patterns of activity. Keep any redirected output private.
 
 ## Run it in the background
 
 `agent install` sets up the agent on a Mac or a Windows PC, so that it runs all the time. It starts when you sign in. If it ends, the system starts it again, within about 10 seconds on a Mac and within about a minute on Windows.
 
-**You cannot see its readings yet.** The background agent takes one sample each second and drops it. It keeps only a log. [The hub](#the-hub) can store samples, but the agent does not send them yet.
+**You cannot see its readings yet.** The background agent takes one sample each second. After you [pair it with a hub](#pair-a-machine), it sends the samples there, and the hub stores them. Without a hub it holds only the newest sample and the sums of the last 10 seconds in memory, writes no reading to the disk and sends nothing.
 
 ### Install and uninstall
 
@@ -87,6 +87,8 @@ target/release/t3th3r agent uninstall
 
 This stops the agent and deletes the job and the program. **The data folder and the log folder stay.** The command prints their paths. Delete them yourself if you do not need them.
 
+**If the agent was paired, its token stays in `agent.token`, and it is still valid.** Also run `t3th3r hub revoke NAME` on the computer with the hub.
+
 If you no longer have the source checkout, run the installed program from the table below with `agent uninstall`. If Windows does not let it delete itself, the command prints its path, and you can delete the file afterwards.
 
 ### Where the files are
@@ -98,14 +100,19 @@ If you no longer have the source checkout, run the installed program from the ta
 | Log | `~/Library/Logs/T3TH3R/agent.log` | `%LOCALAPPDATA%\T3TH3R\logs\agent.log` |
 | Job | `~/Library/LaunchAgents/t3th3r.agent.plist` | The task `T3TH3R agent` in Task Scheduler |
 
-The data folder holds `agent.lock`. This empty file makes sure that only one agent takes samples. Do not delete it while an agent runs.
+| File in the data folder | What it is |
+| --- | --- |
+| `agent.lock` | An empty file that makes sure that only one agent takes samples. Do not delete it while an agent runs. |
+| `agent.node` | Only after pairing: a random ID, by which the hub knows this machine again. If you delete it, the hub takes the machine for a new one after the next pairing. |
+| `agent.token` | Only after pairing: the address of the hub, the address that this machine had when it paired, and the token. **Keep it private.** On a Mac only your account can read it. |
 
 ### The log
 
 The log has at most two files of 1 MB each: `agent.log` and the older `agent.old.log`. All times in it are UTC.
 
 - **It holds:** when the agent started, its version, a random ID and its process number, pauses and errors. After the first minute and then every 10 minutes awake, a `timing` line says how regular the samples were, how long the computer slept, and which readings were missing how often and why.
-- **It does not hold:** readings, names of hardware or people, or paths.
+- **After pairing it also holds** lines that begin with `hub`: when the hub took something for the first time and again after a failure (`connected`), why it did not (`failed`, only after 10 seconds, and once for each reason until the hub answers or you pair again), and how many steps of 10 seconds were lost in a long outage (`dropped`) or refused by the hub (`rejected`). These two numbers can be a little too high, because a step can count although the hub has stored it. `waiting` is the number of steps that the hub does not have yet.
+- **It does not hold:** readings, names of hardware or people, paths, addresses, codes or tokens.
 - **It can still show when the computer was in use.** Keep that in mind before you share it.
 
 ### Pause
@@ -124,7 +131,7 @@ New-Item "$env:LOCALAPPDATA\T3TH3R\agent.pause"
 Remove-Item "$env:LOCALAPPDATA\T3TH3R\agent.pause"
 ```
 
-The first line of each pair begins the pause, and the second ends it. The log then says `paused` and `resumed`. After a pause of more than 10 seconds the first sample has no rates. `--once` and `--count` ignore this file.
+The first line of each pair begins the pause, and the second ends it. The log then says `paused` and `resumed`. After a pause of more than 10 seconds the first sample has no rates. A paired agent sends its last step when the pause begins, and then nothing until the end. If the hub did not answer at that moment or just before, or if older steps still wait, the rest stays in memory until the pause ends. It is lost if the agent ends before that. `--once` and `--count` ignore this file.
 
 ### Limits
 
@@ -132,7 +139,7 @@ The first line of each pair begins the pause, and the second ends it. The log th
 - On a Windows PC only one account can have it.
 - **Before Windows 11 version 24H2 a console window stays open while the agent runs.** If you close it, the agent ends and starts again within about a minute.
 - On a PC with User Account Control switched off, every terminal runs as administrator. You cannot install the agent there.
-- There is no background agent for Linux yet.
+- There is no background agent for Linux yet, and no pairing.
 
 ### Check the installed agent
 
@@ -150,25 +157,67 @@ python3 -B scripts/check_background_agent.py
 | `--load` | Keeps every processor core busy during the measurement |
 | `--running FILE` | Kills nothing. The first call saves the memory use of the agent in the file, and on Windows also its number of handles. A later call with the same file shows whether they have grown. The agent must have run for an hour before the first call. |
 
-To pass, the median time between two samples must be 980 to 1020 ms, with samples for at least 99% of the seconds. CPU usage and used memory may be missing in at most 1% of the samples. The agent must use less than 1% of one core and less than 50 MB of memory. Between two calls with `--running` its memory may grow by at most 5 MB and its handles by at most 50.
+To pass, the median time between two samples must be 980 to 1020 ms, with samples for at least 99% of the seconds. CPU usage and used memory may be missing in at most 1% of the samples. The agent must use less than 1% of one core and less than 50 MB of memory. Between two calls with `--running` its memory may grow by at most 5 MB and its handles by at most 50. If a paired agent could not reach its hub for hours in between, the memory can have grown by more.
 
 The exit code is 0 for a pass, 1 for a value outside its limit, and 2 if the script could not measure. If you pause the agent, the script stops at once, also its load. A call with `--running` needs a `timing` line from the last 11 minutes. If there is none, the agent was paused, the computer slept, or the agent no longer takes samples.
 
 ## The hub
 
-The hub is the same program in another role. It runs on one computer and keeps the history of all your machines in one database. **No agent sends to it yet, and it does not show readings yet.** Today you can start it, pair with a code and store readings over its interface, which is version 1 and can still change. The agent learns to pair and to send in the next step.
+The hub is the same program in another role. It runs on one computer and keeps the history of all your machines in one database. **It stores readings, but you cannot view them yet.** There is no dashboard, and nobody can read the history over the network. The interface between the agent and the hub is version 1 and can still change, so use the same build on all machines.
 
 | Command | What it does |
 | --- | --- |
 | `t3th3r hub run` | Runs the hub in this terminal, on macOS and Windows. If another hub is running, it waits until that one ends. |
 | `t3th3r hub install` | Runs it in the background, only on a Mac. It works like [the install of the agent](#install-and-uninstall), and both can be installed together. |
 | `t3th3r hub pair` | Prints a code for one machine. The code works once, within 10 minutes. After five wrong codes it stops working. |
+| `t3th3r agent pair URL CODE` | Runs on the machine that you want to add. See [Pair a machine](#pair-a-machine). |
 | `t3th3r hub revoke NAME` | The machine can no longer send. Its history stays. Put a name with spaces in quotation marks. |
 | `t3th3r hub uninstall` | Stops the hub and deletes its job and its program |
 
-`hub pair` already prints the command `t3th3r agent pair` for the other machine. This version does not have that command yet. `hub pair` and `hub revoke` also work while the hub is running.
+`hub pair` and `hub revoke` also work while the hub is running.
 
 To see that the hub runs, open `http://127.0.0.1:7433` on the same computer. The page says only that.
+
+### Pair a machine
+
+Both computers need this program. If they are not the same computer, both also need Tailscale, signed in to the same network. Use normal terminals, without `sudo`. In all commands here `t3th3r` stands for the program that you built, for example `target/release/t3th3r`.
+
+1. On the computer that keeps the history, start the hub with `t3th3r hub install` on a Mac or with `t3th3r hub run` on Windows.
+2. On the same computer, run `t3th3r hub pair`. It prints a code and the complete command for the next step:
+
+   ```
+   Code: WDJB-MJHT (for one machine, valid for 10 minutes)
+   On this machine:     t3th3r agent pair http://127.0.0.1:7433 WDJB-MJHT
+   On another machine:  t3th3r agent pair http://100.64.0.1:7433 WDJB-MJHT
+   ```
+
+3. On the machine that you want to add, run the line that fits. The computer with the hub can also be a machine in it. If everything went well, the answer is `Paired. The hub calls this machine "NAME".`
+4. If the answer also says `Now run: t3th3r agent install`, [install the agent](#install-and-uninstall). An agent that runs already begins to send within a second. If it is from an older build, install it again.
+
+- **The name** is the one in the settings of the computer, cut to 64 characters. If another machine already has it, the new one becomes `NAME (2)`.
+- **Pair again** if the machine got another Tailscale address. The log of the agent then says `address_changed`. The hub keeps the history of the machine, and the old token stops working.
+- **To change to another hub,** pair the machine with the new one. Steps that still wait go there too. The old hub keeps the history and still accepts the old token, so also run `t3th3r hub revoke NAME` there.
+- **If the command fails after it has sent the code,** make a new code. It never sends one twice.
+- **A copied disk has the same `agent.node`.** Then the hub takes both computers for one machine, and pairing the copy locks out the original. Delete `agent.node` on the copy before you pair it.
+
+### What an agent sends
+
+**A paired agent sends only to the hub that it was paired with.** It uses no other server, no proxy and follows no redirect.
+
+- **Each second:** the newest snapshot, with all the fields under [Read a snapshot](#read-a-snapshot). In a test on a Mac this was about 4 KB each time, so about a third of a gigabyte in a day.
+- **Every 10 seconds:** a step with the number, the sum, the lowest and the highest value of each reading, and when the samples were taken, how long the computer slept and how long the agent was paused. The hub stores only these steps. It forgets a snapshot at once.
+- **Once, when you pair:** the code, the name of the computer and the random ID from `agent.node`.
+- **Where to:** only `127.0.0.1` or an address in your Tailscale network. Before it sends anything, the agent checks that this machine still has the Tailscale address with which it paired. So the token does not go into another network with the same addresses.
+
+**If the hub is away, the steps wait in memory,** up to 8 MB. That is about 36 hours for a machine with 15 series, such as the CPU usage or the power of one GPU. From about 25 series on, such as a PC with four NVIDIA cards, it is less than 24 hours. When there is no more room, the oldest steps go first. If the agent ends, everything that still waits is lost. The agent tries again after 1, 2, 4, 8 and then every 10 seconds, and the hub stores no step twice.
+
+To stop it:
+
+| What | How |
+| --- | --- |
+| For a while | [Pause the agent](#pause) |
+| For good, on the machine | Delete `agent.token` in the data folder. The agent stops sending with the next sample, and with the one after it forgets the steps that still wait. If the hub hangs, this can take 15 seconds longer. In a pause it happens only at the end. The token is still valid, so also use the next line. |
+| For good, at the hub | `t3th3r hub revoke NAME`. The agent then asks every 10 seconds until you pair it again or delete `agent.token`. |
 
 ### What can reach it
 
@@ -178,10 +227,11 @@ The hub listens on port 7433 of two addresses: `127.0.0.1`, and the address of t
 - **To store something, a machine needs a token.** It gets one for a code from `hub pair`. The token works only from the address that the machine had when it paired. The database holds only the SHA-256 of a code or a token.
 - **Use only the address with numbers.** The hub refuses requests for a machine name or through `tailscale serve`. On the same computer `localhost:7433` works too.
 - **The hub has no encryption of its own.** Tailscale encrypts everything between two machines.
+- **An agent cannot check who answers on port 7433.** While the hub is not running, another account on the same computer could take the port. It would get the tokens and the newest readings, and it could make the agents drop the steps that still wait. So run the hub only on a computer whose accounts you trust.
 - Another website in your browser cannot pair or store anything. The hub refuses its requests.
 - The firewall of macOS or Windows can ask you whether other machines may reach the hub. This has not been tried yet.
 
-`hub run --listen IP:PORT` listens only on that address, and you can use it up to three times. It is meant for tests, because agents will use only the two normal addresses. `hub pair` still prints those two. On another address nothing is encrypted, so others in that network can read what the machines send, also their tokens.
+`hub run --listen IP:PORT` listens only on that address, and you can use it up to three times. It is meant for tests, because agents use only the two normal addresses. `hub pair` still prints those two. On another address nothing is encrypted, so others in that network can read what the machines send, also their tokens.
 
 ### Files of the hub
 
@@ -392,7 +442,7 @@ node scripts/check_snapshot_schema.cjs
 
 The Python tests cover the observer and offline comparison tools using synthetic captures, and the check of the background agent using invented logs. The blocked-source check reads every file Git tracks, and every new file it does not ignore, and looks for known private-backend, stored-credential, browser-session and terminal-scraping references. It leaves out only itself and its own test. The schema check validates a native snapshot, two example snapshots and the synthetic captures, and it makes sure that the schema refuses broken ones. It runs the debug binary, so build first. On the hosted Mac it also requires measured CPU usage, physical RAM and swap, and a reading for RAM used. Windows CI also checks the declarations of Windows calls against the installed x64 Windows SDK, runs WDDM enumeration, checks the reason on a PC without energy meters and [checks live PDH timestamps](docs/m1-accuracy.md#windows-pdh-timestamps) against the CLI process lifetime. That timing test requires measured CPU usage and checks GPU readings when available. Enumeration can succeed without exposing an eligible GPU.
 
-On macOS and Windows, CI also installs the real background agent, replaces it, kills it, waits for its return and removes it. On the Mac it also installs the hub, opens its page, checks that it listens only on `127.0.0.1`, and removes it. This test is ignored by default. On Windows, CI checks that the program asks for no console window and that `agent install` refuses an administrator.
+On macOS and Windows, CI also installs the real background agent, replaces it, kills it, waits for its return and removes it. On the Mac it also installs the hub, opens its page, checks that it listens only on `127.0.0.1`, and removes it. This test is ignored by default. Another test runs a real hub and a real agent on the same computer and kills the hub in the middle of requests. Afterwards no sample may be missing in the database or count twice. On Windows, CI checks that the program asks for no console window and that `agent install` refuses an administrator.
 
 CI also checks the license and the source of every Rust dependency against [deny.toml](deny.toml).
 
@@ -426,7 +476,7 @@ On Windows, run `py -3.12 -B scripts/capture_m1_accuracy.py --gpu-temperature` s
 
 ## What’s next
 
-M1, the agent for one machine, is finished, and work on M2, a hub with one dashboard for several machines, has started. The agent can already run in the background. It prints snapshot format 2, which the hub will use. The types of that format are in `crates/proto`. The hub is in `crates/hub`. It can pair machines and store what they send. Next, the agent learns to pair and to send.
+M1, the agent for one machine, is finished, and work on M2, a hub with one dashboard for several machines, has started. The agent can already run in the background. It prints snapshot format 2 and can send it to a hub. The types of that format are in `crates/proto`. The hub is in `crates/hub`. It can pair machines and store what they send. Next comes a dashboard that shows it.
 
 Linux collectors and adapters for oMLX, LM Studio, llama.cpp, Ollama and vLLM follow. Other planned work includes optional local inference routing, vendor API spending and electricity cost estimates where measured power and throughput are available. The standalone agent has no provider or account integration. Planned subscription readings would use documented Claude Code and Codex interfaces. A versioned API for optional consumers is planned for M5.
 
