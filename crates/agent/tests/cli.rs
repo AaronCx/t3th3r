@@ -155,18 +155,24 @@ fn assert_snapshot(snapshot: &Value, schema: &Value) {
         } else {
             assert!(system["status"] == "unavailable");
         }
-        let power = &metrics["gpu_power"];
-        assert!(power["source"] == "macos_ioreport" && power["unit"] == "watts");
-        if power["status"] == "estimated" {
-            assert!(
-                power["value"]
-                    .as_f64()
-                    .is_some_and(|x| x.is_finite() && x >= 0.0)
-            );
-            let start = power["window_start_unix_ms"].as_u64().unwrap();
-            assert!(start > 0 && start < power["observed_at_unix_ms"].as_u64().unwrap());
-        } else {
-            assert!(power["status"] == "unavailable");
+        for name in ["gpu_power", "cpu_power", "ane_power", "package_power"] {
+            let power = &metrics[name];
+            assert!(power["source"] == "macos_ioreport" && power["unit"] == "watts");
+            if power["status"] == "estimated" {
+                assert!(
+                    power["value"]
+                        .as_f64()
+                        .is_some_and(|x| x.is_finite() && x >= 0.0)
+                );
+                let start = power["window_start_unix_ms"].as_u64().unwrap();
+                assert!(start > 0 && start < power["observed_at_unix_ms"].as_u64().unwrap());
+            } else {
+                assert!(power["status"] == "unavailable", "{name}");
+            }
+        }
+        // These three come from one read, so they succeed or fail together.
+        for name in ["ane_power", "package_power"] {
+            assert!(metrics[name]["status"] == metrics["cpu_power"]["status"]);
         }
         let gpu = &metrics["gpu_usage"];
         assert!(gpu["source"] == "macos_ioreport" && gpu["unit"] == "percent");
@@ -196,7 +202,9 @@ fn assert_snapshot(snapshot: &Value, schema: &Value) {
     )))]
     assert!(metrics["gpu_power"]["status"] == "unsupported");
     #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
-    assert!(metrics["system_power"]["status"] == "unsupported");
+    for name in ["ane_power", "system_power"] {
+        assert!(metrics[name]["status"] == "unsupported", "{name}");
+    }
     #[cfg(not(any(
         target_os = "windows",
         all(target_os = "macos", target_arch = "aarch64")
@@ -236,7 +244,10 @@ fn assert_snapshot(snapshot: &Value, schema: &Value) {
             assert!(power["status"] == "unavailable", "{name}");
         }
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(not(any(
+        target_os = "windows",
+        all(target_os = "macos", target_arch = "aarch64")
+    )))]
     for name in ["cpu_power", "package_power"] {
         assert!(metrics[name]["status"] == "unsupported", "{name}");
     }

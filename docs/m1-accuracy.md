@@ -57,7 +57,7 @@ If the second prompt remains unanswered for 6.5 seconds, the helper stops any st
 
 ### Supplemental macOS checks
 
-Keep uptime, thermal state, logical core count, memory pressure, the GPU wired limit, GPU non-OFF residency, estimated GPU power, whole-Mac power, system fan speed and die temperature outside the Activity Monitor score. These slots lack an established equivalent numeric reading in that UI. The observer omits them from comparison files. Unsupported slots have no value to compare.
+Keep uptime, thermal state, logical core count, memory pressure, the GPU wired limit, GPU non-OFF residency, estimated GPU, CPU, Neural Engine and package power, whole-Mac power, system fan speed and die temperature outside the Activity Monitor score. These slots lack an established equivalent numeric reading in that UI. The observer omits them from comparison files. Unsupported slots have no value to compare.
 
 Use `node scripts/check_snapshot_schema.cjs` after the build and dependency setup in the [README](../README.md). It checks the v1 contract and reports supplemental availability separately. For an optional local cross-check, compare the same revision's `agent --once --json` privately against read-only queries immediately before and after the run. If a signal changes during the window, leave the observation unconfirmed. Do not change settings or generate memory pressure for this check.
 
@@ -83,6 +83,14 @@ The v1 `gpu_usage` field with source `macos_ioreport` measures non-OFF residency
 Use the same two-sample procedure above. If either estimate is missing, report an incomplete timing check. For each available estimate, require `estimated`, `watts`, `macos_ioreport`, a nonnegative value and an increasing window from `window_start_unix_ms` to `observed_at_unix_ms`. Consecutive windows must not overlap. A schema pass alone says nothing about numerical agreement.
 
 For an independent audit of the calculation, use just the `GPU Energy` total in `Energy Model`. Require one Simple counter with no subgroup, the same provider and channel at both reads, and the numeric unit and label for nanojoules. Do not add other GPU, memory or component channels. Divide the integer energy difference by the elapsed publication time in nanoseconds. Each update must be within 20 ms of its read and both the read and publication intervals must be 750–1500 ms. Reject stale timestamps, resets and partial pairs. Keep only aggregate results and no identifiers. This verifies the conversion, without establishing physical power accuracy.
+
+#### Estimated CPU, Neural Engine and package watts on native Apple Silicon
+
+Activity Monitor shows no watts for these either. On a base M1, M2, M3 or M4 with macOS 27, require `estimated`, `watts`, `macos_ioreport` and one common window for all three slots. On any other Mac with Apple Silicon expect `unavailable` in all three. One value without the others is an error.
+
+Run `agent --count 90 --json` and keep the output private. Leave the Mac idle for the first 20 seconds, run a load on a few CPU cores for 20 seconds, then stop it. `cpu_power` and `package_power` must rise within two seconds and fall again after the end, and `ane_power` must stay near zero. Then run something that uses the GPU and something that uses the Neural Engine, such as text recognition. Only `gpu_power` or `ane_power` may then rise strongly, together with the package.
+
+During steady load `package_power` must be at least the sum of the other three, with 0.5 W of tolerance, and lower than `system_power`. Compare averages over ten seconds or more, because `system_power` is one to two seconds behind. This confirms the meaning of each counter on that chip. It does not prove the watts. That needs an independent reference, such as `powermetrics`, which requires root and is not part of the agent.
 
 #### System fan speed on native Apple Silicon
 

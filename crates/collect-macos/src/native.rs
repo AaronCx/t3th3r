@@ -8,7 +8,10 @@ use t3th3r_proto::v1::{
 };
 
 #[cfg(target_arch = "aarch64")]
-use crate::ioreport::{IoReport, ReportSource};
+use crate::{
+    energy::{ChipEnergy, ChipPower},
+    ioreport::{IoReport, ReportSource},
+};
 
 #[derive(Default)]
 pub struct MacosCollector {
@@ -126,6 +129,19 @@ struct Baseline<T> {
 }
 
 impl<T> Baseline<T> {
+    // Both readings with the window between them, or the time of the attempt
+    // that failed.
+    fn pair(
+        self,
+        read: impl FnOnce() -> Option<T>,
+        now: &impl Fn() -> u64,
+    ) -> Result<(T, T, u64, u64), u64> {
+        let first = self.value.ok_or(self.at)?;
+        let last = read();
+        let end = now();
+        Ok((first, last.ok_or(end)?, self.at, end))
+    }
+
     fn finish(
         self,
         read: impl FnOnce() -> Option<T>,
@@ -134,13 +150,11 @@ impl<T> Baseline<T> {
         source: Source,
         calculate: impl FnOnce(T, T, u64, u64) -> Option<Metric<f64>>,
     ) -> Metric<f64> {
-        let Some(first) = self.value else {
-            return Metric::unavailable(unit, source, self.at);
-        };
-        let last = read();
-        let end = now();
-        last.and_then(|last| calculate(first, last, self.at, end))
-            .unwrap_or_else(|| Metric::unavailable(unit, source, end))
+        match self.pair(read, now) {
+            Ok((first, last, start, end)) => calculate(first, last, start, end)
+                .unwrap_or_else(|| Metric::unavailable(unit, source, end)),
+            Err(at) => Metric::unavailable(unit, source, at),
+        }
     }
 }
 
@@ -165,6 +179,13 @@ fn rates(
     #[cfg(target_arch = "aarch64")]
     let energy = Baseline {
         value: gpu_energy(),
+        at: now(),
+    };
+    #[cfg(target_arch = "aarch64")]
+    let chip_energy = || report.and_then(ReportSource::chip_energy);
+    #[cfg(target_arch = "aarch64")]
+    let chip = Baseline {
+        value: chip_energy(),
         at: now(),
     };
     let ticks = || host.and_then(HostPort::cpu_ticks);
@@ -209,6 +230,7 @@ fn rates(
                 ))
             },
         );
+        chip_power(metrics, chip.pair(chip_energy, &now));
         metrics.gpu_usage = gpu.finish(
             residency,
             &now,
@@ -226,6 +248,35 @@ fn rates(
             },
         );
     }
+}
+
+// One read gives all three values, so they share a window and succeed or fail
+// together. Without gpu_power there is nothing to check the counters against.
+#[cfg(target_arch = "aarch64")]
+fn chip_power(metrics: &mut Metrics, pair: Result<(ChipEnergy, ChipEnergy, u64, u64), u64>) {
+    let (power, at) = match pair {
+        Ok((first, last, start, end)) => {
+            let known = match metrics.gpu_power {
+                Metric::Estimated { value, .. } => Some(value),
+                _ => None,
+            };
+            let power = known.and_then(|known| {
+                let (power, elapsed) = first.watts(&last, known)?;
+                Some((power, SampleWindow::new(start, end, elapsed)?))
+            });
+            (power, end)
+        }
+        Err(at) => (None, at),
+    };
+    let metric = |pick: fn(&ChipPower) -> f64| match &power {
+        Some((power, window)) => {
+            Metric::estimated_over(pick(power), Unit::Watts, Source::MacosIoreport, *window)
+        }
+        None => Metric::unavailable(Unit::Watts, Source::MacosIoreport, at),
+    };
+    metrics.cpu_power = metric(|power| power.cpu);
+    metrics.ane_power = metric(|power| power.ane);
+    metrics.package_power = metric(|power| power.package);
 }
 
 #[allow(deprecated)] // libc recommends mach2. This remains a supported Darwin task handle.
@@ -488,6 +539,9 @@ mod tests {
             fn gpu_energy(&self) -> Option<crate::energy::GpuEnergy> {
                 None
             }
+            fn chip_energy(&self) -> Option<ChipEnergy> {
+                None
+            }
         }
         for source in [None, Some(&Missing as &dyn ReportSource)] {
             let mut metrics = Metrics::default();
@@ -503,15 +557,22 @@ mod tests {
                 },
             );
             assert_eq!(clock.get(), 2000);
-            assert!(matches!(
+            for power in [
                 metrics.gpu_power,
-                Metric::Unavailable {
-                    attempted_at_unix_ms: 1000,
-                    unit: Unit::Watts,
-                    source: Source::MacosIoreport,
-                    ..
-                }
-            ));
+                metrics.cpu_power,
+                metrics.ane_power,
+                metrics.package_power,
+            ] {
+                assert!(matches!(
+                    power,
+                    Metric::Unavailable {
+                        attempted_at_unix_ms: 1000,
+                        unit: Unit::Watts,
+                        source: Source::MacosIoreport,
+                        ..
+                    }
+                ));
+            }
             assert!(matches!(
                 metrics.cpu_usage,
                 Metric::Unavailable {
@@ -575,6 +636,18 @@ mod tests {
                 raw[32..40].copy_from_slice(&(at * 2).to_le_bytes());
                 GpuEnergy::decode(&raw, NANOJOULES, [0, 0], CLOCK, at)
             }
+            fn chip_energy(&self) -> Option<ChipEnergy> {
+                let at = self.time.get() * 1_000_000;
+                // CPU 5 W, GPU 2 W as above, Neural Engine off, package 9 W.
+                let raw = [5, 2, 0, 9].map(|watts| {
+                    let mut raw = [0; ELEMENT_BYTES];
+                    raw[16] = 1;
+                    raw[20] = 1;
+                    raw[32..40].copy_from_slice(&(at * watts).to_le_bytes());
+                    raw
+                });
+                ChipEnergy::decode(&raw, [[0, 0]; 4], CLOCK, at)
+            }
         }
         for fail_power in [true, false] {
             let source = Synthetic {
@@ -604,7 +677,33 @@ mod tests {
                     metrics.gpu_usage,
                     Metric::Measured { value: 0.0, .. }
                 ));
+                // Nothing left to check the other counters against.
+                for power in [metrics.cpu_power, metrics.ane_power, metrics.package_power] {
+                    assert!(matches!(
+                        power,
+                        Metric::Unavailable {
+                            attempted_at_unix_ms: 2000,
+                            ..
+                        }
+                    ));
+                }
             } else {
+                for (power, expected) in [
+                    (metrics.cpu_power, 5.0),
+                    (metrics.ane_power, 0.0),
+                    (metrics.package_power, 9.0),
+                ] {
+                    assert!(matches!(
+                        power,
+                        Metric::Estimated {
+                            value,
+                            unit: Unit::Watts,
+                            source: Source::MacosIoreport,
+                            window_start_unix_ms: Some(1000),
+                            observed_at_unix_ms: 2000,
+                        } if value == expected
+                    ));
+                }
                 assert!(matches!(
                     metrics.gpu_usage,
                     Metric::Unavailable {
