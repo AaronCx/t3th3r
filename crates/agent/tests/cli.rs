@@ -143,6 +143,10 @@ fn assert_snapshot(snapshot: &Value, schema: &Value) {
         } else {
             assert!(fan["status"] == "unavailable");
         }
+        let heat = &metrics["temperature"];
+        assert!(heat["source"] == "macos_smc" && heat["unit"] == "celsius");
+        assert!(heat.get("window_start_unix_ms").is_none());
+        assert!(heat["status"] == "measured" || heat["status"] == "unavailable");
         let power = &metrics["gpu_power"];
         assert!(power["source"] == "macos_ioreport" && power["unit"] == "watts");
         if power["status"] == "estimated" {
@@ -226,13 +230,13 @@ fn assert_snapshot(snapshot: &Value, schema: &Value) {
     for name in ["cpu_power", "package_power"] {
         assert!(metrics[name]["status"] == "unsupported", "{name}");
     }
+    if let Some(value) = metrics["temperature"].get("value") {
+        let degrees = value.as_f64().unwrap();
+        assert!((0.1..=200.0).contains(&degrees));
+        assert!((degrees * 10.0).fract() == 0.0);
+    }
     #[cfg(target_os = "windows")]
     {
-        if let Some(value) = metrics["temperature"].get("value") {
-            let degrees = value.as_f64().unwrap();
-            assert!((0.1..=200.0).contains(&degrees));
-            assert!((degrees * 10.0).fract() == 0.0);
-        }
         if let Some(value) = metrics["gpu_power"].get("value") {
             assert!(value.as_f64().is_some_and(|x| x.is_finite() && x >= 0.0));
         }
@@ -240,7 +244,10 @@ fn assert_snapshot(snapshot: &Value, schema: &Value) {
             assert!(value.as_u64().unwrap() <= u64::from(u16::MAX));
         }
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(not(any(
+        target_os = "windows",
+        all(target_os = "macos", target_arch = "aarch64")
+    )))]
     assert!(metrics["temperature"]["status"] == "unsupported");
     #[cfg(not(any(
         target_os = "windows",

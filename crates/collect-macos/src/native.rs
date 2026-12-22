@@ -269,6 +269,14 @@ fn logical_cpus() -> Option<u32> {
     unsafe { sysctl::<u32>(c"hw.logicalcpu") }.filter(|&value| value > 0)
 }
 
+// The chip name when it is exactly eight characters long, such as "Apple M4".
+// The call fails for a longer name because the buffer is too small.
+#[cfg(target_arch = "aarch64")]
+pub(super) fn cpu_brand() -> Option<[u8; 9]> {
+    // SAFETY: This fixed sysctl returns text, and every byte is a valid u8.
+    unsafe { sysctl::<[u8; 9]>(c"machdep.cpu.brand_string") }
+}
+
 // Time since boot. Darwin's CLOCK_MONOTONIC_RAW includes sleep, unlike Instant
 // and NSProcessInfo.systemUptime. The fan pass relies on that too: a read begun
 // before sleep must not appear fresh after wake.
@@ -347,6 +355,14 @@ fn measured<T>(read: impl FnOnce() -> Option<T>, unit: Unit, source: Source) -> 
     match value {
         Some(value) => Metric::measured(value, unit, source, at),
         None => Metric::unavailable(unit, source, at),
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+fn controller<T>(reading: Option<(T, u64)>, unit: Unit) -> Metric<T> {
+    match reading {
+        Some((value, at)) => Metric::measured(value, unit, Source::MacosSmc, at),
+        None => Metric::unavailable(unit, Source::MacosSmc, unix_ms()),
     }
 }
 
@@ -433,10 +449,8 @@ impl Collector for MacosCollector {
         metrics.uptime = measured(uptime, Unit::Seconds, Source::MacosProcessInfo);
         #[cfg(target_arch = "aarch64")]
         {
-            metrics.fan_speed = match crate::smc::fan_speed() {
-                Some((rpm, at)) => Metric::measured(rpm, Unit::Rpm, Source::MacosSmc, at),
-                None => Metric::unavailable(Unit::Rpm, Source::MacosSmc, unix_ms()),
-            };
+            metrics.temperature = controller(crate::smc::temperature(), Unit::Celsius);
+            metrics.fan_speed = controller(crate::smc::fan_speed(), Unit::Rpm);
         }
         snapshot
     }

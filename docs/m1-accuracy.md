@@ -57,7 +57,7 @@ If the second prompt remains unanswered for 6.5 seconds, the helper stops any st
 
 ### Supplemental macOS checks
 
-Keep uptime, thermal state, logical core count, memory pressure, the GPU wired limit, GPU non-OFF residency, estimated GPU power and system fan speed outside the Activity Monitor score. These slots lack an established equivalent numeric reading in that UI. The observer omits them from comparison files. Unsupported slots have no value to compare.
+Keep uptime, thermal state, logical core count, memory pressure, the GPU wired limit, GPU non-OFF residency, estimated GPU power, system fan speed and die temperature outside the Activity Monitor score. These slots lack an established equivalent numeric reading in that UI. The observer omits them from comparison files. Unsupported slots have no value to compare.
 
 Use `node scripts/check_snapshot_schema.cjs` after the build and dependency setup in the [README](../README.md). It checks the v1 contract and reports supplemental availability separately. For an optional local cross-check, compare the same revision's `agent --once --json` privately against read-only queries immediately before and after the run. If a signal changes during the window, leave the observation unconfirmed. Do not change settings or generate memory pressure for this check.
 
@@ -91,6 +91,14 @@ Check `fan_speed` separately in the same two private snapshots. A complete check
 The collector requires one AppleSMC keys endpoint and the same fan count (1–10) at both ends of a pass lasting at most 100 ms, including time asleep. For each reported fan it requires both actual and maximum RPM in the supported float format. The maximum must be 1–65,535 RPM. Actual RPM must be zero or at least 0.5, no more than 10% above that fan's maximum and no higher than 65,535. The agent rounds the highest actual reading to the nearest integer, with halves rounding up. A zero fan count leaves the slot unavailable. A reported speed alone cannot establish physical motion.
 
 Use the schema check for availability and format only. Do not adjust fans, enumerate controller keys or retain fan details for this check.
+
+#### Die temperature on native Apple Silicon
+
+Activity Monitor shows no temperature, so `temperature` has no reference in this procedure. Require `measured`, `celsius`, `macos_smc`, a value from 0.1 to 200 in tenths and an increasing point timestamp. On a chip other than the base M1, M2, M3 or M4, expect `unavailable`.
+
+Check that the value follows the load. Run `agent --count 90 --json` and keep the output private. Leave the Mac idle for the first 20 seconds, run a load on a few CPU cores for 20 seconds, then stop it. The value must rise within a few seconds of the start and fall again after the end. It should stay above room temperature and below about 110 °C.
+
+Do not compare it with a tool that shows `TCMz` or a CPU hotspot. That key adds a safety margin and reads 10 to 30 °C higher. A tool that shows single sensors can serve as a check if it names the keys in the list of the agent.
 
 ### Supplemental Windows GPU temperature
 

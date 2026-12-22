@@ -212,7 +212,7 @@ metric_slots! {
     gpu_power: f64 => Watts, Macos(MacosIoreport, EstimatedRate), Windows(WindowsNvml, Measured);
     ane_power: f64 => Watts;
     package_power: f64 => Watts, Windows(WindowsPdh, EstimatedRate);
-    temperature: f64 => Celsius, Windows(WindowsD3dkmt, Measured);
+    temperature: f64 => Celsius, Macos(MacosSmc, Measured), Windows(WindowsD3dkmt, Measured);
     thermal_state: u64 => Level, Macos(MacosProcessInfo, Measured);
     fan_speed: u64 => Rpm, Macos(MacosSmc, Measured), Windows(WindowsD3dkmt, Measured);
 }
@@ -340,6 +340,11 @@ fn platform_schema(platform: Platform) -> Value {
             power["title"] = json!("Estimated average GPU power");
             power["description"] = json!(
                 "Watts estimated from the Apple Energy Model GPU Energy counter over its publication interval. Window timestamps mark the two reads. This excludes other component estimates and cannot establish package or wall power."
+            );
+            let heat = &mut metrics["properties"]["temperature"];
+            heat["title"] = json!("Hottest CPU or GPU die sensor");
+            heat["description"] = json!(
+                "Highest Apple Silicon SMC reading in degrees Celsius across the CPU and GPU die sensors that the agent knows for this chip, without the safety margin that Apple adds for its own limits. The controller smooths these readings, so a short peak can be higher. Blocks that are switched off are left out. This does not cover other parts of the Mac."
             );
             let fan = &mut metrics["properties"]["fan_speed"];
             fan["title"] = json!("Highest reported system fan speed");
@@ -497,6 +502,24 @@ mod tests {
             assert_eq!(metrics[slot]["title"], title);
             let description = metrics[slot]["description"].as_str().unwrap();
             assert!(description.contains(scope), "{slot}");
+        }
+    }
+
+    #[test]
+    fn mac_heat_says_what_it_covers() {
+        let mac = platform_schema(Platform::Macos);
+        let slots = &mac["properties"]["metrics"]["properties"];
+        for (slot, phrases) in [(
+            "temperature",
+            ["CPU and GPU die sensors", "without the safety margin"],
+        )] {
+            let reading = &slots[slot]["oneOf"][1]["properties"];
+            assert_eq!(reading["status"]["const"], "measured");
+            assert_eq!(reading["source"]["const"], "macos_smc");
+            for phrase in phrases {
+                let description = slots[slot]["description"].as_str().unwrap();
+                assert!(description.contains(phrase), "{slot}: {phrase}");
+            }
         }
     }
 

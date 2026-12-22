@@ -1,7 +1,7 @@
 //! One short-lived read session with exactly one AppleSMC keys endpoint.
 
-use super::{Message, maximum_rpm};
-use crate::native::continuous_time;
+use super::{Chip, Exchange, Message, hottest_die, maximum_rpm};
+use crate::native::{continuous_time, cpu_brand};
 use libc::{c_char, c_void, kern_return_t, mach_port_t};
 use std::mem::size_of;
 use std::time::Duration;
@@ -127,32 +127,43 @@ impl Connection {
     }
 }
 
-fn bounded_pass(
+fn bounded_pass<T>(
     clock: impl Fn() -> Option<Duration>,
-    read: impl FnOnce(&dyn Fn() -> bool) -> Option<u64>,
-) -> Option<(u64, u64)> {
+    read: impl FnOnce(&dyn Fn() -> bool) -> Option<T>,
+) -> Option<(T, u64)> {
     let start = clock()?;
     let in_time = || {
         clock()
             .and_then(|end| end.checked_sub(start))
             .is_some_and(|elapsed| elapsed <= Duration::from_millis(100))
     };
-    let peak = read(&in_time)?;
+    let value = read(&in_time)?;
     // Include the final read, close and point timestamp in the freshness check.
     let at = unix_ms();
-    (at > 0 && in_time()).then_some((peak, at))
+    (at > 0 && in_time()).then_some((value, at))
 }
 
-pub(crate) fn fan_speed() -> Option<(u64, u64)> {
+// Every reading opens its own connection and has its own time limit, so one
+// that fails or runs late leaves the others alone.
+fn session<T>(read: impl FnOnce(&mut Exchange<'_>) -> Option<T>) -> Option<(T, u64)> {
     bounded_pass(continuous_time, |in_time| {
         let connection = Connection::open()?;
-        maximum_rpm(&mut |input, output| {
+        read(&mut |input, output| {
             if !in_time() {
                 return None;
             }
             connection.exchange(input, output)
         })
     })
+}
+
+pub(crate) fn fan_speed() -> Option<(u64, u64)> {
+    session(maximum_rpm)
+}
+
+pub(crate) fn temperature() -> Option<(f64, u64)> {
+    let chip = Chip::from_brand(&cpu_brand()?)?;
+    session(|exchange| hottest_die(chip, exchange))
 }
 
 #[test]
@@ -181,7 +192,7 @@ fn rejects_sleep_and_slow_finishes_including_the_last_call() {
             (end == Some(deadline)).then_some(1234)
         );
     }
-    assert!(bounded_pass(|| None, |_| panic!("clock unavailable")).is_none());
+    assert!(bounded_pass::<u64>(|| None, |_| panic!("clock unavailable")).is_none());
 }
 
 #[test]

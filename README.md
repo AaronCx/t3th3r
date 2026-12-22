@@ -4,7 +4,7 @@ T3TH3R is an [MIT-licensed](LICENSE), local-first fleet monitor for people runni
 
 | Platform | What the agent can report today |
 | --- | --- |
-| macOS | CPU busy percentage, logical core count, physical RAM, estimated RAM used, memory pressure, swap used, uptime and thermal state. On native Apple Silicon, GPU non-OFF residency, estimated GPU watts, the configured GPU wired limit and system fan speed |
+| macOS | CPU busy percentage, logical core count, physical RAM, estimated RAM used, memory pressure, swap used, uptime and thermal state. On native Apple Silicon, GPU non-OFF residency, estimated GPU watts, the configured GPU wired limit and system fan speed. On base M1 to M4 chips, the hottest CPU or GPU die sensor |
 | Windows | CPU busy percentage, logical processor count, usable physical RAM, RAM used, uptime and, on supported WDDM hardware, busiest GPU engine utilization, dedicated memory used and capacity, main GPU temperature and main GPU fan speed. Page file use. With a current NVIDIA driver, the power of all NVIDIA GPUs in watts. Where Windows offers the counters, estimated watts of the processor package and of its cores |
 | Linux | The CLI and v1 schema work. All metric slots report `unsupported`. |
 
@@ -91,9 +91,18 @@ Use this estimate for local GPU trends. It cannot establish package power, wall 
 
 On native Apple Silicon, `fan_speed` is the highest **system fan** reading from the system management controller (SMC), rounded once to whole RPM. The `macos_smc` point timestamp marks the end of the pass. A complete reading can be zero. The controller can also report a speed floor. These readings cannot establish physical blade motion or the speed of a GPU fan.
 
-The agent opens one private AppleSMC connection per sample. It reads only [fan count, actual speeds and maximum speeds](https://github.com/sebhildebrandt/macos-smc/blob/main/docs/smc-keys.md). It never lists keys, changes fan settings or requests additional privileges. The pass includes at most 44 metadata and data requests with no extra wait. The 100 ms freshness limit includes time asleep. A slower pass yields no reading. OS calls can take longer.
+The agent opens one short private AppleSMC connection for this reading. It asks only for [fan count, actual speeds and maximum speeds](https://github.com/sebhildebrandt/macos-smc/blob/main/docs/smc-keys.md). It never lists keys, changes fan settings or requests additional privileges. The pass includes at most 44 metadata and data requests with no extra wait. The 100 ms freshness limit includes time asleep. A slower pass yields no reading. OS calls can take longer.
 
-A fan at full speed can run slightly above its rated maximum, so the agent accepts readings up to 10% over it. A fanless system, a changed count, an unknown layout, denied access or any invalid fan makes the reading `unavailable`. Other Mac architectures report `unsupported`. macOS reports thermal state separately and has no Celsius reading.
+A fan at full speed can run slightly above its rated maximum, so the agent accepts readings up to 10% over it. A fanless system, a changed count, an unknown layout, denied access or any invalid fan makes the reading `unavailable`. Other Mac architectures report `unsupported`.
+
+#### Apple Silicon die temperature
+
+`temperature` is the hottest CPU or GPU die sensor in °C, in tenths. It comes from the same controller (`macos_smc`) in its own pass with the same 100 ms limit. The agent knows the sensors of the base M1, M2, M3 and M4. On any other chip and in a virtual machine the reading is `unavailable`. Other Mac architectures report `unsupported`.
+
+- The controller lists each sensor several times: as read, and again with a [fixed margin added](https://github.com/dkorunic/iSMC/blob/master/src/temp.txt). While a part of the chip is off, the plain key shows 0 and the other key shows only the margin. The agent uses the plain keys. Many tools show the key `TCMz` as the CPU temperature. It includes the margin and reads 10 to 30 °C higher, so the numbers differ.
+- The names of the sensors change with every chip, and no single key works on all of them. The agent therefore has one fixed list per chip. A new chip has no temperature until its sensors are known, instead of a wrong one. The M4 list was checked on a real Mac. The M1, M2 and M3 lists come from [published readings](https://github.com/dkorunic/iSMC/tree/master/internal/reports).
+- The controller updates the values about once a second and smooths them. A short peak can be higher. A sensor that reads 0 belongs to a part that is off, so the agent skips it. One missing or impossible sensor makes the whole reading `unavailable`, because it could hide the highest one.
+- It covers the CPU and GPU only. Memory, storage, battery and case are not included. The sensors that macOS calls `PMU tdie` sit in the power management chips, so the agent does not use them.
 
 ### Windows
 

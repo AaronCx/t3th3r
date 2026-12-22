@@ -273,6 +273,13 @@ const supplementalMetrics = [
     invalidValues: [-0.1, "8.25", null, true],
   },
   {
+    name: "temperature",
+    platform: "macos",
+    sources: { source: "macos_smc", wrongSource: "macos_process_info" },
+    measuredValues: [0.1, 0.3, 65.7, 65.75, 101.5, 200],
+    invalidValues: [-1, 0, 0.09, 200.1, "65.7"],
+  },
+  {
     name: "fan_speed",
     platform: "windows",
     measuredValues: [1200, 0, maxFanSpeed],

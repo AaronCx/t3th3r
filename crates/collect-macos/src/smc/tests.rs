@@ -160,3 +160,121 @@ fn rejects_invalid_fan_values_even_below_another_valid_peak() {
         assert_eq!(reading(&[(4200.0, 4500.0), (0.0, bad)]), None);
     }
 }
+
+// Serve float keys in one fixed order and check every request byte. A reading
+// of None stands for a key that this Mac does not have.
+fn serve<T>(
+    keys: &[([u8; 4], Option<f32>)],
+    read: impl FnOnce(&mut Exchange<'_>) -> Option<T>,
+) -> (Option<T>, usize) {
+    let mut calls = 0;
+    let result = read(&mut |request, output| {
+        let (key, value) = keys[calls / 2];
+        let mut expected = [0; 80];
+        expected[..4].copy_from_slice(&u32::from_be_bytes(key).to_le_bytes());
+        output.0.fill(0);
+        if calls % 2 == 0 {
+            expected[42] = 9;
+            output.0[28..37].copy_from_slice(b"\x04\0\0\0 tlf\x80");
+            if value.is_none() {
+                output.0[40] = 0x84;
+            }
+        } else {
+            expected[42] = 5;
+            expected[28..37].copy_from_slice(b"\x04\0\0\0 tlf\x80");
+            output.0[48..52].copy_from_slice(&value.unwrap().to_le_bytes());
+        }
+        assert_eq!(request.0, expected);
+        calls += 1;
+        Some(80)
+    });
+    (result, calls)
+}
+
+const CHIPS: [Chip; 4] = [Chip::M1, Chip::M2, Chip::M3, Chip::M4];
+
+fn hottest(chip: Chip, change: impl Fn(usize) -> Option<f32>) -> Option<f64> {
+    let sensors = chip.die_sensors().iter().enumerate();
+    let keys: Vec<_> = sensors.map(|(n, &&key)| (key, change(n))).collect();
+    let (peak, calls) = serve(&keys, |exchange| hottest_die(chip, exchange));
+    if peak.is_some() {
+        assert_eq!(calls, 2 * keys.len());
+    }
+    peak
+}
+
+#[test]
+fn temperature_is_the_highest_die_reading_in_tenths_on_every_known_chip() {
+    for chip in CHIPS {
+        for hot in 0..chip.die_sensors().len() {
+            let peak = hottest(chip, |n| Some(if n == hot { 71.26 } else { 40.0 }));
+            assert_eq!(peak, Some(71.3));
+        }
+        assert_eq!(hottest(chip, |_| Some(0.1)), Some(0.1));
+        assert_eq!(hottest(chip, |_| Some(200.0)), Some(200.0));
+    }
+}
+
+#[test]
+fn a_block_that_is_switched_off_is_skipped_but_never_becomes_a_reading() {
+    for chip in CHIPS {
+        let only = |on| hottest(chip, |n| Some(if n == on { 33.5 } else { 0.0 }));
+        assert_eq!(only(0), Some(33.5));
+        assert_eq!(only(chip.die_sensors().len() - 1), Some(33.5));
+        assert_eq!(hottest(chip, |_| Some(0.0)), None);
+    }
+}
+
+#[test]
+fn one_missing_or_impossible_sensor_discards_the_temperature() {
+    let invalid = [
+        f32::NAN,
+        f32::INFINITY,
+        f32::NEG_INFINITY,
+        -2.75,
+        0.05,
+        200.5,
+    ];
+    for chip in CHIPS {
+        for bad in 0..chip.die_sensors().len() {
+            let with = |value| hottest(chip, |n| if n == bad { value } else { Some(90.0) });
+            assert_eq!(with(None), None);
+            for value in invalid {
+                assert_eq!(with(Some(value)), None);
+            }
+        }
+    }
+}
+
+#[test]
+fn die_sensors_are_a_closed_list_without_the_keys_that_add_a_margin() {
+    for chip in CHIPS {
+        let sensors = chip.die_sensors();
+        for (n, key) in sensors.iter().enumerate() {
+            assert!(!sensors[..n].contains(key));
+            // The next name holds the same reading plus the margin.
+            let margin = [key[0], key[1], key[2], key[3] + 1];
+            assert!(!sensors.contains(&&margin));
+            // These are power chips or already include a margin.
+            assert!(!key.starts_with(b"TC") && !key.starts_with(b"TPD"));
+        }
+        let mut none = |_: &Message, _: &mut Message| panic!("unexpected request");
+        assert!(Field::Die(chip, sensors.len()).read(&mut none).is_none());
+    }
+}
+
+#[test]
+fn only_chips_with_known_sensors_have_a_temperature() {
+    for (brand, chip) in [
+        (b"Apple M1\0", Chip::M1),
+        (b"Apple M2\0", Chip::M2),
+        (b"Apple M3\0", Chip::M3),
+        (b"Apple M4\0", Chip::M4),
+    ] {
+        assert_eq!(Chip::from_brand(brand), Some(chip));
+    }
+    // A newer chip, the start of a longer name and a virtual machine.
+    for brand in [b"Apple M5\0", b"Apple M1 ", b"Apple pro"] {
+        assert_eq!(Chip::from_brand(brand), None);
+    }
+}
