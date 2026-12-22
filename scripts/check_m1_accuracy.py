@@ -2,7 +2,7 @@
 
 from collections import Counter
 from dataclasses import dataclass, field
-from decimal import Decimal, InvalidOperation, ROUND_CEILING, localcontext
+from decimal import Decimal, InvalidOperation, ROUND_CEILING, ROUND_UP, localcontext
 from fractions import Fraction
 from itertools import pairwise
 import json
@@ -65,6 +65,12 @@ DISPLAY_STEPS = {
         "gpu_memory_total": Fraction(GIB, 10),
     },
 }
+# References that can be made of two displayed numbers: capacity minus Available, or a sum over two GPUs.
+# Each number can be half a step off.
+TWO_NUMBERS = {
+    "macos": (),
+    "windows": ("memory_used", "gpu_memory_used", "gpu_memory_total"),
+}
 PANES = {
     "macos": {
         "CPU": ("cpu_usage",),
@@ -101,6 +107,11 @@ class Reading:
 @dataclass
 class MetricResult:
     display_step: Fraction = Fraction(0)
+    max_rounding: Fraction = Fraction(0)
+    report_unit: int = 1
+    pairs: int = 0
+    total_difference: Fraction = Fraction(0)
+    total_reference: Fraction = Fraction(0)
     counts: Counter = field(default_factory=Counter)
     max_error_percent: Fraction | None = None
     max_skew_ms: int | None = None
@@ -116,7 +127,11 @@ class MetricResult:
             return "unaligned"
         # Exact even at the tolerance boundary and for very small readings.
         expected = Fraction(reference.value)
-        error = abs(Fraction(agent.value) - expected)
+        difference = Fraction(agent.value) - expected
+        self.pairs += 1
+        self.total_difference += difference
+        self.total_reference += expected
+        error = abs(difference)
         passed = error <= expected * MAX_ERROR_PERCENT / 100 + self.display_step / 2
         if expected == 0:
             self.zero_references += 1
@@ -124,6 +139,12 @@ class MetricResult:
         else:
             self.max_error_percent = max(self.max_error_percent or Fraction(0), error / expected * 100)
         return "passed" if passed else "outside_tolerance"
+
+    def average_passed(self):
+        # The larger of the two limits, not their sum. Rounding alone never fails this:
+        # an average of rounding errors is at most as large as the largest of them.
+        limit = max(self.total_reference * MAX_ERROR_PERCENT / 100, self.pairs * self.max_rounding)
+        return abs(self.total_difference) <= limit
 
     def summary(self):
         details = " ".join(f"{key}={self.counts[key]}" for key in OUTCOMES)
@@ -134,8 +155,14 @@ class MetricResult:
             with localcontext(prec=6, rounding=ROUND_CEILING):
                 display = str(Decimal(error.numerator) / Decimal(error.denominator))
         skew = self.max_skew_ms if self.max_skew_ms is not None else "n/a"
+        average = "n/a"
+        if self.pairs:
+            mean = self.total_difference / self.pairs / self.report_unit
+            # Round away from zero so a narrow failure never displays as the limit.
+            with localcontext(prec=6, rounding=ROUND_UP):
+                average = f"{Decimal(mean.numerator) / Decimal(mean.denominator):+}" if mean else "0"
         return (f"{details} max_error_pct={display} zero_references={self.zero_references} "
-                f"zero_mismatches={self.zero_mismatches} max_skew_ms={skew}")
+                f"zero_mismatches={self.zero_mismatches} max_skew_ms={skew} mean_diff={average}")
 
 
 def unique_object(items):
@@ -331,11 +358,20 @@ def point_timing_issues(samples, platform):
                     yield number, name, f"{side}_too_close"
 
 
+def new_result(platform, name):
+    step = DISPLAY_STEPS[platform][name]
+    return MetricResult(
+        display_step=step,
+        max_rounding=step if name in TWO_NUMBERS[platform] else step / 2,
+        report_unit=GIB if METRICS[platform][name][0] == "bytes" else 1,
+    )
+
+
 def compare(capture):
     platform = capture["platform"]
     metrics = METRICS[platform]
     results = {
-        scenario: {name: MetricResult(DISPLAY_STEPS[platform][name]) for name in metrics}
+        scenario: {name: new_result(platform, name) for name in metrics}
         for scenario in SCENARIOS
     }
     issues = []
@@ -403,10 +439,16 @@ def report(capture, results, overlaps, issues):
         scenario: metrics["cpu_usage"].counts["passed"] + metrics["cpu_usage"].counts["outside_tolerance"]
         for scenario, metrics in results.items()
     }
+    averages = [
+        (scenario, name) for scenario, metrics in results.items()
+        for name, result in metrics.items() if not result.average_passed()
+    ]
     causes = Counter(reason for _, _, reason in issues)
-    if any(pairs < MIN_CPU_PAIRS for pairs in cpu_pairs.values()) or causes.keys() - {"outside_tolerance"}:
+    causes.update("average_outside_tolerance" for _ in averages)
+    misses = {"outside_tolerance", "average_outside_tolerance"}
+    if any(pairs < MIN_CPU_PAIRS for pairs in cpu_pairs.values()) or causes.keys() - misses:
         status, exit_code = "INCOMPLETE", 3
-    elif causes["outside_tolerance"]:
+    elif causes:
         status, exit_code = "FAIL", 1
     else:
         status, exit_code = "PASS", 0
@@ -427,6 +469,8 @@ def report(capture, results, overlaps, issues):
         print(f"{name} agent_overlaps={agent} reference_overlaps={reference}")
     if causes:
         print("issues " + " ".join(f"{reason}={count}" for reason, count in sorted(causes.items())))
+    for scenario, name in averages:
+        print(f"scenario={scenario} metric={name} issue=average_outside_tolerance")
     for number, name, reason in sorted(issues)[:MAX_ISSUE_LINES]:
         print(f"sample={number} metric={name} issue={reason}")
     if len(issues) > MAX_ISSUE_LINES:
