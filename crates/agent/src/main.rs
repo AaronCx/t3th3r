@@ -1,8 +1,10 @@
 use std::ffi::OsString;
 use std::io::{self, Write};
 use std::process::ExitCode;
-use std::time::{Duration, Instant};
-use t3th3r_proto::v2::{Collected, Collector, SAMPLE_INTERVAL, Snapshot, VERSION, schema, unix_ms};
+use std::time::Instant;
+use t3th3r_proto::v2::{Collector, schema};
+
+mod sampling;
 
 const MAX_SAMPLES: u16 = 3600;
 const USAGE: &str = "Usage: t3th3r agent --once --json
@@ -46,77 +48,16 @@ fn write_json(mut out: impl Write, value: &impl serde::Serialize) -> Result<(), 
         .map_err(|_| NO_OUTPUT)
 }
 
-/// One start of the agent.
-struct Run {
-    id: String,
-    samples: u64,
-}
-
-impl Run {
-    fn start() -> Result<Self, &'static str> {
-        let mut id = [0; 16];
-        getrandom::fill(&mut id).map_err(|_| "Could not get random numbers from the system.")?;
-        Ok(Self {
-            id: id.map(|byte| format!("{byte:02x}")).concat(),
-            samples: 0,
-        })
-    }
-
-    /// Adds to a sample what does not depend on the system.
-    fn snapshot<C: Collector>(
-        &mut self,
-        collector: &C,
-        sample: Collected,
-    ) -> Result<Snapshot, &'static str> {
-        let clocks = collector
-            .clocks()
-            .ok_or("Could not read the system clocks.")?;
-        self.samples += 1;
-        Ok(Snapshot {
-            version: VERSION,
-            agent_version: env!("CARGO_PKG_VERSION").into(),
-            platform: C::PLATFORM,
-            run_id: self.id.clone(),
-            seq: self.samples,
-            taken_at_unix_ms: unix_ms(),
-            boot_ms: clocks.boot_ms,
-            awake_ms: clocks.awake_ms,
-            device: sample.device,
-            metrics: sample.metrics,
-            gpus: sample.gpus,
-        })
-    }
-}
-
-fn sample_delay(elapsed: Duration) -> Duration {
-    // Rate collectors already wait for their window. A platform without
-    // collectors returns immediately and still needs pacing.
-    SAMPLE_INTERVAL.saturating_sub(elapsed)
-}
-
-fn wait_for_next_sample(start: Instant) {
-    let delay = sample_delay(start.elapsed());
-    if !delay.is_zero() {
-        std::thread::sleep(delay);
-    }
-}
-
-fn write_samples(
-    mut out: impl Write,
+/// Writes one line for each sample.
+fn print_samples(
+    collector: &mut impl Collector,
     count: u16,
-    collector: &impl Collector,
-    mut pace: impl FnMut(Instant),
+    ready: impl FnOnce(),
 ) -> Result<(), &'static str> {
-    let mut run = Run::start()?;
-    for index in 0..count {
-        let start = Instant::now();
-        let sample = collector.collect();
-        write_json(&mut out, &run.snapshot(collector, sample)?)?;
-        if index + 1 < count {
-            pace(start);
-        }
-    }
-    Ok(())
+    let mut out = io::stdout().lock();
+    let print = |snapshot| write_json(&mut out, &snapshot);
+    let wait = std::thread::sleep;
+    sampling::run(collector, count, ready, Instant::now, wait, print)
 }
 
 fn usage_error() -> ExitCode {
@@ -132,7 +73,7 @@ fn usage_error() -> ExitCode {
 fn wait_for_mark(
     input: impl io::Read + Send + 'static,
     mut ready: impl Write,
-    timeout: Duration,
+    timeout: std::time::Duration,
 ) -> io::Result<()> {
     use std::io::Read;
     use std::sync::mpsc;
@@ -169,14 +110,12 @@ fn main() -> ExitCode {
             {
                 return usage_error();
             }
-            let collector = NativeCollector::default();
-            let Ok(sample) = collector.collect_after(|| {
-                wait_for_mark(io::stdin(), io::stderr(), Duration::from_secs(60))
-            }) else {
-                return ExitCode::FAILURE;
-            };
-            Run::start().and_then(|mut run| {
-                write_json(io::stdout().lock(), &run.snapshot(&collector, sample)?)
+            let mut collector = NativeCollector::default();
+            print_samples(&mut collector, 1, || {
+                let timeout = std::time::Duration::from_secs(60);
+                if wait_for_mark(io::stdin(), io::stderr(), timeout).is_err() {
+                    std::process::exit(1);
+                }
             })
         }
         [mode, options @ ..] if mode == "agent" => {
@@ -186,10 +125,10 @@ fn main() -> ExitCode {
             #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
             {
                 #[cfg(any(target_os = "macos", target_os = "windows"))]
-                let collector = NativeCollector::default();
+                let mut collector = NativeCollector::default();
                 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-                let collector = NativeCollector;
-                write_samples(io::stdout().lock(), count, &collector, wait_for_next_sample)
+                let mut collector = NativeCollector;
+                print_samples(&mut collector, count, || ())
             }
             #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
             {
@@ -221,8 +160,7 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::cell::{Cell, RefCell};
-    use t3th3r_proto::v2::{Clocks, Platform, violations};
+    use std::time::Duration;
 
     #[test]
     fn observer_requires_only_one_trigger_and_eof() {
@@ -279,120 +217,27 @@ mod tests {
     }
 
     #[test]
-    fn only_the_unspent_part_of_each_interval_is_waited() {
-        assert_eq!(sample_delay(Duration::ZERO), Duration::from_secs(1));
-        assert_eq!(
-            sample_delay(Duration::from_millis(800)),
-            Duration::from_millis(200)
-        );
-        assert_eq!(sample_delay(Duration::from_secs(1)), Duration::ZERO);
-        assert_eq!(sample_delay(Duration::from_secs(2)), Duration::ZERO);
-    }
+    fn every_line_is_flushed_and_a_closed_output_is_an_error() {
+        #[derive(Default)]
+        struct Output(Vec<u8>, usize);
+        impl Write for Output {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                self.0.write(buf)
+            }
 
-    #[derive(Default)]
-    struct Probe {
-        clocks: Option<Clocks>,
-        reads: Cell<usize>,
-        flushes: Cell<usize>,
-        written: RefCell<Vec<u8>>,
-    }
-
-    impl Probe {
-        fn new() -> Self {
-            let clocks = Clocks {
-                boot_ms: 5_000,
-                awake_ms: 3_000,
-            };
-            Self {
-                clocks: Some(clocks),
-                ..Self::default()
+            fn flush(&mut self) -> io::Result<()> {
+                assert!(self.0.ends_with(b"\n"));
+                self.1 += 1;
+                Ok(())
             }
         }
-    }
-
-    impl Collector for Probe {
-        const PLATFORM: Platform = Platform::Linux;
-
-        fn clocks(&self) -> Option<Clocks> {
-            // Between the end of the sample and its output.
-            assert_eq!(self.reads.get(), self.flushes.get() + 1);
-            self.clocks
+        let mut out = Output::default();
+        for flushed in 1..=2 {
+            write_json(&mut out, &[flushed]).unwrap();
+            assert_eq!(out.1, flushed);
         }
-
-        fn collect(&self) -> Collected {
-            assert_eq!(self.reads.get(), self.flushes.get());
-            self.reads.set(self.reads.get() + 1);
-            Collected::default()
-        }
-    }
-
-    impl Write for &Probe {
-        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-            self.written.borrow_mut().write(buf)
-        }
-
-        fn flush(&mut self) -> io::Result<()> {
-            self.flushes.set(self.flushes.get() + 1);
-            Ok(())
-        }
-    }
-
-    #[test]
-    fn flushes_each_fresh_sample_and_never_waits_after_the_last() {
-        let probe = Probe::new();
-        let mut waits = 0;
-        write_samples(&probe, 3, &probe, |_| {
-            waits += 1;
-            assert_eq!(waits, probe.flushes.get());
-        })
-        .unwrap();
-        assert_eq!(probe.reads.get(), 3);
-        assert_eq!(probe.flushes.get(), 3);
-        assert_eq!(waits, 2);
-    }
-
-    #[test]
-    fn samples_of_one_run_share_an_id_and_count_from_one() {
-        let ids = [3, 1].map(|count| {
-            let probe = Probe::new();
-            let start = unix_ms();
-            write_samples(&probe, count, &probe, |_| ()).unwrap();
-            let written = probe.written.borrow();
-            let lines = written.split_inclusive(|&byte| byte == b'\n');
-            let snapshots: Vec<_> = lines.map(|line| Snapshot::read(line).unwrap()).collect();
-            assert_eq!(snapshots.len(), usize::from(count));
-            for (seq, snapshot) in (1..).zip(&snapshots) {
-                assert_eq!(violations(snapshot), [""; 0]);
-                assert_eq!(snapshot.seq, seq);
-                assert_eq!(snapshot.run_id, snapshots[0].run_id);
-                assert_eq!(snapshot.platform, Platform::Linux);
-                assert_eq!((snapshot.boot_ms, snapshot.awake_ms), (5_000, 3_000));
-                assert!((start..=unix_ms()).contains(&snapshot.taken_at_unix_ms));
-            }
-            snapshots[0].run_id.clone()
-        });
-        for id in &ids {
-            assert_eq!(id.len(), 32);
-            assert!(id.bytes().all(|digit| b"0123456789abcdef".contains(&digit)));
-        }
-        assert_ne!(ids[0], ids[1]);
-    }
-
-    #[test]
-    fn a_failed_clock_prints_no_snapshot() {
-        let probe = Probe::default();
-        let result = write_samples(&probe, 2, &probe, |_| panic!("unexpected wait"));
-        assert_eq!(result, Err("Could not read the system clocks."));
-        assert_eq!(probe.reads.get(), 1);
-        assert!(probe.written.borrow().is_empty());
-    }
-
-    #[test]
-    fn stops_on_a_closed_output_without_another_sample_or_wait() {
-        let probe = Probe::new();
-        let sink: &mut [u8] = &mut [];
-        let result = write_samples(sink, MAX_SAMPLES, &probe, |_| panic!("unexpected wait"));
-        assert_eq!(result, Err("Could not write output."));
-        assert_eq!(probe.reads.get(), 1);
+        assert_eq!(out.0, b"[1]\n[2]\n");
+        let closed: &mut [u8] = &mut [];
+        assert_eq!(write_json(closed, &1), Err("Could not write output."));
     }
 }

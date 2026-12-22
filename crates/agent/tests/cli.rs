@@ -317,27 +317,40 @@ fn windows_pdh_timestamps_match_process_bounds() {
 }
 
 #[test]
-fn count_outputs_two_complete_snapshots_with_independent_rate_windows() {
-    let snapshots = snapshots(&["agent", "--count", "2", "--json"], 2);
-    let [first, second] = [0, 1].map(|index| json!(snapshots[index]));
-    for place in [
-        "/metrics/cpu_usage",
-        "/metrics/cpu_power",
-        "/gpus/0/metrics/active_residency",
-        "/gpus/0/metrics/core_power",
-        "/gpus/0/metrics/busiest_engine_usage",
-    ] {
-        let time = |snapshot: &Value, field| {
-            let metric = snapshot.pointer(place)?;
-            metric[field].as_u64()
-        };
-        if let (Some(end), Some(start)) = (
-            time(&first, "observed_at_unix_ms"),
-            time(&second, "window_start_unix_ms"),
-        ) {
-            assert!(end <= start, "overlapping {place} windows");
+fn count_outputs_three_snapshots_whose_windows_touch() {
+    let every_sample_has_a_rate = || {
+        let snapshots = snapshots(&["agent", "--count", "3", "--json"], 3);
+        let snapshots: Vec<_> = snapshots.iter().map(|snapshot| json!(snapshot)).collect();
+        for place in [
+            "/metrics/cpu_usage",
+            "/metrics/cpu_power",
+            "/gpus/0/metrics/active_residency",
+            "/gpus/0/metrics/core_power",
+            "/gpus/0/metrics/busiest_engine_usage",
+        ] {
+            let time = |snapshot: &Value, field| {
+                let metric = snapshot.pointer(place)?;
+                metric[field].as_u64()
+            };
+            for pair in snapshots.windows(2) {
+                if let (Some(end), Some(start)) = (
+                    time(&pair[0], "observed_at_unix_ms"),
+                    time(&pair[1], "window_start_unix_ms"),
+                ) {
+                    assert!(start == end, "{place} windows do not touch");
+                }
+            }
         }
-    }
+        snapshots
+            .iter()
+            .all(|snapshot| snapshot["metrics"]["cpu_usage"]["status"] == "measured")
+    };
+    // One late read on a busy machine costs a rate, so it gets a second try.
+    let complete = every_sample_has_a_rate() || every_sample_has_a_rate();
+    assert!(
+        complete || cfg!(target_os = "linux"),
+        "cpu_usage is missing"
+    );
 }
 
 #[test]

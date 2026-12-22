@@ -74,6 +74,7 @@ impl GpuEnergy {
 
 /// CPU, GPU, Neural Engine and package totals from one read.
 pub(crate) struct ChipEnergy {
+    layouts: [[u8; 22]; 4],
     timebase: Timebase,
     observed: u64,
     nanojoules: [u64; 4],
@@ -101,11 +102,13 @@ impl ChipEnergy {
         timebase: Timebase,
         observed: u64,
     ) -> Option<Self> {
+        let mut layouts = [[0; 22]; 4];
         let mut nanojoules = [0; 4];
-        for (n, value) in nanojoules.iter_mut().enumerate() {
-            (_, *value) = total(&raw[n], channels[n])?;
+        for n in 0..4 {
+            (layouts[n], nanojoules[n]) = total(&raw[n], channels[n])?;
         }
         Some(Self {
+            layouts,
             timebase,
             observed,
             nanojoules,
@@ -116,6 +119,9 @@ impl ChipEnergy {
     /// So the CPU and the package must have moved, and the GPU counter must
     /// agree with the named one over the same window (`gpu_power`).
     pub fn watts(&self, end: &Self, gpu_power: f64) -> Result<(ChipPower, Duration), Reason> {
+        if self.layouts != end.layouts || self.timebase != end.timebase {
+            return Err(Reason::READ_FAILED);
+        }
         let elapsed = self.timebase.window(self.observed, end.observed)?;
         let mut watts = [0.0; 4];
         for (n, value) in watts.iter_mut().enumerate() {
@@ -198,15 +204,15 @@ mod tests {
         assert!(read(SECOND, SECOND + 480_001).is_none());
         assert!(read(SECOND, 2 * SECOND).is_none());
         let a = reading(SECOND, 500);
-        for elapsed in [0, 17_999_999, 36_000_001, 2 * SECOND] {
+        for elapsed in [0, 11_999_999, 240_000_001] {
             let end = reading(SECOND + elapsed, 10_000);
             assert_eq!(a.watts(&end), Err(Reason::NO_WINDOW));
         }
-        for elapsed in [18_000_000, 36_000_000] {
+        for elapsed in [12_000_000, 240_000_000] {
             assert!(a.watts(&reading(SECOND + elapsed, 10_000)).is_ok());
         }
         let slow = read(SECOND, SECOND + 480_000).unwrap();
-        let end = reading(SECOND + 36_000_001, 50);
+        let end = reading(SECOND + 240_000_001, 50);
         assert_eq!(slow.watts(&end), Err(Reason::NO_WINDOW));
     }
 
@@ -359,7 +365,7 @@ mod tests {
     #[test]
     fn chip_energy_rejects_bad_intervals_resets_and_other_counters() {
         let first = chip(SECOND, [500; 4]);
-        for end in [SECOND, SECOND + 17_999_999, SECOND + 36_000_001] {
+        for end in [SECOND, SECOND + 11_999_999, SECOND + 240_000_001] {
             let refused = first.watts(&chip(end, [900; 4]), 0.0).err();
             assert_eq!(refused, Some(Reason::NO_WINDOW));
         }
@@ -383,5 +389,26 @@ mod tests {
             sentinel[n] = 1 << 63;
             assert!(decode(&chip_elements(sentinel)).is_none());
         }
+    }
+
+    #[test]
+    fn chip_counters_of_two_drivers_never_give_a_number() {
+        let first = chip(SECOND, [0; 4]);
+        let raw = chip_elements([6_000_000_000, 0, 0, 9_000_000_000]);
+        let watts = |raw: &_, channels, clock| {
+            let last = ChipEnergy::decode(raw, channels, clock, 2 * SECOND).unwrap();
+            first.watts(&last, 0.0).map(|(power, _)| power.package)
+        };
+        assert_eq!(watts(&raw, CHIP, CLOCK), Ok(9.0));
+        // The numbers fit, but one counter now belongs to a driver that started later.
+        for n in 0..4 {
+            let (mut raw, mut channels) = (raw, CHIP);
+            raw[n][0] += 1;
+            channels[n][0] += 1;
+            assert_eq!(watts(&raw, channels, CLOCK), Err(Reason::READ_FAILED));
+        }
+        let mut clock = CLOCK;
+        clock.numer += 1;
+        assert_eq!(watts(&raw, CHIP, clock), Err(Reason::READ_FAILED));
     }
 }

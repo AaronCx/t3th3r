@@ -11,20 +11,19 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, json};
 use std::borrow::Cow;
 use std::fmt;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 use utoipa::{PartialSchema, ToSchema};
 
+mod sampling;
 mod table;
 
+pub use sampling::{Clocks, Collected, Collector, Held, Moment, Previous, SampleWindow};
 pub use table::{GpuMetrics, Metrics, violations};
 
 pub const VERSION: u32 = 2;
 
 /// A collector that finds more reports only these and gives `gpu_count` as `incomplete`.
 pub const MAX_GPUS: usize = 64;
-
-/// The time between the two reads of a rate.
-pub const SAMPLE_INTERVAL: Duration = Duration::from_secs(1);
 
 /// One sample of one machine. Readers ignore fields that they do not know. Whole numbers end at
 /// 2^53 - 1, because a browser cannot hold more.
@@ -184,22 +183,6 @@ open_text! {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
-pub struct SampleWindow {
-    start_ms: u64,
-    end_ms: u64,
-}
-
-impl SampleWindow {
-    pub fn new(start_ms: u64, end_ms: u64, elapsed: Duration) -> Option<Self> {
-        let wall_ms = end_ms.checked_sub(start_ms)?;
-        // Suppress a rate when a clock change makes its wall timestamps
-        // unsuitable for matching a reference observation.
-        (start_ms > 0 && wall_ms > 0 && elapsed.as_millis().abs_diff(wall_ms.into()) <= 100)
-            .then_some(Self { start_ms, end_ms })
-    }
-}
-
 /// One reading. `measured` and `estimated` carry a value, and a measured zero is a real reading.
 /// `unavailable` means that the collector has no valid value, and says why.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
@@ -333,45 +316,6 @@ impl<T> Metric<T> {
             reason,
         }
     }
-}
-
-/// What a collector reads in one sample. The agent adds the rest of the snapshot. Without any
-/// source it stays empty, which is a valid answer.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Collected {
-    pub device: DeviceFacts,
-    pub metrics: Metrics,
-    pub gpus: Vec<Gpu>,
-}
-
-/// Time since the last start of the machine, with and without sleep.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Clocks {
-    pub boot_ms: u64,
-    pub awake_ms: u64,
-}
-
-impl Clocks {
-    /// Reads the awake clock first, so that it can never be above the other one.
-    pub fn read(
-        awake: impl FnOnce() -> Option<Duration>,
-        boot: impl FnOnce() -> Option<Duration>,
-    ) -> Option<Self> {
-        let awake_ms = awake()?.as_millis().try_into().ok()?;
-        let boot_ms = boot()?.as_millis().try_into().ok()?;
-        Some(Self { boot_ms, awake_ms })
-    }
-}
-
-/// The part of the agent that depends on the system.
-pub trait Collector {
-    const PLATFORM: Platform;
-
-    /// None means that a clock failed. Then there is no snapshot, and never a zero.
-    fn clocks(&self) -> Option<Clocks>;
-
-    /// Takes one sample, which lasts about one `SAMPLE_INTERVAL`.
-    fn collect(&self) -> Collected;
 }
 
 pub fn unix_ms() -> u64 {

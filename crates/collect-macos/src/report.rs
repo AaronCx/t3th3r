@@ -2,7 +2,7 @@
 //! installed IOKit/IOReportTypes.h for IOReportElement and IOReportChannelType.
 
 use std::time::Duration;
-use t3th3r_proto::v2::Reason;
+use t3th3r_proto::v2::{Reason, SampleWindow};
 
 pub(crate) const ELEMENT_BYTES: usize = 64;
 
@@ -25,12 +25,11 @@ impl Timebase {
         Some(Duration::from_nanos(ns.try_into().ok()?))
     }
 
-    /// The time between two reads, if it is close enough to one second for a rate.
+    /// The time between two reads, if it is good enough for a rate.
     pub fn window(self, start: u64, end: u64) -> Result<Duration, Reason> {
-        let range = Duration::from_millis(750)..=Duration::from_millis(1500);
         end.checked_sub(start)
             .and_then(|ticks| self.duration(ticks))
-            .filter(|elapsed| range.contains(elapsed))
+            .filter(|elapsed| SampleWindow::LIMITS.contains(elapsed))
             .ok_or(Reason::NO_WINDOW)
     }
 
@@ -50,7 +49,7 @@ pub(crate) fn word(element: &[u8], offset: usize) -> Option<u64> {
 }
 
 // Bytes 0..16 hold opaque provider and channel identities. Include the
-// common layout through the element count for within-pair equality checks.
+// common layout through the element count for equality checks between two reads.
 pub(crate) fn identity(raw: &[u8], format: u8, count: usize) -> Option<[u8; 22]> {
     if raw.len() != count.checked_mul(ELEMENT_BYTES)? {
         return None;

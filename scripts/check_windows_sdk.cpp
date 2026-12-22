@@ -124,6 +124,10 @@ static_assert(std::is_same_v<decltype(&K32EnumPageFilesW), BOOL (WINAPI*)(PENUM_
 static_assert(sizeof(SYSTEM_INFO) == 48);
 static_assert(offsetof(SYSTEM_INFO, dwPageSize) == 4);
 
+static_assert(static_cast<DWORD>(PDH_NO_DATA) == 0x800007D5);
+static_assert(static_cast<DWORD>(PDH_CALC_NEGATIVE_DENOMINATOR) == 0x800007D6);
+static_assert(static_cast<DWORD>(PDH_CALC_NEGATIVE_TIMEBASE) == 0x800007D7);
+static_assert(static_cast<DWORD>(PDH_CALC_NEGATIVE_VALUE) == 0x800007D8);
 static_assert(static_cast<DWORD>(PDH_CSTATUS_NO_OBJECT) == 0xC0000BB8);
 static_assert(static_cast<DWORD>(PDH_CSTATUS_NO_COUNTER) == 0xC0000BB9);
 static_assert(static_cast<DWORD>(PDH_CANNOT_READ_NAME_STRINGS) == 0xC0000BC8);

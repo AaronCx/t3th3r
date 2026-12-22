@@ -3,39 +3,29 @@ use std::cell::OnceCell;
 use std::ffi::{CStr, c_void};
 use std::mem::{MaybeUninit, size_of};
 use std::ptr;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use t3th3r_proto::v2::{
-    Clocks, Collected, Collector, DeviceFacts, Fact, FormFactor, Metric, Metrics, Number, Platform,
-    Reason, SAMPLE_INTERVAL, SampleWindow, Source, Unit, unix_ms,
+    Clocks, Collected, Collector, DeviceFacts, Fact, FormFactor, Metric, Metrics, Moment, Number,
+    Platform, Previous, Reason, SampleWindow, Source, Unit, unix_ms,
 };
 
 #[cfg(target_arch = "aarch64")]
 use crate::{
-    energy::{ChipEnergy, ChipPower},
+    energy::{ChipEnergy, ChipPower, GpuEnergy},
     ioreport::{IoReport, ReportSource, has_chip_counters},
+    residency::Frame,
 };
 #[cfg(target_arch = "aarch64")]
-use t3th3r_proto::v2::{Gpu, GpuMetrics};
+use std::time::Instant;
+#[cfg(target_arch = "aarch64")]
+use t3th3r_proto::v2::{Gpu, GpuMetrics, Held};
 
 #[derive(Default)]
 pub struct MacosCollector {
     device: OnceCell<DeviceFacts>,
+    cpu: Previous<Vec<[u32; 4]>>,
     #[cfg(target_arch = "aarch64")]
-    report: OnceCell<Option<IoReport>>,
-    #[cfg(target_arch = "aarch64")]
-    has_chip_counters: OnceCell<bool>,
-}
-
-#[cfg(target_arch = "aarch64")]
-impl MacosCollector {
-    fn gpu_report(&self, open: impl FnOnce() -> Option<IoReport>) -> Option<&dyn ReportSource> {
-        // Cache the setup result, including failure, for this command only.
-        // The rate windows themselves always start with fresh baselines.
-        self.report
-            .get_or_init(open)
-            .as_ref()
-            .map(|report| report as &dyn ReportSource)
-    }
+    report: ReportRates,
 }
 
 unsafe extern "C" {
@@ -48,11 +38,6 @@ unsafe extern "C" {
 
 struct HostPort(libc::mach_port_t);
 
-struct CpuTicks {
-    per_cpu: Vec<[u32; 4]>,
-    at: Instant,
-}
-
 impl HostPort {
     #[allow(deprecated)] // libc recommends mach2. These are supported Darwin interfaces.
     fn open() -> Option<Self> {
@@ -61,7 +46,7 @@ impl HostPort {
         (port != 0).then(|| Self(port))
     }
 
-    fn cpu_ticks(&self) -> Option<CpuTicks> {
+    fn cpu_ticks(&self) -> Option<Vec<[u32; 4]>> {
         // host_statistics returns the same totals, but macOS limits how often
         // all processes together may refresh them and then repeats old values
         // as a success. The per-CPU call has no such limit.
@@ -78,7 +63,6 @@ impl HostPort {
                 &mut count,
             )
         };
-        let at = Instant::now();
         if result != libc::KERN_SUCCESS || info.is_null() {
             return None;
         }
@@ -97,7 +81,7 @@ impl HostPort {
                 words * size_of::<libc::integer_t>(),
             )
         };
-        (per_cpu.len() == cpus as usize).then_some(CpuTicks { per_cpu, at })
+        (per_cpu.len() == cpus as usize).then_some(per_cpu)
     }
 
     fn memory(&self) -> Option<libc::vm_statistics64> {
@@ -128,175 +112,151 @@ impl HostPort {
     }
 }
 
-// Record the end of every attempt, including a failed baseline. A missing
-// baseline skips only this source's second read.
-struct Baseline<T> {
-    value: Option<T>,
+/// One read for a rate, with its time.
+struct Reading<T> {
+    value: Result<(T, Moment), Reason>,
+    /// Also there if the read failed.
     at: u64,
 }
 
-impl<T> Baseline<T> {
-    // Both readings with the window between them, or the time of the attempt
-    // that failed.
-    fn pair(
-        self,
-        read: impl FnOnce() -> Option<T>,
-        now: &impl Fn() -> u64,
-    ) -> Result<(T, T, u64, u64), u64> {
-        let first = self.value.ok_or(self.at)?;
-        let last = read();
-        let end = now();
-        Ok((first, last.ok_or(end)?, self.at, end))
-    }
-
-    fn finish(
-        self,
-        read: impl FnOnce() -> Option<T>,
-        now: &impl Fn() -> u64,
-        unit: Unit,
-        source: Source,
-        calculate: impl FnOnce(T, T, u64, u64) -> Result<Metric<f64>, Reason>,
-    ) -> Metric<f64> {
-        let (metric, at) = match self.pair(read, now) {
-            Ok((first, last, start, end)) => (calculate(first, last, start, end), end),
-            Err(at) => (Err(Reason::NO_WINDOW), at),
-        };
-        metric.unwrap_or_else(|reason| Metric::unavailable(unit, source, at, reason))
-    }
-}
-
-fn window(start: u64, end: u64, elapsed: Duration) -> Result<SampleWindow, Reason> {
-    SampleWindow::new(start, end, elapsed).ok_or(Reason::NO_WINDOW)
-}
-
-// The rate sources bracket one wait, with separate observation times and
-// failure paths. No counter data survives the end of this sample.
-fn rates(
-    metrics: &mut Metrics,
-    host: Option<&HostPort>,
-    #[cfg(target_arch = "aarch64")] gpu_metrics: &mut GpuMetrics,
-    #[cfg(target_arch = "aarch64")] report: Option<&dyn ReportSource>,
-    #[cfg(target_arch = "aarch64")] has_chip_counters: bool,
-    now: impl Fn() -> u64,
-    wait: impl FnOnce(Duration),
-) {
-    #[cfg(target_arch = "aarch64")]
-    let residency = || report.and_then(ReportSource::residency);
-    #[cfg(target_arch = "aarch64")]
-    let gpu = Baseline {
-        value: residency(),
-        at: now(),
-    };
-    #[cfg(target_arch = "aarch64")]
-    let gpu_energy = || report.and_then(ReportSource::gpu_energy);
-    #[cfg(target_arch = "aarch64")]
-    let energy = Baseline {
-        value: gpu_energy(),
-        at: now(),
-    };
-    #[cfg(target_arch = "aarch64")]
-    let chip_energy = || report.and_then(ReportSource::chip_energy);
-    #[cfg(target_arch = "aarch64")]
-    let chip = Baseline {
-        value: chip_energy(),
-        at: now(),
-    };
-    let ticks = || host.and_then(HostPort::cpu_ticks);
-    let cpu = Baseline {
-        value: ticks(),
-        at: now(),
-    };
-    wait(SAMPLE_INTERVAL);
-    metrics.cpu_usage = Some(cpu.finish(
-        ticks,
-        &now,
-        Unit::Percent,
-        Source::MACH_CPU,
-        |first, last, start, end| {
-            let elapsed = last.at.checked_duration_since(first.at);
-            let elapsed = elapsed.ok_or(Reason::NO_WINDOW)?;
-            let window = window(start, end, elapsed)?;
-            let running = logical_cpus().ok_or(Reason::READ_FAILED)?;
-            let value = super::cpu_percent(&first.per_cpu, &last.per_cpu, running, elapsed)?;
-            Ok(Metric::measured_over(
-                value,
-                Unit::Percent,
-                Source::MACH_CPU,
-                window,
-            ))
-        },
-    ));
-    #[cfg(target_arch = "aarch64")]
-    {
-        let core_power = energy.finish(
-            gpu_energy,
-            &now,
-            Unit::Watts,
-            Source::MACOS_IOREPORT,
-            |first, last, start, end| {
-                let (value, elapsed) = first.watts(&last)?;
-                let window = window(start, end, elapsed)?;
-                Ok(Metric::estimated_over(
-                    value,
-                    Unit::Watts,
-                    Source::MACOS_IOREPORT,
-                    window,
-                ))
-            },
-        );
-        if has_chip_counters {
-            chip_power(metrics, &core_power, chip.pair(chip_energy, &now));
+impl<T> Reading<T> {
+    /// Take the time right after the read.
+    fn new(value: Option<T>, now: Option<Moment>) -> Self {
+        Self {
+            value: value.zip(now).ok_or(Reason::READ_FAILED),
+            at: now.map_or_else(unix_ms, |now| now.unix_ms),
         }
-        gpu_metrics.core_power = Some(core_power);
-        gpu_metrics.active_residency = Some(gpu.finish(
-            residency,
-            &now,
+    }
+}
+
+fn moment() -> Option<Moment> {
+    let unix_ms = unix_ms();
+    clocks().map(|clocks| Moment { unix_ms, clocks })
+}
+
+/// A rate as a reading. `new` says whether it is measured or estimated.
+fn over(
+    rate: Result<(f64, SampleWindow), Reason>,
+    new: fn(f64, Unit, Source, SampleWindow) -> Metric<f64>,
+    unit: Unit,
+    source: Source,
+    at: u64,
+) -> Metric<f64> {
+    match rate {
+        Ok((value, window)) => new(value, unit, source, window),
+        Err(reason) => Metric::unavailable(unit, source, at, reason),
+    }
+}
+
+fn cpu_usage(previous: &mut Previous<Vec<[u32; 4]>>, ticks: Reading<Vec<[u32; 4]>>) -> Metric<f64> {
+    let rate = previous.rate(ticks.value, |first, last, window| {
+        let running = logical_cpus().ok_or(Reason::READ_FAILED)?;
+        super::cpu_percent(first, last, running, window.length())
+    });
+    let source = Source::MACH_CPU;
+    over(rate, Metric::measured_over, Unit::Percent, source, ticks.at)
+}
+
+/// A value with the time that the counters themselves measured. The agent can stand still between a
+/// read and its `Moment`. Then the window is not the time that the value covers.
+#[cfg(target_arch = "aarch64")]
+fn in_window<T>((value, elapsed): (T, Duration), window: SampleWindow) -> Result<T, Reason> {
+    let agrees = window.agrees(elapsed);
+    agrees.then_some(value).ok_or(Reason::NO_WINDOW)
+}
+
+/// What opening IOReport gives: the source, or None, and whether this chip has the counters of
+/// `ReportSource::chip_energy`.
+#[cfg(target_arch = "aarch64")]
+type Opened = (Option<Box<dyn ReportSource>>, bool);
+
+#[cfg(target_arch = "aarch64")]
+fn open_report() -> Opened {
+    let report = IoReport::open().map(|report| Box::new(report) as Box<dyn ReportSource>);
+    (report, has_chip_counters())
+}
+
+/// The rates of the IOReport counters. The readings before stay when the source is opened again,
+/// so the parts that work lose no window.
+#[cfg(target_arch = "aarch64")]
+#[derive(Default)]
+struct ReportRates {
+    session: Held<Box<dyn ReportSource>>,
+    /// As the last opening found. It counts even if IOReport itself did not open.
+    has_chip_counters: bool,
+    gpu_energy: Previous<GpuEnergy>,
+    chip_energy: Previous<ChipEnergy>,
+    residency: Previous<Frame>,
+}
+
+#[cfg(target_arch = "aarch64")]
+impl ReportRates {
+    fn source(
+        &mut self,
+        sample: Instant,
+        open: impl FnOnce() -> Opened,
+    ) -> Option<&dyn ReportSource> {
+        let session = self.session.get(sample, || {
+            let (source, has_chip_counters) = open();
+            self.has_chip_counters = has_chip_counters;
+            source.ok_or(Reason::READ_FAILED)
+        });
+        session.ok().map(|source| &**source)
+    }
+
+    fn collect(
+        &mut self,
+        metrics: &mut Metrics,
+        gpu: &mut GpuMetrics,
+        sample: Instant,
+        open: impl FnOnce() -> Opened,
+        now: impl Fn() -> Option<Moment>,
+    ) {
+        let source = self.source(sample, open);
+        // Both energies one after the other, because one checks the other.
+        let energy = Reading::new(source.and_then(ReportSource::gpu_energy), now());
+        let chip = Reading::new(source.and_then(ReportSource::chip_energy), now());
+        let residency = Reading::new(source.and_then(ReportSource::residency), now());
+        let failed = energy.value.is_err()
+            || residency.value.is_err()
+            || (self.has_chip_counters && chip.value.is_err());
+        self.session.report(sample, failed);
+
+        let gpu_power = self.gpu_energy.rate(energy.value, |first, last, window| {
+            in_window(first.watts(last)?, window)
+        });
+        // One read gives all three values, so they share a window and succeed or fail together.
+        // Without the known GPU power there is nothing to check them against.
+        let chip_power = self.chip_energy.rate(chip.value, |first, last, window| {
+            let (gpu_power, _) = gpu_power.as_ref().map_err(|_| Reason::INCOMPLETE)?;
+            in_window(first.watts(last, *gpu_power)?, window)
+        });
+        let active = self.residency.rate(residency.value, |first, last, window| {
+            in_window(first.percent(last)?, window)
+        });
+
+        let watts = |rate, at| {
+            let source = Source::MACOS_IOREPORT;
+            Some(over(rate, Metric::estimated_over, Unit::Watts, source, at))
+        };
+        if self.has_chip_counters {
+            let part = |pick: fn(&ChipPower) -> f64| {
+                let rate = chip_power.as_ref().map_err(Reason::clone);
+                watts(rate.map(|(power, window)| (pick(power), *window)), chip.at)
+            };
+            metrics.cpu_power = part(|power| power.cpu);
+            metrics.ane_power = part(|power| power.ane);
+            metrics.chip_power = part(|power| power.package);
+        }
+        gpu.core_power = watts(gpu_power, energy.at);
+        gpu.active_residency = Some(over(
+            active,
+            Metric::measured_over,
             Unit::Percent,
             Source::MACOS_IOREPORT,
-            |first, last, start, end| {
-                let (value, elapsed) = first.percent(&last)?;
-                let window = window(start, end, elapsed)?;
-                Ok(Metric::measured_over(
-                    value,
-                    Unit::Percent,
-                    Source::MACOS_IOREPORT,
-                    window,
-                ))
-            },
+            residency.at,
         ));
     }
-}
-
-// One read gives all three values, so they share a window and succeed or fail
-// together. Without the known GPU power there is nothing to check them against.
-#[cfg(target_arch = "aarch64")]
-fn chip_power(
-    metrics: &mut Metrics,
-    gpu_power: &Metric<f64>,
-    pair: Result<(ChipEnergy, ChipEnergy, u64, u64), u64>,
-) {
-    let (power, at) = match pair {
-        Ok((first, last, start, end)) => {
-            let power = match gpu_power {
-                Metric::Estimated { value, .. } => first
-                    .watts(&last, *value)
-                    .and_then(|(power, elapsed)| Ok((power, window(start, end, elapsed)?))),
-                _ => Err(Reason::INCOMPLETE),
-            };
-            (power, end)
-        }
-        Err(at) => (Err(Reason::NO_WINDOW), at),
-    };
-    let metric = |pick: fn(&ChipPower) -> f64| {
-        let (unit, source) = (Unit::Watts, Source::MACOS_IOREPORT);
-        Some(match &power {
-            Ok((power, window)) => Metric::estimated_over(pick(power), unit, source, *window),
-            Err(reason) => Metric::unavailable(unit, source, at, reason.clone()),
-        })
-    };
-    metrics.cpu_power = metric(|power| power.cpu);
-    metrics.ane_power = metric(|power| power.ane);
-    metrics.chip_power = metric(|power| power.package);
 }
 
 #[allow(deprecated)] // libc recommends mach2. This remains a supported Darwin task handle.
@@ -470,6 +430,10 @@ fn clock(id: libc::clockid_t) -> Option<Duration> {
     ))
 }
 
+fn clocks() -> Option<Clocks> {
+    Clocks::read(|| clock(libc::CLOCK_UPTIME_RAW), continuous_time)
+}
+
 fn uptime() -> Option<u64> {
     continuous_time().map(|elapsed| elapsed.as_secs())
 }
@@ -573,27 +537,25 @@ impl Collector for MacosCollector {
     const PLATFORM: Platform = Platform::Macos;
 
     fn clocks(&self) -> Option<Clocks> {
-        Clocks::read(|| clock(libc::CLOCK_UPTIME_RAW), continuous_time)
+        clocks()
     }
 
-    fn collect(&self) -> Collected {
+    #[cfg(target_arch = "aarch64")]
+    fn open(&mut self) {
+        self.report.source(Instant::now(), open_report);
+    }
+
+    fn collect(&mut self) -> Collected {
         let device = self.device.get_or_init(device_facts).clone();
         let mut metrics = Metrics::default();
+        let host = HostPort::open();
+        let ticks = Reading::new(host.as_ref().and_then(HostPort::cpu_ticks), moment());
+        metrics.cpu_usage = Some(cpu_usage(&mut self.cpu, ticks));
         #[cfg(target_arch = "aarch64")]
         let mut gpu = GpuMetrics::default();
-        let host = HostPort::open();
-        rates(
-            &mut metrics,
-            host.as_ref(),
-            #[cfg(target_arch = "aarch64")]
-            &mut gpu,
-            #[cfg(target_arch = "aarch64")]
-            self.gpu_report(IoReport::open),
-            #[cfg(target_arch = "aarch64")]
-            *self.has_chip_counters.get_or_init(has_chip_counters),
-            unix_ms,
-            std::thread::sleep,
-        );
+        #[cfg(target_arch = "aarch64")]
+        self.report
+            .collect(&mut metrics, &mut gpu, Instant::now(), open_report, moment);
         // SAFETY: These fixed sysctls return the corresponding SDK scalar/structure types.
         let total = || unsafe { sysctl::<u64>(c"hw.memsize") }.filter(|&value| value > 0);
         metrics.memory_total = measured(total, Unit::Bytes, Source::MACOS_SYSCTL);
@@ -674,181 +636,290 @@ impl Collector for MacosCollector {
 #[cfg(all(test, target_arch = "aarch64"))]
 mod tests {
     use super::*;
+    use crate::energy::NANOJOULES;
+    use crate::report::{ELEMENT_BYTES, Timebase};
+    use crate::residency::STATE_COUNT;
+    use std::cell::Cell;
+    use std::rc::Rc;
 
     fn missing<T>(unit: Unit, source: Source, at: u64, reason: Reason) -> Option<Metric<T>> {
         Some(Metric::unavailable(unit, source, at, reason))
     }
 
-    #[test]
-    fn failed_setup_is_attempted_only_once_per_command() {
-        let attempts = std::cell::Cell::new(0);
-        for expected in 1..=2 {
-            let collector = MacosCollector::default();
-            for _ in 0..3 {
-                let missing = collector.gpu_report(|| {
-                    attempts.set(attempts.get() + 1);
-                    None
-                });
-                assert!(missing.is_none());
-                assert_eq!(attempts.get(), expected);
-            }
-        }
-    }
-
-    #[test]
-    fn blocked_sources_share_one_wait_and_never_invent_a_zero() {
-        struct Missing;
-        impl ReportSource for Missing {
-            fn residency(&self) -> Option<crate::residency::Frame> {
-                None
-            }
-            fn gpu_energy(&self) -> Option<crate::energy::GpuEnergy> {
-                None
-            }
-            fn chip_energy(&self) -> Option<ChipEnergy> {
-                None
-            }
-        }
-        for source in [None, Some(&Missing as &dyn ReportSource)] {
-            for has_chip_counters in [true, false] {
-                let mut metrics = Metrics::default();
-                let mut gpu = GpuMetrics::default();
-                let clock = std::cell::Cell::new(1000);
-                rates(
-                    &mut metrics,
-                    None,
-                    &mut gpu,
-                    source,
-                    has_chip_counters,
-                    || clock.get(),
-                    |d| {
-                        assert_eq!(d, SAMPLE_INTERVAL);
-                        clock.set(2000);
-                    },
-                );
-                assert_eq!(clock.get(), 2000);
-                let no_window =
-                    |unit, source: &Source| missing(unit, source.clone(), 1000, Reason::NO_WINDOW);
-                let watts = no_window(Unit::Watts, &Source::MACOS_IOREPORT);
-                assert_eq!(gpu.core_power, watts);
-                // A chip outside the table has no such counter at all.
-                let chip = watts.filter(|_| has_chip_counters);
-                for power in [&metrics.cpu_power, &metrics.ane_power, &metrics.chip_power] {
-                    assert_eq!(*power, chip);
-                }
-                assert_eq!(
-                    metrics.cpu_usage,
-                    no_window(Unit::Percent, &Source::MACH_CPU)
-                );
-                assert_eq!(
-                    gpu.active_residency,
-                    no_window(Unit::Percent, &Source::MACOS_IOREPORT)
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn independent_power_and_residency_share_the_wait() {
-        use crate::{
-            energy::{GpuEnergy, NANOJOULES},
-            report::{ELEMENT_BYTES, Timebase},
-            residency::{Frame, STATE_COUNT},
+    /// The time of a read `ms` after the start of a test.
+    fn time(ms: u64) -> Moment {
+        let clocks = Clocks {
+            boot_ms: 9_000 + ms,
+            awake_ms: 5_000 + ms,
         };
-        use std::cell::Cell;
-        const CLOCK: Timebase = Timebase { numer: 1, denom: 1 };
+        Moment {
+            unix_ms: 1_000 + ms,
+            clocks,
+        }
+    }
 
-        struct Synthetic {
-            time: Cell<u64>,
-            fail_power: bool,
+    /// The parts of the synthetic source, in the order in which they must be read.
+    const GPU_ENERGY: usize = 0;
+    const CHIP_ENERGY: usize = 1;
+    const RESIDENCY: usize = 2;
+
+    /// Counters that run on with the clock of the test. Each read takes one millisecond.
+    struct Synthetic {
+        clock: Rc<Cell<u64>>,
+        works: [bool; 3],
+    }
+
+    impl Synthetic {
+        /// The time of the read in nanoseconds, or None for a part that is missing.
+        fn read(&self, part: usize) -> Option<u64> {
+            self.clock.set(self.clock.get() + 1);
+            self.works[part].then(|| (1_000 + self.clock.get()) * 1_000_000)
         }
-        impl ReportSource for Synthetic {
-            fn residency(&self) -> Option<Frame> {
-                let at = self.time.get() * 1_000_000;
-                if !self.fail_power && at > 1_000_000_000 {
-                    return None;
-                }
-                let mut raw = [0u8; ELEMENT_BYTES * STATE_COUNT];
-                for i in 0..STATE_COUNT {
-                    let entry = &mut raw[i * ELEMENT_BYTES..][..ELEMENT_BYTES];
-                    entry[16] = 2;
-                    entry[20] = STATE_COUNT as u8;
-                    entry[22] = i as u8;
-                    entry[24..32].copy_from_slice(&at.to_le_bytes());
-                    entry[32] = i as u8;
-                }
-                raw[48..56].copy_from_slice(&at.to_le_bytes());
-                Frame::decode(&raw, (1 << 56) | (1 << 48), CLOCK, at, |_, _| true)
-            }
-            fn gpu_energy(&self) -> Option<GpuEnergy> {
-                let at = self.time.get() * 1_000_000;
-                if self.fail_power && at > 1_000_000_000 {
-                    return None;
-                }
-                let mut raw = [0; ELEMENT_BYTES];
-                raw[16] = 1;
-                raw[20] = 1;
-                raw[24..32].copy_from_slice(&at.to_le_bytes());
-                raw[32..40].copy_from_slice(&(at * 2).to_le_bytes());
-                GpuEnergy::decode(&raw, NANOJOULES, [0, 0], CLOCK, at)
-            }
-            fn chip_energy(&self) -> Option<ChipEnergy> {
-                let at = self.time.get() * 1_000_000;
-                // CPU 5 W, GPU 2 W as above, Neural Engine off, package 9 W.
-                let raw = [5, 2, 0, 9].map(|watts| {
-                    let mut raw = [0; ELEMENT_BYTES];
-                    raw[16] = 1;
-                    raw[20] = 1;
-                    raw[32..40].copy_from_slice(&(at * watts).to_le_bytes());
-                    raw
-                });
-                ChipEnergy::decode(&raw, [[0, 0]; 4], CLOCK, at)
-            }
+    }
+
+    const CLOCK: Timebase = Timebase { numer: 1, denom: 1 };
+
+    fn element(at: u64, nanojoules: u64) -> [u8; ELEMENT_BYTES] {
+        let mut raw = [0; ELEMENT_BYTES];
+        raw[16] = 1;
+        raw[20] = 1;
+        raw[24..32].copy_from_slice(&at.to_le_bytes());
+        raw[32..40].copy_from_slice(&nanojoules.to_le_bytes());
+        raw
+    }
+
+    impl ReportSource for Synthetic {
+        /// 2 W.
+        fn gpu_energy(&self) -> Option<GpuEnergy> {
+            let at = self.read(GPU_ENERGY)?;
+            GpuEnergy::decode(&element(at, at * 2), NANOJOULES, [0, 0], CLOCK, at)
         }
-        for fail_power in [true, false] {
-            let source = Synthetic {
-                time: Cell::new(1000),
-                fail_power,
-            };
-            let mut metrics = Metrics::default();
-            let mut gpu = GpuMetrics::default();
-            rates(
+
+        /// CPU 5 W, GPU 2 W as above, Neural Engine off, package 9 W.
+        fn chip_energy(&self) -> Option<ChipEnergy> {
+            let at = self.read(CHIP_ENERGY)?;
+            let raw = [5, 2, 0, 9].map(|watts| element(0, at * watts));
+            ChipEnergy::decode(&raw, [[0, 0]; 4], CLOCK, at)
+        }
+
+        /// Half of the time in OFF, the other half in P1.
+        fn residency(&self) -> Option<Frame> {
+            let at = self.read(RESIDENCY)?;
+            let mut raw = [0; ELEMENT_BYTES * STATE_COUNT];
+            for (i, entry) in raw.chunks_mut(ELEMENT_BYTES).enumerate() {
+                entry[16] = 2;
+                entry[20] = STATE_COUNT as u8;
+                entry[22] = i as u8;
+                entry[24..32].copy_from_slice(&at.to_le_bytes());
+                entry[32] = i as u8;
+                if i < 2 {
+                    entry[48..56].copy_from_slice(&(at / 2).to_le_bytes());
+                }
+            }
+            Frame::decode(&raw, (1 << 56) | (1 << 48), CLOCK, at, |_, _| true)
+        }
+    }
+
+    /// Takes 200 samples, one each second, and gives the seconds in which the source was opened.
+    /// `open` gets the second and says which parts work from then on, None if IOReport does not
+    /// open, and whether the chip has the chip counters.
+    fn sample_each_second(
+        open: impl Fn(u64) -> (Option<[bool; 3]>, bool),
+        check: impl Fn(u64, &Metrics, &GpuMetrics),
+    ) -> Vec<u64> {
+        let mut rates = ReportRates::default();
+        let clock = Rc::new(Cell::new(0));
+        let (start, mut opened) = (Instant::now(), Vec::new());
+        for second in 0..200 {
+            clock.set(second * 1_000);
+            let (mut metrics, mut gpu) = Default::default();
+            rates.collect(
                 &mut metrics,
-                None,
                 &mut gpu,
-                Some(&source),
-                true,
-                || source.time.get(),
-                |wait| {
-                    assert_eq!(wait, SAMPLE_INTERVAL);
-                    source.time.set(2000);
+                start + Duration::from_secs(second),
+                || {
+                    opened.push(second);
+                    let (works, has_chip_counters) = open(second);
+                    let source = works.map(|works| {
+                        let clock = clock.clone();
+                        Box::new(Synthetic { clock, works }) as Box<dyn ReportSource>
+                    });
+                    (source, has_chip_counters)
                 },
+                || Some(time(clock.get())),
             );
-            let window = SampleWindow::new(1000, 2000, SAMPLE_INTERVAL).unwrap();
-            let report = Source::MACOS_IOREPORT;
-            let unread = |unit, reason| missing(unit, Source::MACOS_IOREPORT, 2000, reason);
-            let watts = |value| {
+            check(second, &metrics, &gpu);
+        }
+        opened
+    }
+
+    /// Checks the readings of one second if each part works from the given second on.
+    fn assert_rates(second: u64, metrics: &Metrics, gpu: &GpuMetrics, works_from: [u64; 3]) {
+        let rate = |part| {
+            let read = |second| time(second * 1_000 + part as u64 + 1);
+            let reason = match second.checked_sub(works_from[part]) {
+                None => Reason::READ_FAILED,
+                Some(0) => Reason::NO_WINDOW,
+                // The GPU power checks the chip power.
+                Some(_) if part == CHIP_ENERGY && second <= works_from[GPU_ENERGY] => {
+                    Reason::INCOMPLETE
+                }
+                Some(_) => {
+                    return Ok(SampleWindow::between(read(second - 1), read(second)).unwrap());
+                }
+            };
+            Err((read(second).unix_ms, reason))
+        };
+        let watts = |part, value| match rate(part) {
+            Ok(window) => {
                 let source = Source::MACOS_IOREPORT;
                 Some(Metric::estimated_over(value, Unit::Watts, source, window))
-            };
-            let chip = [metrics.cpu_power, metrics.ane_power, metrics.chip_power];
-            if fail_power {
-                assert_eq!(gpu.core_power, unread(Unit::Watts, Reason::NO_WINDOW));
-                let idle = Metric::measured_over(0.0, Unit::Percent, report, window);
-                assert_eq!(gpu.active_residency, Some(idle));
-                // Nothing left to check the other counters against.
-                for power in chip {
-                    assert_eq!(power, unread(Unit::Watts, Reason::INCOMPLETE));
-                }
-            } else {
-                assert_eq!(chip, [5.0, 0.0, 9.0].map(watts));
-                assert_eq!(
-                    gpu.active_residency,
-                    unread(Unit::Percent, Reason::NO_WINDOW)
+            }
+            Err((at, reason)) => missing(Unit::Watts, Source::MACOS_IOREPORT, at, reason),
+        };
+        assert_eq!(gpu.core_power, watts(GPU_ENERGY, 2.0), "{second}");
+        assert_eq!(metrics.cpu_power, watts(CHIP_ENERGY, 5.0), "{second}");
+        assert_eq!(metrics.ane_power, watts(CHIP_ENERGY, 0.0), "{second}");
+        assert_eq!(metrics.chip_power, watts(CHIP_ENERGY, 9.0), "{second}");
+        let half = match rate(RESIDENCY) {
+            Ok(window) => {
+                let source = Source::MACOS_IOREPORT;
+                Some(Metric::measured_over(50.0, Unit::Percent, source, window))
+            }
+            Err((at, reason)) => missing(Unit::Percent, Source::MACOS_IOREPORT, at, reason),
+        };
+        assert_eq!(gpu.active_residency, half, "{second}");
+    }
+
+    #[test]
+    fn a_missing_part_heals_or_stays_away_and_the_others_keep_touching_windows() {
+        let healthy = sample_each_second(
+            |_| (Some([true; 3]), true),
+            |second, metrics, gpu| assert_rates(second, metrics, gpu, [0; 3]),
+        );
+        assert_eq!(healthy, [0]);
+        for part in [GPU_ENERGY, CHIP_ENERGY, RESIDENCY] {
+            for (works_from, openings) in [(60, &[0, 60][..]), (u64::MAX, &[0, 60, 180])] {
+                let mut from = [0; 3];
+                from[part] = works_from;
+                let opened = sample_each_second(
+                    |second| (Some(from.map(|from| from <= second)), true),
+                    |second, metrics, gpu| assert_rates(second, metrics, gpu, from),
                 );
-                assert_eq!(gpu.core_power, watts(2.0));
+                assert_eq!(opened, openings, "part {part}");
             }
         }
+    }
+
+    #[test]
+    fn a_standstill_between_a_read_and_its_time_gives_no_window() {
+        for late in [GPU_ENERGY, CHIP_ENERGY, RESIDENCY] {
+            let mut rates = ReportRates::default();
+            let clock = Rc::new(Cell::new(0));
+            let mut source = Some(Box::new(Synthetic {
+                clock: clock.clone(),
+                works: [true; 3],
+            }) as Box<dyn ReportSource>);
+            for second in 0..5 {
+                clock.set(second * 1_000);
+                let part = Cell::new(0);
+                let now = || {
+                    if part.replace(part.get() + 1) == late && second == 2 {
+                        clock.set(clock.get() + 150);
+                    }
+                    Some(time(clock.get()))
+                };
+                let (mut metrics, mut gpu) = Default::default();
+                let sample = Instant::now();
+                rates.collect(
+                    &mut metrics,
+                    &mut gpu,
+                    sample,
+                    || (source.take(), true),
+                    now,
+                );
+                let readings = [gpu.core_power, metrics.chip_power, gpu.active_residency];
+                for (part, reading) in readings.into_iter().enumerate() {
+                    let expected = match second {
+                        0 => Some(Reason::NO_WINDOW),
+                        // The late time ends one window and begins the next.
+                        2 | 3 if part == late => Some(Reason::NO_WINDOW),
+                        2 | 3 if (late, part) == (GPU_ENERGY, CHIP_ENERGY) => {
+                            Some(Reason::INCOMPLETE)
+                        }
+                        _ => None,
+                    };
+                    let reason = match reading.unwrap() {
+                        Metric::Unavailable { reason, .. } => Some(reason),
+                        _ => None,
+                    };
+                    assert_eq!(
+                        reason, expected,
+                        "late {late}, second {second}, part {part}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_chip_without_the_chip_counters_has_no_such_readings() {
+        let chip = |metrics: &Metrics| {
+            [&metrics.cpu_power, &metrics.ane_power, &metrics.chip_power].map(Option::is_some)
+        };
+        // They are not expected, so the source stays open.
+        let opened = sample_each_second(
+            |_| (Some([true, false, true]), false),
+            |second, metrics, gpu| {
+                assert_eq!(chip(metrics), [false; 3]);
+                let measured = matches!(gpu.active_residency, Some(Metric::Measured { .. }));
+                assert_eq!(measured, second > 0);
+            },
+        );
+        assert_eq!(opened, [0]);
+        // A lookup that fails once says nothing about the chip. The next one does.
+        let opened = sample_each_second(
+            |second| (Some([true, false, true]), second == 0),
+            |second, metrics, _| assert_eq!(chip(metrics), [second < 60; 3]),
+        );
+        assert_eq!(opened, [0, 60]);
+    }
+
+    #[test]
+    fn blocked_sources_never_invent_a_zero() {
+        for (works, has_chip_counters) in [
+            (None, true),
+            (None, false),
+            (Some([false; 3]), true),
+            (Some([false; 3]), false),
+        ] {
+            let opened = sample_each_second(
+                |_| (works, has_chip_counters),
+                |second, metrics, gpu| {
+                    // Nothing takes time if there is no source.
+                    let at = |part| match works {
+                        Some(_) => time(second * 1_000 + part as u64 + 1).unix_ms,
+                        None => time(second * 1_000).unix_ms,
+                    };
+                    let failed = |unit, part| {
+                        missing(unit, Source::MACOS_IOREPORT, at(part), Reason::READ_FAILED)
+                    };
+                    assert_eq!(gpu.core_power, failed(Unit::Watts, GPU_ENERGY));
+                    assert_eq!(gpu.active_residency, failed(Unit::Percent, RESIDENCY));
+                    // A chip outside the table has no such counter at all.
+                    let chip = failed(Unit::Watts, CHIP_ENERGY).filter(|_| has_chip_counters);
+                    for power in [&metrics.cpu_power, &metrics.ane_power, &metrics.chip_power] {
+                        assert_eq!(*power, chip);
+                    }
+                },
+            );
+            assert_eq!(opened, [0, 60, 180]);
+        }
+        let no_ticks = Reading::new(None, Some(time(0)));
+        assert_eq!(
+            Some(cpu_usage(&mut Previous::default(), no_ticks)),
+            missing(Unit::Percent, Source::MACH_CPU, 1_000, Reason::READ_FAILED)
+        );
     }
 
     #[test]
@@ -860,16 +931,6 @@ mod tests {
         }
         // A driver that does not say is not a desktop, but unknown.
         assert!(form_factor(Some(None)).is_none());
-    }
-
-    #[test]
-    fn a_clock_change_leaves_no_window() {
-        let (second, no_window) = (SAMPLE_INTERVAL, Err(Reason::NO_WINDOW));
-        assert!(window(1_000, 2_000, second).is_ok());
-        // Asleep for a minute, and a wall clock that was set back.
-        for end in [62_000, 500] {
-            assert_eq!(window(1_000, end, second).map(|_| ()), no_window);
-        }
     }
 
     #[test]
@@ -927,7 +988,7 @@ mod tests {
         let online = unsafe { sysctl::<u32>(c"hw.logicalcpu") }.unwrap();
         let before = peak();
         for _ in 0..4000 {
-            assert!(host.cpu_ticks().unwrap().per_cpu.len() >= online as usize);
+            assert!(host.cpu_ticks().unwrap().len() >= online as usize);
         }
         // Each reply occupies at least one page, so leaking them would add
         // 16 MB or more. macOS reports the peak in bytes.

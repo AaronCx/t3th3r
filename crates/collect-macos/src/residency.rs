@@ -370,7 +370,7 @@ mod tests {
             let end = frame(2 * SECOND, &counts);
             assert_eq!(a.percent(&end), Err(Reason::READ_FAILED));
         }
-        for observed in [SECOND, 3 * SECOND] {
+        for observed in [SECOND, 11 * SECOND + 1] {
             let mut late = end();
             late.observed = observed;
             assert_eq!(a.percent(&late), Err(Reason::NO_WINDOW));

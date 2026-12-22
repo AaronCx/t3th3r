@@ -1,7 +1,9 @@
 #[cfg(windows)]
 use std::cell::OnceCell;
 #[cfg(windows)]
-use t3th3r_proto::v2::{Clocks, Collected, Collector, DeviceFacts, Platform};
+use std::time::Instant;
+#[cfg(windows)]
+use t3th3r_proto::v2::{Clocks, Collected, Collector, DeviceFacts, Held, Platform};
 #[cfg(any(windows, test))]
 use t3th3r_proto::v2::{Metric, Number, Reason, Source, Unit};
 
@@ -64,19 +66,10 @@ fn metric<T: Number>(
 #[cfg(windows)]
 #[derive(Default)]
 pub struct WindowsCollector {
-    // Set up once for all samples of a run, even when setup fails.
+    // Read once for all samples of a run.
     device: OnceCell<DeviceFacts>,
-    nvml: OnceCell<Result<nvml::Nvml, Reason>>,
-}
-
-#[cfg(windows)]
-impl WindowsCollector {
-    /// Open this snapshot's counters, then wait for the caller before the
-    /// first refresh. An aborted observation drops the queries without a sample.
-    pub fn collect_after<E>(&self, start: impl FnOnce() -> Result<(), E>) -> Result<Collected, E> {
-        let device = self.device.get_or_init(device::facts).clone();
-        native::collect(device, &self.nvml, start)
-    }
+    counters: pdh::Counters<native::Counter>,
+    nvml: Held<nvml::Nvml>,
 }
 
 #[cfg(windows)]
@@ -87,9 +80,18 @@ impl Collector for WindowsCollector {
         native::clocks()
     }
 
-    fn collect(&self) -> Collected {
-        let Ok(collected) = self.collect_after::<std::convert::Infallible>(|| Ok(()));
-        collected
+    fn open(&mut self) {
+        self.counters.open(Instant::now(), native::Counter::open);
+    }
+
+    fn collect(&mut self) -> Collected {
+        let (metrics, gpus) = native::collect(&mut self.counters, &mut self.nvml);
+        Collected {
+            // Afterwards, so that they do not delay the first refresh.
+            device: self.device.get_or_init(device::facts).clone(),
+            metrics,
+            gpus,
+        }
     }
 }
 
