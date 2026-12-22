@@ -126,6 +126,7 @@ static_assert(offsetof(SYSTEM_INFO, dwPageSize) == 4);
 
 static_assert(static_cast<DWORD>(PDH_CSTATUS_NO_OBJECT) == 0xC0000BB8);
 static_assert(static_cast<DWORD>(PDH_CSTATUS_NO_COUNTER) == 0xC0000BB9);
+static_assert(static_cast<DWORD>(PDH_CANNOT_READ_NAME_STRINGS) == 0xC0000BC8);
 static_assert(static_cast<DWORD>(PDH_ACCESS_DENIED) == 0xC0000BDB);
 
 static_assert(std::is_same_v<decltype(&QueryInterruptTime), VOID (WINAPI*)(PULONGLONG)>);

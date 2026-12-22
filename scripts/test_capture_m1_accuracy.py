@@ -143,7 +143,27 @@ class WindowsTimingTests(unittest.TestCase):
             self.assertEqual(launch.call_count, 6)
         for text in ("private-extra", "1700000000000", "4294967296"):
             self.assertNotIn(text, out.getvalue() + err.getvalue())
-        return out.getvalue()
+        return out.getvalue() + err.getvalue()
+
+    def test_native_probe_says_why_it_stopped(self):
+        _, snapshots, _ = session("windows")
+        cpu = snapshots[2]["metrics"]["cpu_usage"]
+        snapshots[2]["metrics"]["cpu_usage"] = {
+            "status": "unavailable", "source": "windows_pdh", "unit": "percent",
+            "attempted_at_unix_ms": cpu["observed_at_unix_ms"], "reason": "read_failed",
+        }
+        failed = "Windows observer timing check failed: {}. Check the matching local build and counters.\n"
+        self.assertEqual(self.probe(snapshots, 1), failed.format("trial 3: no cpu_usage (read_failed)"))
+
+        # The text of a system error can hold a local path.
+        missing = FileNotFoundError(2, "No such file", "private-extra")
+        with (
+            patch.object(sys, "argv", ["check_windows_timing.py"]), patch.object(sys, "platform", "win32"),
+            patch.object(observer, "marked_snapshot", side_effect=missing),
+            redirect_stderr(io.StringIO()) as err,
+        ):
+            self.assertEqual(timing.main(), 1)
+        self.assertEqual(err.getvalue(), failed.format("FileNotFoundError"))
 
     def test_native_probe_checks_both_rate_endpoints_even_on_the_last_trial(self):
         for name in ("cpu_usage", "busiest_engine_usage"):

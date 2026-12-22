@@ -167,11 +167,9 @@ impl Query {
         let path: Vec<u16> = path.encode_utf16().chain([0]).collect();
         let mut counter = null_mut();
         // SAFETY: The query remains live, and the path is a terminated local counter path.
-        let status =
-            unsafe { PdhAddEnglishCounterW(self.0.as_ptr(), path.as_ptr(), 0, &mut counter) };
-        if status != 0 {
-            return Err(pdh::reason(status));
-        }
+        let add =
+            || unsafe { PdhAddEnglishCounterW(self.0.as_ptr(), path.as_ptr(), 0, &mut counter) };
+        pdh::add(add)?;
         NonNull::new(counter).ok_or(Reason::READ_FAILED)
     }
 }

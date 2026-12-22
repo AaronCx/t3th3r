@@ -44,7 +44,7 @@ def verify():
     misses = Counter()
     previous = {}
     previous_mark = None
-    for _ in range(TRIALS):
+    for number in range(1, TRIALS + 1):
         marks, metrics = trial()
         if previous_mark is not None and marks.start < previous_mark:
             raise gate.InputError("overlapping marks")
@@ -55,7 +55,7 @@ def verify():
             if status == "unavailable" and name in PANES["GPU"]:
                 continue
             if status != "measured":
-                raise gate.InputError("missing required measurement")
+                raise gate.InputError(f"trial {number}: no {name} ({metric['reason']})")
             if reading.start is not None:
                 aligned = (reading.start >= marks.start and reading.start >= previous.get(name, 0)
                            and gate.aligned(reading, marks))
@@ -94,8 +94,10 @@ def main():
         return 2
     try:
         verify()
-    except (gate.InputError, observer.Incomplete, OSError, subprocess.TimeoutExpired):
-        print("Windows observer timing check failed. Check the matching local build and counters.",
+    except (gate.InputError, observer.Incomplete, OSError, subprocess.TimeoutExpired) as error:
+        # The texts of an InputError hold no measured values, times or paths. Others can.
+        why = error if isinstance(error, gate.InputError) else type(error).__name__
+        print(f"Windows observer timing check failed: {why}. Check the matching local build and counters.",
               file=sys.stderr)
         return 1
     print("Timing only. No Task Manager observations or accuracy scores.")
