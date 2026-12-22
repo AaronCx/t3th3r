@@ -1,11 +1,13 @@
 //! Optional, read-only Apple Silicon IOReport access. This is private SPI.
 //! Keep the ABI here. A missing symbol or channel costs only its own metric.
 
-use crate::energy::GpuEnergy;
+use crate::energy::{ChipEnergy, GpuEnergy};
 use crate::report::{ELEMENT_BYTES, Timebase};
 use crate::residency::{Frame, STATE_COUNT};
 
+mod chip;
 mod power;
+use chip::ChipSource;
 use power::{EnergyInfo, EnergySource};
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::mem::MaybeUninit;
@@ -252,6 +254,7 @@ struct ResidencySource {
 pub(crate) struct IoReport {
     gpu: Option<ResidencySource>,
     energy: Option<EnergySource>,
+    chip: Option<ChipSource>,
     info: ChannelInfo,
     data_key: Owned,
     samples: Samples,
@@ -342,9 +345,15 @@ impl IoReport {
             };
             EnergySource::open(copy, subscribe, &info, properties)
         })();
+        let chip = (|| {
+            let driver = load!(c"IOReportChannelGetDriverID", power::Identifier);
+            let channel = load!(c"IOReportChannelGetChannelID", power::Identifier);
+            ChipSource::open(subscribe, &info, driver, channel)
+        })();
         Some(Self {
             gpu,
             energy,
+            chip,
             info,
             data_key,
             samples,
@@ -382,6 +391,7 @@ impl IoReport {
 pub(crate) trait ReportSource {
     fn residency(&self) -> Option<Frame>;
     fn gpu_energy(&self) -> Option<GpuEnergy>;
+    fn chip_energy(&self) -> Option<ChipEnergy>;
 }
 
 impl ReportSource for IoReport {
@@ -421,5 +431,18 @@ impl ReportSource for IoReport {
                 observed,
             )
         }
+    }
+
+    fn chip_energy(&self) -> Option<ChipEnergy> {
+        let chip = self.chip.as_ref()?;
+        let (sample, observed) = self.sample(&chip.group)?;
+        let channels = chip.counters.find(&self.info, &sample)?;
+        let mut raw = [[0; ELEMENT_BYTES]; 4];
+        for (raw, channel) in raw.iter_mut().zip(channels) {
+            // SAFETY: The four counters stay live within the sample.
+            *raw = unsafe { self.data(channel)? };
+        }
+        let ids = chip.counters.ids.map(|id| [chip.counters.driver, id]);
+        ChipEnergy::decode(&raw, ids, self.timebase, observed)
     }
 }

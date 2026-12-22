@@ -1,11 +1,30 @@
 //! The Energy Model's GPU Energy channel reports cumulative nanojoules.
 //! Its timestamps describe counter publication, independent of the other rails.
+//! The counters of the performance controller have no timestamps.
 
-use crate::report::{Timebase, identity, in_range, word};
+use crate::report::{ELEMENT_BYTES, Timebase, identity, in_range, word};
 use std::time::Duration;
 
 // XNU kIOReportQuantityEnergy with SI exponent -9 (bias 127).
 pub(crate) const NANOJOULES: u64 = (3 << 56) | (118 << 32);
+
+// One Simple element at index zero. Its signed value must be nonnegative and
+// the remaining three words are reserved.
+fn total(raw: &[u8], channel: [u64; 2]) -> Option<([u8; 22], u64)> {
+    let layout = identity(raw, 1, 1)?;
+    let nanojoules = word(raw, 32)?;
+    (channel == [word(raw, 0)?, word(raw, 8)?]
+        && raw[22..24] == [0, 0]
+        && nanojoules <= i64::MAX as u64
+        && raw[40..].iter().all(|byte| *byte == 0))
+    .then_some((layout, nanojoules))
+}
+
+// Preserve the integer delta before converting. A counter never runs back.
+fn gained(first: u64, last: u64) -> Option<f64> {
+    let delta = last.checked_sub(first)?;
+    (delta <= 1 << f64::MANTISSA_DIGITS).then_some(delta as f64)
+}
 
 pub(crate) struct GpuEnergy {
     layout: [u8; 22],
@@ -23,18 +42,9 @@ impl GpuEnergy {
         timebase: Timebase,
         observed: u64,
     ) -> Option<Self> {
-        let layout = identity(raw, 1, 1)?;
+        let (layout, nanojoules) = total(raw, channel)?;
         let published = word(raw, 24)?;
-        let nanojoules = word(raw, 32)?;
-        // One Simple element at index zero. Its signed value must be
-        // nonnegative and the remaining three words are reserved.
-        if unit != NANOJOULES
-            || channel != [word(raw, 0)?, word(raw, 8)?]
-            || raw[22..24] != [0, 0]
-            || nanojoules > i64::MAX as u64
-            || raw[40..].iter().any(|byte| *byte != 0)
-            || !timebase.recent(observed, published)
-        {
+        if unit != NANOJOULES || !timebase.recent(observed, published) {
             return None;
         }
         Some(Self {
@@ -59,20 +69,79 @@ impl GpuEnergy {
         if !in_range(observed) || !in_range(published) {
             return None;
         }
-        let delta = end.nanojoules.checked_sub(self.nanojoules)?;
-        // Preserve the integer delta before converting. A stale timestamp
-        // cannot produce a zero. Both time and energy have a nano scale.
-        if delta > 1 << f64::MANTISSA_DIGITS {
+        // A stale timestamp cannot produce a zero. Both time and energy have
+        // a nano scale.
+        let energy = gained(self.nanojoules, end.nanojoules)?;
+        Some((energy / published.as_nanos() as f64, observed))
+    }
+}
+
+/// CPU, GPU, Neural Engine and package totals from one read.
+pub(crate) struct ChipEnergy {
+    timebase: Timebase,
+    observed: u64,
+    nanojoules: [u64; 4],
+}
+
+pub(crate) struct ChipPower {
+    pub cpu: f64,
+    pub ane: f64,
+    pub package: f64,
+}
+
+// On an M4 the GPU counter refreshes about every 33 ms and the others about
+// every 13 ms. So a burst at the edge of the window can be in one counter and
+// not yet in another.
+const EDGE_WATTS: f64 = 0.5;
+
+// Wide limits for a base chip that is running. Far outside them the unit is
+// wrong, or a counter stood still and then caught up.
+const PACKAGE_WATTS: std::ops::RangeInclusive<f64> = 0.01..=200.0;
+
+impl ChipEnergy {
+    pub fn decode(
+        raw: &[[u8; ELEMENT_BYTES]; 4],
+        channels: [[u64; 2]; 4],
+        timebase: Timebase,
+        observed: u64,
+    ) -> Option<Self> {
+        let mut nanojoules = [0; 4];
+        for (n, value) in nanojoules.iter_mut().enumerate() {
+            (_, *value) = total(&raw[n], channels[n])?;
+        }
+        Some(Self {
+            timebase,
+            observed,
+            nanojoules,
+        })
+    }
+
+    /// These counters have neither a publication time nor a unit from macOS.
+    /// So the CPU and the package must have moved, and the GPU counter must
+    /// agree with the named one over the same window (`gpu_power`).
+    pub fn watts(&self, end: &Self, gpu_power: f64) -> Option<(ChipPower, Duration)> {
+        let elapsed = end.observed.checked_sub(self.observed)?;
+        let elapsed = self.timebase.duration(elapsed)?;
+        if !in_range(elapsed) {
             return None;
         }
-        Some((delta as f64 / published.as_nanos() as f64, observed))
+        let mut watts = [0.0; 4];
+        for (n, value) in watts.iter_mut().enumerate() {
+            let energy = gained(self.nanojoules[n], end.nanojoules[n])?;
+            *value = energy / elapsed.as_nanos() as f64;
+        }
+        let [cpu, gpu, ane, package] = watts;
+        let agrees = (gpu - gpu_power).abs() <= gpu.max(gpu_power) * 0.25 + EDGE_WATTS;
+        // The CPU and package totals refresh together, the others do not.
+        let covers = cpu > 0.0 && package >= cpu && package + EDGE_WATTS >= cpu + gpu + ane;
+        let possible = PACKAGE_WATTS.contains(&package);
+        (agrees && covers && possible).then_some((ChipPower { cpu, ane, package }, elapsed))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::report::ELEMENT_BYTES;
 
     const CLOCK: Timebase = Timebase {
         numer: 125,
@@ -169,5 +238,132 @@ mod tests {
         last.layout[0] -= 1;
         last.timebase.denom += 1;
         assert!(first.watts(&last).is_none());
+    }
+
+    const CHIP: [[u64; 2]; 4] = [[5, 10], [5, 11], [5, 12], [5, 13]];
+
+    // CPU, GPU, Neural Engine and package in nanojoules. macOS writes no
+    // publication time for these counters.
+    fn chip_elements(totals: [u64; 4]) -> [[u8; ELEMENT_BYTES]; 4] {
+        std::array::from_fn(|n| {
+            let mut raw = element(0, totals[n]);
+            raw[..8].copy_from_slice(&CHIP[n][0].to_le_bytes());
+            raw[8..16].copy_from_slice(&CHIP[n][1].to_le_bytes());
+            raw
+        })
+    }
+
+    fn chip(observed: u64, totals: [u64; 4]) -> ChipEnergy {
+        ChipEnergy::decode(&chip_elements(totals), CHIP, CLOCK, observed).unwrap()
+    }
+
+    // One second in which the counters gain these milliwatt seconds.
+    fn chip_watts(gained: [u64; 4], gpu_power: f64) -> Option<[f64; 3]> {
+        let start = [7 << 50, 3, 0, 9 << 40];
+        let end = std::array::from_fn(|n| start[n] + gained[n] * 1_000_000);
+        let (power, elapsed) = chip(SECOND, start).watts(&chip(2 * SECOND, end), gpu_power)?;
+        assert_eq!(elapsed, Duration::from_secs(1));
+        Some([power.cpu, power.ane, power.package])
+    }
+
+    #[test]
+    fn chip_power_is_energy_over_the_time_between_the_two_reads() {
+        let watts = chip_watts([6500, 2000, 1250, 11_000], 2.0);
+        assert_eq!(watts, Some([6.5, 1.25, 11.0]));
+        // An idle Neural Engine reads zero while the others move.
+        let idle = chip_watts([40, 0, 0, 90], 0.0);
+        assert_eq!(idle, Some([0.04, 0.0, 0.09]));
+        let half = [SECOND + 18_000_000, SECOND + 36_000_000].map(|end| {
+            let last = chip(end, [3_000_000_000, 0, 0, 6_000_000_000]);
+            chip(SECOND, [0; 4]).watts(&last, 0.0).unwrap().0.cpu
+        });
+        assert_eq!(half, [4.0, 2.0]);
+    }
+
+    #[test]
+    fn a_frozen_cpu_or_package_counter_is_not_a_zero() {
+        assert!(chip_watts([0; 4], 0.0).is_none());
+        assert!(chip_watts([0, 100, 0, 900], 0.1).is_none());
+        assert!(chip_watts([300, 100, 0, 0], 0.1).is_none());
+        assert!(chip_watts([300, 0, 0, 9000], 4.0).is_none());
+    }
+
+    #[test]
+    fn chip_power_requires_the_known_gpu_counter_to_agree() {
+        // A burst at the edge of the window can reach one counter only.
+        for (gpu, known) in [
+            (9300, 9.4),
+            (0, 0.45),
+            (660, 0.0),
+            (10_000, 13.9),
+            (13_900, 10.0),
+        ] {
+            assert!(chip_watts([6000, gpu, 0, 30_000], known).is_some());
+        }
+        // Another counter in its place, or millijoules read as nanojoules.
+        for (gpu, known) in [
+            (6000, 0.07),
+            (9, 9.0),
+            (10_000, 14.1),
+            (14_100, 10.0),
+            (670, 0.0),
+        ] {
+            assert!(chip_watts([6000, gpu, 0, 30_000], known).is_none());
+        }
+        assert!(chip_watts([6000, 0, 0, 30_000], f64::NAN).is_none());
+    }
+
+    #[test]
+    fn package_power_must_be_possible_for_the_chip() {
+        let watts = |cpu: u64, package: u64| {
+            let end = chip(2 * SECOND, [cpu, 0, 0, package]);
+            chip(SECOND, [0; 4]).watts(&end, 0.0).is_some()
+        };
+        // In nanojoules over one second, so 1,000,000 are 1 mW.
+        assert!(watts(5_000_000, 10_000_000));
+        assert!(watts(100_000_000_000, 200_000_000_000));
+        // Millijoules read as nanojoules while the GPU is idle.
+        assert!(!watts(6_500, 11_000));
+        assert!(!watts(5_000_000, 9_999_999));
+        // A counter that stood still for a minute and then caught up.
+        assert!(!watts(600_000_000_000, 720_000_000_000));
+        assert!(!watts(100_000_000_000, 200_000_000_001));
+    }
+
+    #[test]
+    fn package_power_covers_its_parts() {
+        assert!(chip_watts([6000, 5000, 1000, 11_600], 5.0).is_some());
+        assert!(chip_watts([6000, 5000, 1000, 11_400], 5.0).is_none());
+        assert!(chip_watts([6000, 0, 0, 5999], 0.0).is_none());
+    }
+
+    #[test]
+    fn chip_energy_rejects_bad_intervals_resets_and_other_counters() {
+        let first = chip(SECOND, [500; 4]);
+        for end in [SECOND, SECOND + 17_999_999, SECOND + 36_000_001] {
+            assert!(first.watts(&chip(end, [900; 4]), 0.0).is_none());
+        }
+        assert!(
+            chip(2 * SECOND, [500; 4])
+                .watts(&chip(SECOND, [900; 4]), 0.0)
+                .is_none()
+        );
+        for n in 0..4 {
+            let mut reset = [9_000_000; 4];
+            reset[n] = 499;
+            assert!(first.watts(&chip(2 * SECOND, reset), 0.0).is_none());
+
+            let decode = |raw: &_| ChipEnergy::decode(raw, CHIP, CLOCK, SECOND);
+            let good = chip_elements([5; 4]);
+            assert!(decode(&good).is_some());
+            for offset in [0, 8, 16, 17, 20, 22, 40, 63] {
+                let mut bad = good;
+                bad[n][offset] += 1;
+                assert!(decode(&bad).is_none());
+            }
+            let mut sentinel = [5; 4];
+            sentinel[n] = 1 << 63;
+            assert!(decode(&chip_elements(sentinel)).is_none());
+        }
     }
 }

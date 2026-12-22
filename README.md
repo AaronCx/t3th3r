@@ -4,7 +4,7 @@ T3TH3R is an [MIT-licensed](LICENSE), local-first fleet monitor for people runni
 
 | Platform | What the agent can report today |
 | --- | --- |
-| macOS | CPU busy percentage, logical core count, physical RAM, estimated RAM used, memory pressure, swap used, uptime and thermal state. On native Apple Silicon, GPU non-OFF residency, estimated GPU watts, the configured GPU wired limit, power drawn by the whole Mac and system fan speed. On base M1 to M4 chips, the hottest CPU or GPU die sensor |
+| macOS | CPU busy percentage, logical core count, physical RAM, estimated RAM used, memory pressure, swap used, uptime and thermal state. On native Apple Silicon, GPU non-OFF residency, estimated GPU watts, the configured GPU wired limit, power drawn by the whole Mac and system fan speed. On base M1 to M4 chips, the hottest CPU or GPU die sensor and, with macOS 27, estimated watts of the CPU, the Neural Engine and the whole chip |
 | Windows | CPU busy percentage, logical processor count, usable physical RAM, RAM used, uptime and, on supported WDDM hardware, busiest GPU engine utilization, dedicated memory used and capacity, main GPU temperature and main GPU fan speed. Page file use. With a current NVIDIA driver, the power of all NVIDIA GPUs in watts. Where Windows offers the counters, estimated watts of the processor package and of its cores |
 | Linux | The CLI and v1 schema work. All metric slots report `unsupported`. |
 
@@ -57,7 +57,7 @@ The agent stores no history. Snapshots contain a schema version, agent version, 
 | `unavailable` | Unit, attempted source and attempt time. No valid numeric reading is available. The macOS GPU wired limit can include a default-setting reason. |
 | `unsupported` | Unit and a null source. This platform has no collector for the metric. |
 
-Missing readings omit the value. A measured zero is a real reading. Times are Unix milliseconds. Measured `cpu_usage` and `gpu_usage` and estimated `gpu_power`, `cpu_power` and `package_power` include `window_start_unix_ms` and `observed_at_unix_ms` for the start and end of the rate window. Point readings include only the observation time. An unsuccessful attempt uses `attempted_at_unix_ms`.
+Missing readings omit the value. A measured zero is a real reading. Times are Unix milliseconds. Measured `cpu_usage` and `gpu_usage` and estimated `gpu_power`, `cpu_power`, `ane_power` and `package_power` include `window_start_unix_ms` and `observed_at_unix_ms` for the start and end of the rate window. Point readings include only the observation time. An unsuccessful attempt uses `attempted_at_unix_ms`.
 
 **Check the platform and source before using `gpu_usage`.** On macOS, 100% non-OFF residency means the GPU spent the full window in a performance state. Even light work can keep it there. On Windows, 100% means the busiest engine was fully utilized, which could be a video or graphics engine. Neither establishes compute saturation, spare capacity or a basis for workload placement. Do not rank machines by comparing these percentages. The exported schema describes both meanings.
 
@@ -87,7 +87,18 @@ On native Apple Silicon, the status is `estimated` with source `macos_ioreport` 
 
 Use this estimate for local GPU trends. It cannot establish package power, wall power, energy cost or efficiency across machines.
 
-CPU, Neural Engine and package watts are `unsupported` on Macs. On macOS 27 the CPU and Neural Engine counters [stand still for many minutes and then jump](https://github.com/vladkens/macmon/issues/76), so they cannot give a live value. Some tools read [counters that macOS does not list](https://github.com/vladkens/macmon/blob/main/docs/clpc-discovery.md). Their numbers and meaning come from an analysis of Apple's kernel, not from Apple, and the agent does not use them. Summing the components that work would give an incomplete package figure. The controller key `PHPC` is only [an estimate of the heat of the chip](https://github.com/torvalds/linux/blob/master/drivers/hwmon/macsmc-hwmon.c), so the agent does not show it as package power.
+#### Apple Silicon CPU, Neural Engine and package power
+
+`cpu_power`, `ane_power` and `package_power` are **estimates of average watts** over the same second as `gpu_power`. The package is the whole chip with its memory, so **do not add the other three to it**. The status is `estimated` with source `macos_ioreport`.
+
+- On macOS 27 the named CPU and Neural Engine counters [stand still for many minutes and then jump](https://github.com/vladkens/macmon/issues/76). The agent reads the counters of Apple's performance controller instead, which keep running. macOS does not list or document them. Their numbers and their meaning come from [macmon's analysis of Apple's kernel](https://github.com/vladkens/macmon/blob/main/docs/clpc-discovery.md), not from Apple.
+- The numbers belong to a chip and to a version of macOS. The agent knows them for the base M1, M2, M3 and M4 on macOS 27. On every other chip, on another version of macOS and in a virtual machine the three slots are `unavailable`. Other Mac architectures report `unsupported`.
+- The macOS kernel gives no value for a number that it does not know. On an M4 it refused every one of several hundred wrong numbers. If one of the four counters is missing, all three slots are `unavailable`.
+- The same controller has a GPU counter. In every sample the agent compares it with `gpu_power`. If they differ by more than a quarter plus 0.5 W, all three slots are `unavailable`. They are also `unavailable` if the CPU or package counter stands still, if the package is lower than its parts, or if it is not between 0.01 and 200 W. The GPU check says little while the GPU is idle, and nothing checks the Neural Engine counter in this way.
+- On an M4 each value followed its own load: CPU, GPU and Neural Engine. On an M1 and an M4 `system_power`, which comes from another part of the Mac, rose and fell with `package_power` about one second later. The M2 and M3 numbers have not been tried on a real Mac yet.
+- The counters have no time of their own. On an M4 the GPU counter refreshes about every 33 ms and the others about every 13 ms, so a short burst can count in the next second. A counter that stands still for only a part of the second gives a value that is too low, and the agent cannot notice that. A zero for the Neural Engine means that its counter did not move while the others did. That is normal, because this part is off most of the time.
+
+The controller key `PHPC` is only [an estimate of the heat of the chip](https://github.com/torvalds/linux/blob/master/drivers/hwmon/macsmc-hwmon.c), so the agent does not use it. Windows package power leaves out separate memory counters, so do not rank a Mac against a Windows PC by this value.
 
 #### Apple Silicon whole-Mac power
 

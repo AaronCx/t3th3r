@@ -320,7 +320,22 @@ const rates = [
   {
     platform: "macos", name: "gpu_power", source: "macos_ioreport",
     status: "estimated", wrongStatus: "measured", values: [0, 0.125, 164.25],
-    invalidValues: [], wrongUnit: "percent", otherSlots: ["cpu_power", "ane_power", "package_power", "system_power"],
+    invalidValues: [], wrongUnit: "percent", otherSlots: ["system_power"],
+  },
+  {
+    platform: "macos", name: "cpu_power", source: "macos_ioreport",
+    status: "estimated", wrongStatus: "measured", values: [0.125, 21.5],
+    invalidValues: [], wrongUnit: "percent", otherSlots: ["system_power"],
+  },
+  {
+    platform: "macos", name: "ane_power", source: "macos_ioreport",
+    status: "estimated", wrongStatus: "measured", values: [0, 1.5],
+    invalidValues: [], wrongUnit: "percent", otherSlots: ["system_power"],
+  },
+  {
+    platform: "macos", name: "package_power", source: "macos_ioreport",
+    status: "estimated", wrongStatus: "measured", values: [0.125, 38.25],
+    invalidValues: [], wrongUnit: "percent", otherSlots: ["system_power"],
   },
   {
     platform: "windows", name: "cpu_power", source: "windows_pdh",

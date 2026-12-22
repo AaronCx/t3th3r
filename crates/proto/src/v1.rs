@@ -209,10 +209,10 @@ metric_slots! {
     gpu_memory_used: u64 => Bytes, Windows(WindowsPdh, Measured);
     gpu_memory_total: u64 => Bytes, Windows(WindowsD3dkmt, Measured);
     gpu_wired_limit: u64 => Bytes, Macos(MacosSysctl, ConfiguredWiredLimit);
-    cpu_power: f64 => Watts, Windows(WindowsPdh, EstimatedRate);
+    cpu_power: f64 => Watts, Macos(MacosIoreport, EstimatedRate), Windows(WindowsPdh, EstimatedRate);
     gpu_power: f64 => Watts, Macos(MacosIoreport, EstimatedRate), Windows(WindowsNvml, Measured);
-    ane_power: f64 => Watts;
-    package_power: f64 => Watts, Windows(WindowsPdh, EstimatedRate);
+    ane_power: f64 => Watts, Macos(MacosIoreport, EstimatedRate);
+    package_power: f64 => Watts, Macos(MacosIoreport, EstimatedRate), Windows(WindowsPdh, EstimatedRate);
     system_power: f64 => Watts, Macos(MacosSmc, Positive);
     temperature: f64 => Celsius, Macos(MacosSmc, Measured), Windows(WindowsD3dkmt, Measured);
     thermal_state: u64 => Level, Macos(MacosProcessInfo, Measured);
@@ -347,6 +347,26 @@ fn platform_schema(platform: Platform) -> Value {
             power["description"] = json!(
                 "Watts estimated from the Apple Energy Model GPU Energy counter over its publication interval. Window timestamps mark the two reads. This excludes other component estimates and cannot establish package or wall power."
             );
+            for (slot, title, description) in [
+                (
+                    "cpu_power",
+                    "Estimated CPU power",
+                    "Average watts of all CPU cores over the measured window, from an energy counter of the Apple performance controller. It is part of package_power.",
+                ),
+                (
+                    "ane_power",
+                    "Estimated Neural Engine power",
+                    "Average watts of the Apple Neural Engine over the same window and from the same controller as cpu_power. Zero means that its counter did not move while the others did. It is part of package_power.",
+                ),
+                (
+                    "package_power",
+                    "Estimated chip power",
+                    "Average watts of the whole Apple chip with its memory, over the same window and from the same controller as cpu_power. Do not add cpu_power, gpu_power or ane_power. It leaves out the rest of the Mac, which system_power includes.",
+                ),
+            ] {
+                metrics["properties"][slot]["title"] = json!(title);
+                metrics["properties"][slot]["description"] = json!(description);
+            }
             let system = &mut metrics["properties"]["system_power"];
             system["title"] = json!("Power drawn by the whole Mac");
             system["description"] = json!(
@@ -538,6 +558,32 @@ mod tests {
         // A running Mac draws power, so zero can only mean a failed read.
         let watts = &slots["system_power"]["oneOf"][1]["properties"]["value"];
         assert_eq!(watts["exclusiveMinimum"], 0);
+    }
+
+    #[test]
+    fn mac_chip_power_names_the_scope_of_each_value() {
+        let mac = platform_schema(Platform::Macos);
+        let slots = &mac["properties"]["metrics"]["properties"];
+        for (slot, title, scope) in [
+            ("cpu_power", "Estimated CPU power", "part of package_power"),
+            (
+                "ane_power",
+                "Estimated Neural Engine power",
+                "part of package_power",
+            ),
+            (
+                "package_power",
+                "Estimated chip power",
+                "Do not add cpu_power, gpu_power or ane_power",
+            ),
+        ] {
+            assert_eq!(slots[slot]["title"], title);
+            let description = slots[slot]["description"].as_str().unwrap();
+            assert!(description.contains(scope), "{slot}");
+            let reading = &slots[slot]["oneOf"][1]["properties"];
+            assert_eq!(reading["status"]["const"], "estimated");
+            assert_eq!(reading["source"]["const"], "macos_ioreport");
+        }
     }
 
     #[test]
