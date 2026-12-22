@@ -179,6 +179,31 @@ Task Manager rounds to the nearest digit. On a test PC it showed a fixed amount 
 
 A reference calculated from two displayed numbers, such as RAM used on Windows or memory across two GPUs, can miss through rounding alone when it is below 1 GB.
 
+### The average of each scenario
+
+The pair rule is generous at low readings. So the checker also takes the average of agent minus UI, with its sign, over all aligned pairs of a metric in a scenario. That average must be within **5% of the average reference or half of the last digit, whichever is larger**, inclusive. The two limits are not added here.
+
+An agent with no error always meets this limit. Each rounding error is at most half a digit, so their average is too, even for a value that stands still. For Windows RAM used and GPU memory the limit is a whole digit, 0.1 GB, because two rounded numbers can be behind one reference. With three or more GPUs, compare a sum only if it is at least 1 GB per GPU.
+
+The tests simulate a UI that shows whole percents. This is how many captures fail:
+
+| Agent error | True reading | Pairs | Pair rule alone | With the average |
+| --- | --- | ---: | ---: | ---: |
+| None | Idle, steady or still | 3 to 10 | 0% | 0% |
+| 8% too high | About 10%, changing | 3 | 67% | 95% |
+| 6% too high | About 20%, changing | 3 | 52% | 87% |
+| 8% too high | 10%, standing still | 3 or 30 | 0% | 100% |
+| 0.4 points too high | About 1.5%, changing | 3 | 68% | 68% |
+| 0.4 points too high | About 1.5%, changing | 10 | 98% | 98% |
+| 3% too high | About 10%, changing | 3 | 0% | 11% |
+| 4% too high | About 10%, changing | 3 | 0% | 27% |
+| 4% too high | About 20%, changing | 3 | 0% | 14% |
+| 4% too high | About 50%, changing | 3 | 0% | 0% |
+
+- **The price is in the last rows.** An agent with a real error below 5% can fail, because rounding can lift its average above 5% of the displayed average. The closer the error is to 5% and the lower the reading, the more often this happens. Keep such a miss like any other.
+- **Close to zero nothing changes.** An agent that reads 1.4% beside a displayed 1% must pass, because an agent with no error does the same when the true value is 1.4%. Check `mean_diff` in the report for a one-sided miss. More pairs of a changing reading also help.
+- **Timing differences are not rounding.** A changing load and marks that are slightly off can fail either rule.
+
 ## Capture format and tool
 
 Use the synthetic [macOS](../tests/fixtures/m1-accuracy/macos-synthetic.json) or [Windows](../tests/fixtures/m1-accuracy/windows-synthetic.json) capture as a format example. The offline comparison file uses `version: 3` for both platforms. Windows now requires dedicated GPU capacity as a byte point reading from `windows_d3dkmt`. Recollect older v1 and v2 captures with the current tools. The Rust snapshot schema stays at v1.
@@ -198,7 +223,7 @@ Get-Content -Raw -Encoding utf8 tests/fixtures/m1-accuracy/windows-synthetic.jso
 
 For authorized local measurements use the private physical capture's path in place of the fixture. Exit codes are `0` for a complete pass, `1` for complete evidence outside tolerance, `2` for invalid input or a collection error, and `3` for incomplete evidence, including missing availability, counts or timing.
 
-The report shows counts for each metric and scenario. `max_error_pct` is the largest aligned relative error with a nonzero reference, rounded **up** to six significant digits for display. The decision uses exact fractions. On a small reading `max_error_pct` can exceed 5 in a passing report, because the display allowance covers the difference. `mean_diff` is the average of agent minus UI over all aligned pairs. A plus sign means that the agent reads higher. It is in percentage points, GB of 2^30 bytes, seconds, counts or °C, rounded away from zero to six significant digits. Together with `max_error_pct` it can reveal a reading, so keep the report private. `n/a` means no such comparison. Zero references and those missed by more than half a display step have separate counts. `max_skew_ms` is the largest absolute endpoint or point difference across available pairs, including mistimed pairs. The first 32 issues identify the one-based sample row, metric and reason. All issues count toward the result. When completeness and accuracy both fail, the result is incomplete and the aligned misses remain visible.
+The report shows counts for each metric and scenario. `max_error_pct` is the largest aligned relative error with a nonzero reference, rounded **up** to six significant digits for display. The decision uses exact fractions. On a small reading `max_error_pct` can exceed 5 in a passing report, because the display allowance covers the difference. `mean_diff` is the average of agent minus UI over all aligned pairs. A plus sign means that the agent reads higher. It is in percentage points, GB of 2^30 bytes, seconds, counts or °C, rounded away from zero to six significant digits. Together with `max_error_pct` it can reveal a reading, so keep the report private. `n/a` means no such comparison. Zero references and those missed by more than half a display step have separate counts. `max_skew_ms` is the largest absolute endpoint or point difference across available pairs, including mistimed pairs. An average outside its limit is listed as `average_outside_tolerance` with its scenario and metric. After that, the first 32 issues identify the one-based sample row, metric and reason. All issues count toward the result. When completeness and accuracy both fail, the result is incomplete and the aligned misses remain visible.
 
 | Bundled synthetic capture | Rows | Metric pairs | Worst aligned error | Maximum skew | Expected exit |
 | --- | ---: | ---: | ---: | ---: | ---: |
