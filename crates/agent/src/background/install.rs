@@ -901,11 +901,12 @@ mod tests {
     fn the_real_system_installs_replaces_restarts_and_removes() {
         assert_eq!(std::env::var("CI").as_deref(), Ok("true"), "only in CI");
         let files = Files::of_user(AGENT).unwrap();
-        // The tests of this program are one folder below it.
+        // The tests are in a folder below the program. How deep depends on the version of Cargo.
         let tests = std::env::current_exe().unwrap();
-        let program = tests.parent().unwrap().parent().unwrap();
-        let program = program.join(format!("t3th3r{}", std::env::consts::EXE_SUFFIX));
-        assert!(program.exists(), "build the program first");
+        let name = format!("t3th3r{}", std::env::consts::EXE_SUFFIX);
+        let mut programs = tests.ancestors().map(|folder| folder.join(&name));
+        let program = programs.find(|program| program.is_file());
+        let program = program.expect("build the program first");
 
         let user = User::read(&mut Shown, cfg!(windows)).unwrap();
         let job = Job {
