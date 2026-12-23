@@ -45,8 +45,8 @@ import tempfile
 import time
 
 
-# The version of the tables in crates/hub that this script knows.
-SCHEMA = 1
+# The versions of the tables in crates/hub that this script knows. What it reads is the same in all of them.
+SCHEMAS = 1, 2
 
 HOUR = 3_600_000
 MAX_STEP, MAX_WAKE_STEP = 5_000, 30_000
@@ -299,8 +299,9 @@ def copied(database):
             version = db.execute("PRAGMA user_version").fetchone()[0]
             if version == 0:
                 raise Undecided("This is not the database of a hub, or the hub has not run yet.")
-            if version != SCHEMA:
-                raise Undecided(f"The database has version {version}, and this script knows only version {SCHEMA}. "
+            if version not in SCHEMAS:
+                raise Undecided(f"The database has version {version}, and this script knows only the versions "
+                                f"{' and '.join(map(str, SCHEMAS))}. "
                                 "Use the script that belongs to the hub.")
             yield db
 

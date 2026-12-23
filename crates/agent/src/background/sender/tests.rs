@@ -1190,7 +1190,12 @@ fn the_real_hub_stores_the_buckets_of_the_sender() {
     // It never ends by itself. The end of the test process also ends this thread.
     thread::spawn(move || {
         let listen = Listen::Only(vec![format!("{LOCAL}:0").parse().unwrap()]);
-        run(db, listen, move |text| drop(line.send(text.to_string())))
+        run(
+            db,
+            listen,
+            || 0,
+            move |text| drop(line.send(text.to_string())),
+        )
     });
     let next_line = || lines.recv_timeout(Duration::from_secs(20)).unwrap();
     assert!(next_line().starts_with("started "));

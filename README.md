@@ -205,7 +205,7 @@ Both computers need this program. If they are not the same computer, both also n
 **A paired agent sends only to the hub that it was paired with.** It uses no other server, no proxy and follows no redirect.
 
 - **Each second:** the newest snapshot, with all the fields under [Read a snapshot](#read-a-snapshot). In a test on a Mac this was about 4 KB each time, so about a third of a gigabyte in a day.
-- **Every 10 seconds:** a step with the number, the sum, the lowest and the highest value of each reading, and when the samples were taken, how long the computer slept and how long the agent was paused. The hub stores only these steps. It forgets a snapshot at once.
+- **Every 10 seconds:** a step with the number, the sum, the lowest and the highest value of each reading, and when the samples were taken, how long the computer slept and how long the agent was paused. The hub stores these steps in its database. Of the snapshots it keeps only the newest one, in memory. The hardware in it also goes into the database, so that the hub still knows it after a restart: the model, the processor and the GPUs with their PCI addresses, the memory, the system version and the version of the agent.
 - **Once, when you pair:** the code, the name of the computer and the random ID from `agent.node`.
 - **Where to:** only `127.0.0.1` or an address in your Tailscale network. Before it sends anything, the agent checks that this machine still has the Tailscale address with which it paired. So the token does not go into another network with the same addresses.
 
@@ -242,7 +242,7 @@ The hub listens on port 7433 of two addresses: `127.0.0.1`, and the address of t
 | Log | `~/Library/Logs/T3TH3R/hub.log` | `%LOCALAPPDATA%\T3TH3R\logs\hub.log` |
 | Job | `~/Library/LaunchAgents/t3th3r.hub.plist` | None |
 
-In the data folder, `hub.db`, `hub.db-wal` and `hub.db-shm` together are the database. The empty file `hub.lock` makes sure that only one hub uses it. **The database holds the names of your machines, their Tailscale addresses and their readings, so keep it private.** On a Mac only your account can open these files.
+In the data folder, `hub.db`, `hub.db-wal` and `hub.db-shm` together are the database. The empty file `hub.lock` makes sure that only one hub uses it. **The database holds the names of your machines, their Tailscale addresses, their hardware and their readings, so keep it private.** On a Mac only your account can open these files.
 
 The log has the same size and times as [the log of the agent](#the-log). It holds when the hub started, its version and process number, its port, whether it found Tailscale, pairings, errors, and how many requests, buckets or series it refused and why. It holds no names, addresses, codes, tokens or readings.
 
@@ -252,7 +252,7 @@ The log has the same size and times as [the log of the agent](#the-log). It hold
 - One machine can store at most 150,000 steps of 10 seconds in 8 days, and at most 200 different series, such as the CPU usage or the power of one GPU. Normal use needs less than half of the steps and about 15 series. By calculation even a machine that sends false readings on purpose uses less than 4 GB, and it needs 400 days for that.
 - One device can have 16 open connections, and all devices together 64 for each address of the hub.
 - It starts when you sign in, not when the computer starts. While the computer sleeps, nobody can reach it.
-- An older version of the program does not open the database of a newer one.
+- **An older version of the program does not open the database of a newer one.** The first start of this version changes a database from before, and there is no way back. If you may want to go back, stop the hub first and copy `hub.db`, `hub.db-wal` and `hub.db-shm`.
 - There is no background hub on Windows, and no hub on Linux yet.
 
 ### Check a run of 24 hours

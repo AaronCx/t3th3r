@@ -70,10 +70,12 @@ impl Hub {
             move |line: &str| lines.lock().unwrap().push(line.to_string())
         };
         let (stop, stopped) = oneshot::channel();
+        let start = Instant::now();
+        let boot_ms = move || start.elapsed().as_millis() as u64;
         let thread = thread::spawn(move || {
             let mut runtime = tokio::runtime::Builder::new_current_thread();
             let runtime = runtime.enable_all().build().unwrap();
-            runtime.spawn(serve(db, listen, log));
+            runtime.spawn(serve(db, listen, boot_ms, log));
             let _ = runtime.block_on(stopped);
         });
         let mut hub = Self {
@@ -860,7 +862,7 @@ fn an_address_that_nobody_can_use_ends_the_start() {
     let folder = Folder::new("start");
     let run = |listen| {
         let db = open_and_migrate(&folder.0.join("hub.db")).unwrap();
-        run(db, listen, |line| panic!("{line}"))
+        run(db, listen, || 0, |line| panic!("{line}"))
     };
     let taken = SocketAddrV4::new(Ipv4Addr::LOCALHOST, port);
     let tailscale = Box::new(Vec::new);

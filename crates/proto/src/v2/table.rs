@@ -1,6 +1,7 @@
 //! The metrics of format 2, and the check of a snapshot against them.
 
 use super::{MAX_GPUS, Metric, Number, Platform, Reason, Snapshot, Source, Status, Unit, VERSION};
+use crate::api::Value;
 use serde::{Deserialize, Serialize};
 use std::ops::RangeBounds;
 use utoipa::ToSchema;
@@ -29,6 +30,17 @@ pub struct Reading<'a> {
     pub unit: Unit,
     pub status: Status,
     pub value: f64,
+}
+
+/// One metric as the snapshot has it, also without a value.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Entry<'a> {
+    pub metric: &'static str,
+    pub source: &'a Source,
+    pub unit: Unit,
+    /// When it was read, or when the collector tried to.
+    pub at_unix_ms: u64,
+    pub value: Result<(Status, Value), &'a Reason>,
 }
 
 fn is_time(unix_ms: &u64) -> bool {
@@ -149,6 +161,38 @@ impl<T: Number> Metric<T> {
             value: value.as_f64(),
         })
     }
+
+    fn entry(&self, metric: &'static str) -> Entry<'_> {
+        let (Self::Measured {
+            unit,
+            source,
+            observed_at_unix_ms: at,
+            ..
+        }
+        | Self::Estimated {
+            unit,
+            source,
+            observed_at_unix_ms: at,
+            ..
+        }
+        | Self::Unavailable {
+            unit,
+            source,
+            attempted_at_unix_ms: at,
+            ..
+        }) = self;
+        Entry {
+            metric,
+            source,
+            unit: *unit,
+            at_unix_ms: *at,
+            value: match self {
+                Self::Measured { value, .. } => Ok((Status::Measured, value.value())),
+                Self::Estimated { value, .. } => Ok((Status::Estimated, value.value())),
+                Self::Unavailable { reason, .. } => Err(reason),
+            },
+        }
+    }
 }
 
 macro_rules! metrics {
@@ -178,6 +222,15 @@ macro_rules! metrics {
                 })+
                 readings.retain(|reading| !WITHOUT_HISTORY.contains(&reading.metric));
                 readings
+            }
+
+            /// Everything that is there, also the readings without a value.
+            pub fn entries(&self) -> Vec<Entry<'_>> {
+                let mut entries = Vec::new();
+                $(if let Some(metric) = &self.$field {
+                    entries.push(metric.entry(stringify!($field)));
+                })+
+                entries
             }
 
             fn problems(&self, platform: Platform) -> Vec<String> {
