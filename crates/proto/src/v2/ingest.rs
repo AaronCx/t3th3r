@@ -5,6 +5,7 @@ use serde::de::{Error, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::value::RawValue;
 use std::fmt;
+use utoipa::ToSchema;
 
 /// One request of an agent. Read it only with [`Ingest::read`].
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -94,8 +95,9 @@ pub struct Paired {
 }
 
 /// Every other answer.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
 pub struct Problem {
+    /// One word, such as `unauthorized`.
     pub error: String,
 }
 

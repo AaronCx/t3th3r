@@ -1,0 +1,608 @@
+{
+  "components": {
+    "schemas": {
+      "Device": {
+        "properties": {
+          "agent_version": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "facts": {
+            "$ref": "#/components/schemas/Facts"
+          },
+          "gpus": {
+            "items": {
+              "$ref": "#/components/schemas/Gpu"
+            },
+            "type": "array"
+          },
+          "id": {
+            "description": "Stays the same for good, also after another pairing.",
+            "type": "string"
+          },
+          "last_seen_ms": {
+            "description": "The time of the newest sample by the clock of the hub.",
+            "format": "int64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "main_gpu": {
+            "description": "The key of the GPU with the most memory of its own.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "metrics": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/Metric"
+            },
+            "description": "By the names of snapshot format 2, which `t3th3r schema` explains. Free memory is\n`memory_total` minus `memory_used`.",
+            "propertyNames": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "name": {
+            "type": "string"
+          },
+          "platform": {
+            "description": "`macos`, `windows` or `linux`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "power": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Power"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "problems": {
+            "description": "`unsupported_version`: the agent needs an update. `wrong_clock`: the time of day of the\nmachine is wrong by more than a minute. That makes no reading wrong.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "state": {
+            "description": "`online`: the newest sample is less than 5 seconds old. `stale`: less than 60 seconds, or the\nhub itself has run for less than that. `offline`: everything else, and then only the hardware\nis here.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "state",
+          "last_seen_ms",
+          "problems",
+          "agent_version",
+          "platform",
+          "facts",
+          "metrics",
+          "gpus",
+          "main_gpu",
+          "power"
+        ],
+        "type": "object"
+      },
+      "Devices": {
+        "description": "All machines that are paired, and what they have together.",
+        "properties": {
+          "devices": {
+            "description": "In the order in which they were paired.",
+            "items": {
+              "$ref": "#/components/schemas/Device"
+            },
+            "type": "array"
+          },
+          "hub_version": {
+            "type": "string"
+          },
+          "machines": {
+            "$ref": "#/components/schemas/Machines"
+          },
+          "now_ms": {
+            "description": "The clock of the hub.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "totals": {
+            "$ref": "#/components/schemas/Totals"
+          }
+        },
+        "required": [
+          "now_ms",
+          "hub_version",
+          "machines",
+          "totals",
+          "devices"
+        ],
+        "type": "object"
+      },
+      "Fact": {
+        "properties": {
+          "source": {
+            "type": "string"
+          },
+          "value": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "value",
+          "source"
+        ],
+        "type": "object"
+      },
+      "Facts": {
+        "description": "What the machine is. A fact is null when nobody knows it.",
+        "properties": {
+          "cpu_name": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Fact"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "form_factor": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Fact",
+                "description": "`laptop` or `desktop`."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "model": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Fact"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "os_version": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Fact"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "os_version",
+          "model",
+          "cpu_name",
+          "form_factor"
+        ],
+        "type": "object"
+      },
+      "Gpu": {
+        "properties": {
+          "key": {
+            "description": "`apple`, or the PCI address on Windows.",
+            "type": "string"
+          },
+          "metrics": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/Metric"
+            },
+            "description": "By the names of snapshot format 2. `busiest_engine_usage` and `active_residency` say how much\nof the time the GPU was busy. They do not say how much more it could do. Free memory is\n`vram_total` minus `vram_used`.",
+            "propertyNames": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "name": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Fact"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "key",
+          "name",
+          "metrics"
+        ],
+        "type": "object"
+      },
+      "Machines": {
+        "description": "How many machines are in each state.",
+        "properties": {
+          "offline": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "online": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "paused": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "stale": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "online",
+          "stale",
+          "offline",
+          "paused"
+        ],
+        "type": "object"
+      },
+      "Metric": {
+        "description": "One reading, or the reason why there is none.",
+        "properties": {
+          "age_ms": {
+            "description": "How old it is at `now_ms`. Hardware has no age.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "high": {
+            "description": "Whether somebody should look at it. The hub decides that for `cpu_usage` and `memory_used`\nfrom 90%, `temperature` from 85 °C, `thermal_state` from 2 and `memory_pressure` from 1.",
+            "type": "boolean"
+          },
+          "reason": {
+            "description": "`no_window`, `not_present`, `no_driver`, `access_denied`, `incomplete`, `out_of_range`,\n`read_failed` or `system_default`.",
+            "type": "string"
+          },
+          "source": {
+            "description": "The system interface that it comes from, such as `macos_smc` or `windows_pdh`.",
+            "type": "string"
+          },
+          "status": {
+            "description": "`measured` and `estimated` have a value. `unavailable` has a reason.",
+            "type": "string"
+          },
+          "unit": {
+            "description": "`percent`, `count`, `bytes`, `seconds`, `watts`, `celsius`, `rpm` or `level`.",
+            "type": "string"
+          },
+          "value": {
+            "description": "Whole for bytes, counts and levels. The others have at most two decimals.",
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "status",
+          "unit",
+          "source"
+        ],
+        "type": "object"
+      },
+      "OneDevice": {
+        "description": "One machine of `Devices`.",
+        "properties": {
+          "device": {
+            "$ref": "#/components/schemas/Device"
+          },
+          "now_ms": {
+            "description": "The clock of the hub.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "now_ms",
+          "device"
+        ],
+        "type": "object"
+      },
+      "Power": {
+        "description": "What a machine draws, as far as somebody measures it.",
+        "properties": {
+          "age_ms": {
+            "description": "The age of the oldest part.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "scope": {
+            "description": "What the watts contain: `machine`, `chip`, `processor_and_gpus`, `processor` or `gpus`.",
+            "type": "string"
+          },
+          "sources": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "status": {
+            "description": "`measured` only for the whole machine.",
+            "type": "string"
+          },
+          "unit": {
+            "description": "Always `watts`.",
+            "type": "string"
+          },
+          "value": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "value",
+          "unit",
+          "status",
+          "age_ms",
+          "sources",
+          "scope"
+        ],
+        "type": "object"
+      },
+      "Problem": {
+        "description": "Every other answer.",
+        "properties": {
+          "error": {
+            "description": "One word, such as `unauthorized`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "error"
+        ],
+        "type": "object"
+      },
+      "Total": {
+        "properties": {
+          "age_ms": {
+            "description": "The age of the oldest part. Hardware has none.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "machines": {
+            "description": "How many machines are in the sum.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "sources": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "status": {
+            "description": "`estimated` if one part is, otherwise `measured`.",
+            "type": "string"
+          },
+          "unit": {
+            "description": "See `unit` of `Metric`.",
+            "type": "string"
+          },
+          "value": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "value",
+          "unit",
+          "status",
+          "sources",
+          "machines"
+        ],
+        "type": "object"
+      },
+      "Totals": {
+        "description": "Sums over the machines that are online. Without such a machine a sum is null, and never 0.",
+        "properties": {
+          "apple_gpu_cores": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Total"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "cpu_cores": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Total",
+                "description": "Physical cores."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "memory": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Total"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "other_gpus": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Total",
+                "description": "The number of GPUs outside Macs. A processor can contain one."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "power": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Total",
+                "description": "The sum of `power` of the machines. Their scopes can differ."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "vram": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Total",
+                "description": "The memory that belongs to these GPUs alone."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "power",
+          "cpu_cores",
+          "apple_gpu_cores",
+          "other_gpus",
+          "vram",
+          "memory"
+        ],
+        "type": "object"
+      }
+    },
+    "securitySchemes": {
+      "token": {
+        "description": "The token of a paired browser. The page itself sends it as a cookie, to the same paths below `/t3th3r`. It works only from the address that paired.",
+        "scheme": "bearer",
+        "type": "http"
+      }
+    }
+  },
+  "info": {
+    "description": "What browsers and other programs can read from the hub.\n\n- **It can still change in any way** until the version has no `unstable` in it.\n- New fields and new words can come at any time. Ignore a field that you do not know, and accept a word that you do not know.\n- `null` means that there is no answer right now. A field that is not there means that this hub does not know the question.\n- An error says in one word what is wrong, also with a status that is not listed here. Only a request that is not valid HTTP, or has too many or too long headers, gets an error without a body.",
+    "license": {
+      "name": "MIT"
+    },
+    "title": "T3TH3R hub",
+    "version": "1.0.0-unstable"
+  },
+  "openapi": "3.1.0",
+  "paths": {
+    "/v1/devices": {
+      "get": {
+        "operationId": "devices",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Devices"
+                }
+              }
+            },
+            "description": "All paired machines"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "No token, or it is not valid"
+          }
+        },
+        "summary": "All machines with their newest readings",
+        "tags": []
+      }
+    },
+    "/v1/devices/{id}": {
+      "get": {
+        "operationId": "device",
+        "parameters": [
+          {
+            "description": "The `id` of the machine",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OneDevice"
+                }
+              }
+            },
+            "description": "The machine"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "No token, or it is not valid"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "No paired machine has this ID"
+          }
+        },
+        "summary": "One machine with its newest readings",
+        "tags": []
+      }
+    }
+  },
+  "security": [
+    {
+      "token": []
+    }
+  ]
+}

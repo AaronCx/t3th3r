@@ -1,5 +1,6 @@
 // Validate a native snapshot, the frozen examples and the synthetic accuracy samples against the
-// schema that the agent prints. Do not print snapshot data.
+// schema that the agent prints, and the frozen answer of the hub against docs/openapi.json. Then try
+// the script of its page. Do not print snapshot data.
 //
 // Within format 2 readers accept additions, so the schema leaves the known sources, reasons and
 // limits open. crates/proto/tests/v2.rs checks those, and crates/agent/tests/cli.rs checks them on
@@ -126,6 +127,46 @@ for (const [controls, expected] of [[accepted, true], [rejected, false]]) {
 
 process.stdout.write("Snapshot schema validated native JSON, 2 examples, synthetic accuracy samples, "
   + `${accepted.length} additions and ${rejected.length} negative controls.\n`);
+
+// The hub gives exactly the frozen answer, and a Rust test makes sure of that.
+const api = JSON.parse(readFileSync(join(root, "docs", "openapi.json"), "utf8"));
+const $defs = JSON.parse(JSON.stringify(api.components.schemas).replaceAll("#/components/schemas/", "#/$defs/"));
+for (const [name, type] of Object.entries($defs)) {
+  assert.equal(type.type, "object", `${name} is no object`);
+  for (const [field, { type: kind, $ref, oneOf }] of Object.entries(type.properties)) {
+    assert.ok(kind || $ref || oneOf, `${name}.${field} can be anything`);
+  }
+  // A reader accepts a field that the file does not name. Here it would be a mistake in the file.
+  type.additionalProperties = false;
+}
+const answers = new Ajv2020({ strict: true, allowUnionTypes: true, formats });
+const [validDevices, validDevice] = ["Devices", "OneDevice"].map((name) =>
+  answers.compile({ $ref: `#/$defs/${name}`, $defs }));
+const devices = JSON.parse(readFileSync(join(root, "crates", "hub", "tests", "fixtures", "devices.json"), "utf8"));
+assert.ok(validDevices(devices), "devices.json does not conform to docs/openapi.json");
+for (const device of devices.devices) {
+  assert.ok(validDevice({ now_ms: devices.now_ms, device }), "one device does not conform to docs/openapi.json");
+}
+const mistakes = [
+  ["a field that is not in the file", (d) => { d.devices[0].future = 1; }],
+  ["a field of a reading that is not in the file", (d) => { d.devices[0].metrics.cpu_usage.future = 1; }],
+  ["a missing field", (d) => { delete d.devices[0].main_gpu; }],
+  ["a missing sum", (d) => { delete d.totals.vram; }],
+  ["a reading without a status", (d) => { delete d.devices[0].metrics.cpu_usage.status; }],
+  ["a text as a value", (d) => { d.devices[0].metrics.cpu_usage.value = "12.35"; }],
+  ["a text as watts", (d) => { d.devices[0].power.value = "18.5"; }],
+  ["a text as a sum", (d) => { d.totals.memory.value = "1"; }],
+  ["an age as null", (d) => { d.devices[0].metrics.memory_total.age_ms = null; }],
+];
+for (const [label, mutate] of mistakes) {
+  const candidate = structuredClone(devices);
+  mutate(candidate);
+  assert.ok(!validDevices(candidate), `docs/openapi.json accepts ${label}`);
+}
+process.stdout.write(`docs/openapi.json validated the frozen answer of the hub and ${mistakes.length} negative controls.\n`);
+
+// This one also runs alone. It needs no program.
+require("./check_page.cjs");
 
 const { platform } = native;
 const { machine } = gateMetrics[platform];

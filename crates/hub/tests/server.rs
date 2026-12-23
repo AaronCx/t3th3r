@@ -11,7 +11,7 @@ use std::sync::{Arc, Barrier, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 use t3th3r_hub::database::{self, open, open_and_migrate};
-use t3th3r_hub::pairing::{names, new_code, revoke};
+use t3th3r_hub::pairing::{Role, names, new_code, new_viewer_code, revoke};
 use t3th3r_hub::server::{Listen, StartError, run, serve};
 use t3th3r_proto::v2::unix_ms;
 use tokio::sync::oneshot;
@@ -23,6 +23,11 @@ const SECOND: &str = "fedcba98765432100000000000000000";
 const WRONG: &str = "BBBB-BBBB";
 const PAIR: &str = "POST /v1/pair\nHost: HOST\nContent-Type: application/json";
 const INGEST: &str = "POST /v1/ingest\nHost: HOST\nContent-Type: application/json";
+/// A browser sends this, as the page tells it.
+const PAIR_VIEWER: &str = "POST /t3th3r/v1/pair/viewer\nHost: HOST\nOrigin: http://HOST\n\
+                           Content-Type: application/json";
+/// Every path for browsers and tools is below both of these.
+const BOTH: [&str; 2] = ["/v1", "/t3th3r/v1"];
 
 /// The folder of one test with an empty database. It goes away at the end.
 struct Folder(PathBuf);
@@ -147,6 +152,26 @@ impl Hub {
     fn ingest(&self, token: &str, body: &str) -> Reply {
         self.ask(&with_token(token), body.as_bytes())
     }
+
+    fn viewer_code(&self, name: &str) -> String {
+        new_viewer_code(&mut self.folder.db(), name, unix_ms()).unwrap()
+    }
+
+    fn pair_viewer(&self, code: &str) -> Reply {
+        let request = json!({ "code": code }).to_string();
+        self.ask(PAIR_VIEWER, request.as_bytes())
+    }
+
+    /// Pairs a browser with a new code and gives its token.
+    fn viewer(&self, name: &str) -> String {
+        let reply = self.pair_viewer(&self.viewer_code(name));
+        assert_eq!(reply.status, 200, "{}", reply.body);
+        reply.cookie().0
+    }
+
+    fn devices(&self, headers: &str) -> Reply {
+        self.ask(&format!("GET /v1/devices\nHost: HOST\n{headers}"), b"")
+    }
 }
 
 impl Drop for Hub {
@@ -165,7 +190,15 @@ fn pair_request(code: &str, node_id: &str, name: &str) -> Vec<u8> {
 }
 
 fn with_token(token: &str) -> String {
-    format!("{INGEST}\nAuthorization: Bearer {token}")
+    format!("{INGEST}\n{}", bearer(token))
+}
+
+fn bearer(token: &str) -> String {
+    format!("Authorization: Bearer {token}")
+}
+
+fn cookie(token: &str) -> String {
+    format!("Cookie: t3th3r={token}")
 }
 
 /// The example as another run, so that its buckets are new.
@@ -263,8 +296,22 @@ impl Client {
 
 impl Reply {
     fn text(&self, field: &str) -> String {
-        let body: Value = serde_json::from_str(&self.body).unwrap();
-        body[field].as_str().unwrap().to_string()
+        self.json()[field].as_str().unwrap().to_string()
+    }
+
+    fn json(&self) -> Value {
+        serde_json::from_str(&self.body).unwrap()
+    }
+
+    /// The token in the cookie, and its rules.
+    fn cookie(&self) -> (String, String) {
+        let mut cookies = self
+            .head
+            .iter()
+            .filter_map(|line| line.strip_prefix("set-cookie: t3th3r="));
+        let (token, rules) = cookies.next().unwrap().split_once("; ").unwrap();
+        assert!(cookies.next().is_none());
+        (token.into(), rules.into())
     }
 
     /// The status and the error of a refusal.
@@ -416,10 +463,63 @@ fn machines_with_one_name_get_different_names() {
     assert_eq!(name(4, &long), long);
     assert_eq!(name(5, &long), "é".repeat(60) + " (2)");
     assert_eq!(name(6, &long), "é".repeat(60) + " (3)");
-    let mut all = names(&hub.folder.db()).unwrap();
+    let mut all = names(&hub.folder.db(), Role::Machine).unwrap();
     assert_eq!(all.len(), 6);
     all.dedup();
     assert_eq!(all.len(), 6);
+}
+
+#[test]
+fn a_machine_and_a_browser_never_have_the_same_name() {
+    let hub = Hub::start("one list");
+    let machine = |node: &str, name: &str| {
+        let reply = hub.pair(&hub.code(), node, name);
+        assert_eq!(reply.status, 200, "{}", reply.body);
+        (reply.text("name"), reply.text("token"))
+    };
+    let viewer = |name: &str| {
+        let reply = hub.pair_viewer(&hub.viewer_code(name));
+        assert_eq!(reply.status, 200, "{}", reply.body);
+        (reply.text("name"), reply.cookie().0)
+    };
+    let (first, of_machine) = machine(FIRST, "Studio");
+    let (second, of_viewer) = viewer("Studio");
+    let (third, _) = machine(SECOND, "Studio");
+    assert_eq!(
+        [&first, &second, &third],
+        ["Studio", "Studio (2)", "Studio (3)"]
+    );
+    // The machine keeps its own name, but it cannot take the one of a browser.
+    assert_eq!(machine(FIRST, "Studio").0, "Studio");
+    let (renamed, of_machine_now) = machine(FIRST, "Studio (2)");
+    assert_eq!(renamed, "Studio (2) (2)");
+    assert_eq!(hub.ingest(&of_machine, EXAMPLE).error(), "401 unauthorized");
+    let long = "é".repeat(64);
+    assert_eq!(viewer(&long).0, long);
+    assert_eq!(viewer(&long).0, "é".repeat(60) + " (2)");
+
+    let db = hub.folder.db();
+    let machines = ["Studio (2) (2)", "Studio (3)"];
+    let long_ones = ["é".repeat(60) + " (2)", long];
+    let viewers = ["Studio (2)", &*long_ones[0], &*long_ones[1]];
+    assert_eq!(names(&db, Role::Machine).unwrap(), machines);
+    assert_eq!(names(&db, Role::Viewer).unwrap(), viewers);
+
+    // Each name takes only its own token away.
+    let can_read = || hub.devices(&bearer(&of_viewer)).status == 200;
+    let can_send = || hub.ingest(&of_machine_now, EXAMPLE).status == 200;
+    assert_eq!(revoke(&db, "Studio"), Ok(None));
+    assert!(can_read() && can_send());
+    assert_eq!(revoke(&db, "Studio (2)"), Ok(Some(Role::Viewer)));
+    assert!(!can_read() && can_send());
+    // Nothing of a browser stays.
+    assert_eq!(revoke(&db, "Studio (2)"), Ok(None));
+    assert_eq!(names(&db, Role::Viewer).unwrap(), long_ones);
+    assert_eq!(revoke(&db, "Studio (2) (2)"), Ok(Some(Role::Machine)));
+    assert!(!can_send());
+    assert_eq!(names(&db, Role::Machine).unwrap(), machines);
+    // The name of the browser is free again.
+    assert_eq!(viewer("Studio (2)").0, "Studio (2)");
 }
 
 #[test]
@@ -582,9 +682,9 @@ fn every_bad_token_gets_the_same_answer() {
     // The hub has looked at the token by then.
     thread::sleep(Duration::from_millis(500));
     let db = hub.folder.db();
-    assert_eq!(revoke(&db, "Third"), Ok(false));
-    assert_eq!(names(&db).unwrap(), ["First", "Second"]);
-    assert_eq!(revoke(&db, "First"), Ok(true));
+    assert_eq!(revoke(&db, "Third"), Ok(None));
+    assert_eq!(names(&db, Role::Machine).unwrap(), ["First", "Second"]);
+    assert_eq!(revoke(&db, "First"), Ok(Some(Role::Machine)));
     client.send(&with_token(&token), run_number(3).as_bytes());
     assert_eq!(client.reply().unwrap().error(), "401 unauthorized");
     for (mut half, body, expected) in halves {
@@ -595,7 +695,7 @@ fn every_bad_token_gets_the_same_answer() {
     // The history and the other machine stay.
     assert_eq!(hub.rows("SELECT count(*) FROM buckets"), ["6"]);
     assert_eq!(hub.ingest(&second, EXAMPLE).status, 200);
-    assert_eq!(revoke(&db, "First"), Ok(true));
+    assert_eq!(revoke(&db, "First"), Ok(Some(Role::Machine)));
 }
 
 #[test]
@@ -617,6 +717,10 @@ fn a_body_has_a_limit() {
     assert_eq!(hub.rows("SELECT wrong FROM pair_codes"), ["0"]);
     request.pop();
     assert_eq!(hub.ask(PAIR, &request).error(), "403 wrong_code");
+    let mut request = json!({ "code": WRONG }).to_string().into_bytes();
+    request.resize(4 * 1024 + 1, b' ');
+    assert_eq!(hub.ask(PAIR_VIEWER, &request).error(), "413 too_large");
+    assert_eq!(hub.rows("SELECT wrong FROM pair_codes"), ["1"]);
 
     let head = with_token(&token);
     let mut request = EXAMPLE.as_bytes().to_vec();
@@ -636,8 +740,9 @@ fn a_body_has_a_limit() {
     assert_eq!(hub.rows("SELECT count(*) FROM buckets"), ["6"]);
 
     // A long header gets an answer without a body.
-    let head = format!("{PAIR}\nX: {}", "y".repeat(8 * 1024));
-    assert_eq!(hub.ask(&head, b"{}").status, 431);
+    let head = |length| format!("GET /\nHost: HOST\nX: {}", "y".repeat(length));
+    assert_eq!(hub.ask(&head(47 * 1024), b"").status, 200);
+    assert_eq!(hub.ask(&head(48 * 1024), b"").status, 431);
 }
 
 #[test]
@@ -734,23 +839,407 @@ fn a_command_works_while_the_hub_stores() {
 }
 
 #[test]
-fn the_page_holds_no_data_and_cannot_load_anything() {
+fn the_page_holds_no_data_and_loads_only_from_the_hub() {
     let hub = Hub::start("page");
+    hub.token(FIRST, "First");
     for host in ["HOST", "localhost:PORT"] {
-        let reply = hub.ask(&format!("GET /\nHost: {host}"), b"");
-        assert_eq!(reply.status, 200);
-        for header in [
-            "content-type: text/html; charset=utf-8",
-            "content-security-policy: default-src 'none'; base-uri 'none'; form-action 'none'; \
-             frame-ancestors 'none'",
-            "x-content-type-options: nosniff",
-            "referrer-policy: no-referrer",
-            "cache-control: no-store",
+        for (path, kind) in [
+            ("/", "text/html"),
+            ("/page.js", "text/javascript"),
+            ("/page.css", "text/css"),
         ] {
-            assert!(reply.has(header), "{header} is not in {:?}", reply.head);
+            let reply = hub.ask(&format!("GET {path}\nHost: {host}"), b"");
+            assert_eq!(reply.status, 200);
+            for header in [
+                &*format!("content-type: {kind}; charset=utf-8"),
+                "content-security-policy: default-src 'none'; script-src 'self'; \
+                 style-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; \
+                 form-action 'none'; frame-ancestors 'none'",
+                "x-content-type-options: nosniff",
+                "cross-origin-resource-policy: same-origin",
+                "referrer-policy: no-referrer",
+                "cache-control: no-store",
+            ] {
+                assert!(reply.has(header), "{header} is not in {:?}", reply.head);
+            }
+            assert_eq!(reply.head.len(), 7);
+            assert!(!reply.body.contains("First"));
         }
-        assert!(reply.body.starts_with("<!doctype html>"));
     }
+    let page = hub.ask("GET /\nHost: HOST", b"").body;
+    assert!(page.starts_with("<!doctype html>"));
+    // The policy allows nothing inside of the page itself.
+    for inline in ["<style", "style=", "<script>"] {
+        assert!(!page.contains(inline), "{inline}");
+    }
+    for file in ["/page.js", "/page.css"] {
+        assert!(page.contains(&format!("\"{file}\"")), "{file}");
+    }
+}
+
+#[test]
+fn a_code_gives_a_browser_a_cookie_for_reading() {
+    let hub = Hub::start("cookie");
+    hub.token(FIRST, "First");
+    let mut tokens = Vec::new();
+    for (path, name) in BOTH.into_iter().zip(["Browser", "Browser (2)"]) {
+        let code = hub.viewer_code("Browser");
+        let letters = code.replace('-', "");
+        let request = json!({ "code": letters }).to_string();
+        let head = PAIR_VIEWER.replace("/t3th3r/v1", path);
+        let reply = hub.ask(&head, request.as_bytes());
+        assert_eq!(reply.status, 200, "{}", reply.body);
+        assert_eq!(reply.json(), json!({ "name": name }));
+        let (token, rules) = reply.cookie();
+        assert_eq!(
+            rules,
+            "Path=/t3th3r; HttpOnly; SameSite=Strict; Max-Age=34560000"
+        );
+        assert_eq!(token.len(), 64);
+        assert!(token.bytes().all(|digit| digit.is_ascii_hexdigit()));
+        assert_eq!(hub.pair_viewer(&code).error(), "403 wrong_code");
+        tokens.extend([token, code, letters]);
+    }
+
+    let token = &tokens[0];
+    // Other programs on this computer have cookies too, with any bytes.
+    let among = format!("Cookie: a=b; xt3th3r=1; ü=\"ü\"; t3th3r={token}; t3th3r=2");
+    let two = format!("Cookie: a=b\n{}", cookie(token));
+    let both = format!("{}\n{}", cookie(&tokens[3]), bearer(token));
+    let wins = format!("{}\n{}", cookie(WRONG), bearer(token));
+    let ways = [cookie(token), bearer(token), among, two, both, wins];
+    let whole = hub.devices(&cookie(token)).json();
+    let device = &whole["devices"][0];
+    assert_eq!(device["name"], "First");
+    let one = json!({ "device": device });
+    for path in BOTH {
+        for way in &ways {
+            for (rest, expected) in [("", &whole), (&*format!("/{FIRST}"), &one)] {
+                let reply = hub.ask(&format!("GET {path}/devices{rest}\nHost: HOST\n{way}"), b"");
+                assert_eq!(reply.status, 200, "{path} {rest} {}", reply.body);
+                let mut expected = expected.clone();
+                expected["now_ms"] = reply.json()["now_ms"].clone();
+                assert!(expected["now_ms"].as_u64().unwrap().abs_diff(unix_ms()) < 60_000);
+                assert_eq!(reply.json(), expected);
+                for header in [
+                    "content-type: application/json",
+                    "cache-control: no-store",
+                    "x-content-type-options: nosniff",
+                    "cross-origin-resource-policy: same-origin",
+                    "content-security-policy: frame-ancestors 'none'",
+                ] {
+                    assert!(reply.has(header), "{header} is not in {:?}", reply.head);
+                }
+                // Only a pairing sets the cookie.
+                assert_eq!(reply.head.len(), 6);
+            }
+        }
+        for id in [SECOND, "First", "%FF", "%00", &FIRST.to_uppercase()] {
+            let head = format!("GET {path}/devices/{id}\nHost: HOST");
+            let reply = hub.ask(&format!("{head}\n{}", bearer(token)), b"");
+            assert_eq!(reply.error(), "404 not_found", "{id}");
+            assert_eq!(hub.ask(&head, b"").error(), "401 unauthorized", "{id}");
+        }
+    }
+
+    // No file and no line holds a secret or the name of a browser.
+    for file in fs::read_dir(&hub.folder.0).unwrap() {
+        let bytes = fs::read(file.unwrap().path()).unwrap();
+        for private in &tokens {
+            let found = bytes
+                .windows(private.len())
+                .any(|w| w == private.as_bytes());
+            assert!(!found);
+        }
+    }
+    let of_pairing = |line: &String| line.contains("paired");
+    let lines: Vec<_> = hub.lines().into_iter().filter(of_pairing).collect();
+    assert_eq!(lines, ["paired", "viewer_paired", "viewer_paired"]);
+}
+
+#[test]
+fn only_a_browser_that_is_paired_can_read() {
+    let hub = Hub::start("readers");
+    let of_machine = hub.token(FIRST, "First");
+    let token = hub.viewer("Browser");
+    let missing = hub.devices("X: y");
+    assert_eq!(missing.error(), "401 unauthorized");
+    let length = missing.body.len();
+    assert_eq!(
+        missing.head,
+        [
+            "content-type: application/json",
+            "www-authenticate: Bearer",
+            "cache-control: no-store",
+            "x-content-type-options: nosniff",
+            "cross-origin-resource-policy: same-origin",
+            "content-security-policy: frame-ancestors 'none'",
+            &format!("content-length: {length}"),
+        ]
+    );
+    let check = |what: &str, headers: &str| {
+        for path in BOTH {
+            for rest in ["", "/unknown", &format!("/{FIRST}")] {
+                let head = format!("GET {path}/devices{rest}\nHost: HOST\n{headers}");
+                let reply = hub.ask(&head, b"");
+                assert_eq!(reply.status, 401, "{what} {path}{rest}");
+                assert_eq!((&reply.head, &reply.body), (&missing.head, &missing.body));
+            }
+        }
+    };
+    let unknown = "0".repeat(64);
+    check("nothing", "X: y");
+    check("unknown", &cookie(&unknown));
+    check("unknown", &bearer(&unknown));
+    check("empty", &cookie(""));
+    check("too long", &cookie(&format!("{token}0")));
+    check("other name", &format!("Cookie: other={token}"));
+    check("of a machine", &cookie(&of_machine));
+    check("of a machine", &bearer(&of_machine));
+    // The header counts, not the cookie.
+    check("two", &format!("{}\n{}", cookie(&token), bearer(&unknown)));
+    check("twice", &format!("{0}\n{0}", bearer(&token)));
+
+    // Nobody can send with the token of a browser.
+    assert_eq!(hub.ingest(&token, EXAMPLE).error(), "401 unauthorized");
+
+    let read = || [cookie(&token), bearer(&token)].map(|way| hub.devices(&way).status);
+    assert_eq!(read(), [200, 200]);
+    let from = |address: &str| {
+        let set = format!("UPDATE credentials SET address = '{address}' WHERE role = 'viewer'");
+        hub.execute(&set);
+    };
+    from("100.64.0.9");
+    check("from another address", &cookie(&token));
+    check("from another address", &bearer(&token));
+    from("127.0.0.1");
+    assert_eq!(read(), [200, 200]);
+
+    // It ends at once, also on an open connection.
+    let mut client = hub.connect();
+    let head = format!("GET /v1/devices\nHost: HOST\n{}", cookie(&token));
+    client.send(&head, b"");
+    assert_eq!(client.reply().unwrap().status, 200);
+    let db = hub.folder.db();
+    assert_eq!(revoke(&db, "Browser"), Ok(Some(Role::Viewer)));
+    client.send(&head, b"");
+    assert_eq!(client.reply().unwrap().error(), "401 unauthorized");
+    check("revoked", &cookie(&token));
+    check("revoked", &bearer(&token));
+}
+
+#[test]
+fn a_code_for_the_other_role_is_a_wrong_guess() {
+    let hub = Hub::start("roles");
+    let (of_machine, of_viewer) = (hub.code(), hub.viewer_code("Browser"));
+    let wrong = || hub.rows("SELECT DISTINCT wrong FROM pair_codes");
+    let refused = hub.pair_viewer(&of_machine);
+    assert_eq!(refused.error(), "403 wrong_code");
+    assert_eq!(wrong(), ["1"]);
+    let other = hub.pair(&of_viewer, FIRST, "First");
+    assert_eq!((&other.head, &other.body), (&refused.head, &refused.body));
+    assert_eq!(wrong(), ["2"]);
+    assert_eq!(hub.rows("SELECT count(*) FROM credentials"), ["0"]);
+    // Both are still good for their own role.
+    assert_eq!(hub.pair(&of_machine, FIRST, "First").status, 200);
+    assert_eq!(hub.pair_viewer(&of_viewer).text("name"), "Browser");
+    let roles = hub.rows("SELECT role FROM credentials ORDER BY role");
+    assert_eq!(roles, ["machine", "viewer"]);
+
+    // Five wrong guesses in all cancel the codes of both roles.
+    let (of_machine, of_viewer) = (hub.code(), hub.viewer_code("Browser"));
+    for _ in 0..2 {
+        assert_eq!(hub.pair_viewer(&of_machine).error(), "403 wrong_code");
+        assert_eq!(
+            hub.pair(&of_viewer, FIRST, "First").error(),
+            "403 wrong_code"
+        );
+    }
+    assert_eq!(wrong(), ["4"]);
+    assert_eq!(hub.pair_viewer(WRONG).error(), "403 wrong_code");
+    assert_eq!(hub.rows("SELECT count(*) FROM pair_codes"), ["0"]);
+    assert_eq!(
+        hub.pair(&of_machine, FIRST, "First").error(),
+        "403 wrong_code"
+    );
+    assert_eq!(hub.pair_viewer(&of_viewer).error(), "403 wrong_code");
+    // A code for a browser is valid for 10 minutes too.
+    let mut db = hub.folder.db();
+    let old = new_viewer_code(&mut db, "Browser", unix_ms() - 600_000).unwrap();
+    assert_eq!(hub.pair_viewer(&old).error(), "403 wrong_code");
+}
+
+#[test]
+fn a_page_of_another_program_cannot_pair_or_read() {
+    let hub = Hub::start("other pages");
+    let token = hub.viewer("Browser");
+    hub.viewer_code("Browser");
+    let guess = br#"{"code":"BBBB-BBBB"}"#;
+    let json = "Content-Type: application/json";
+    let count = || hub.rows("SELECT wrong FROM pair_codes");
+    let own = "Origin: http://HOST";
+    let site = |value: &str| format!("{own}\nSec-Fetch-Site: {value}");
+    let refused = [
+        // A browser always says which page wants to pair.
+        "X: y".to_string(),
+        "Origin: null".into(),
+        "Origin: http://127.0.0.1:1".into(),
+        site("same-site"),
+        site("cross-site"),
+        site("future"),
+        site(""),
+        site("same-origin\nSec-Fetch-Site: cross-site"),
+    ];
+    for path in BOTH {
+        for headers in &refused {
+            let head = format!("POST {path}/pair/viewer\nHost: HOST\n{headers}\n{json}");
+            assert_eq!(
+                hub.ask(&head, guess).error(),
+                "403 wrong_origin",
+                "{headers}"
+            );
+            assert_eq!(count(), ["0"], "{headers}");
+        }
+        for (headers, expected) in [
+            (own.to_string(), 200),
+            (site("same-origin"), 200),
+            (site("none"), 200),
+            // Many browsers leave this out in a request that only reads.
+            ("Sec-Fetch-Site: same-origin".into(), 200),
+            ("Sec-Fetch-Site: none".into(), 200),
+            ("Sec-Fetch-Site: same-site".into(), 403),
+            ("Sec-Fetch-Site: cross-site".into(), 403),
+            ("Origin: http://127.0.0.1:1".into(), 403),
+        ] {
+            let head = format!(
+                "GET {path}/devices\nHost: HOST\n{headers}\n{}",
+                cookie(&token)
+            );
+            assert_eq!(hub.ask(&head, b"").status, expected, "{headers}");
+        }
+    }
+    // What a page says about itself comes after its address, and before the path and the token.
+    let other = "Sec-Fetch-Site: same-site";
+    let check = |head: &str, expected: &str| assert_eq!(hub.ask(head, b"").error(), expected);
+    check(
+        &format!("GET /other\nHost: HOST\n{other}"),
+        "403 wrong_origin",
+    );
+    check(
+        &format!("GET /v1/devices\nHost: HOST\n{other}"),
+        "403 wrong_origin",
+    );
+    check(
+        &format!("GET /page.js\nHost: HOST\n{other}"),
+        "403 wrong_origin",
+    );
+    check(&format!("GET /other\nHost: x\n{other}"), "421 wrong_host");
+    for path in BOTH {
+        let viewer = format!("{path}/pair/viewer");
+        check(&format!("GET {viewer}\nHost: HOST"), "405 wrong_method");
+        check(
+            &format!("POST {path}/devices\nHost: HOST"),
+            "405 wrong_method",
+        );
+        check(&format!("GET {path}/devices/\nHost: HOST"), "404 not_found");
+        check(
+            &format!("GET {path}/devices/a/b\nHost: HOST"),
+            "404 not_found",
+        );
+        let head = format!("POST {viewer}\nHost: HOST\n{own}");
+        check(&head, "415 not_json");
+        check(&format!("{head}\n{json}"), "400 bad_request");
+    }
+    for path in ["/pair", "/ingest"] {
+        check(
+            &format!("POST /t3th3r/v1{path}\nHost: HOST"),
+            "404 not_found",
+        );
+    }
+    assert_eq!(count(), ["0"]);
+    // Anybody can follow a link to the page, also from another website.
+    for value in ["none", "same-origin", "same-site", "cross-site"] {
+        let head = format!("GET /\nHost: HOST\nSec-Fetch-Site: {value}");
+        assert_eq!(hub.ask(&head, b"").status, 200, "{value}");
+    }
+    // The same request with the right headers is a guess.
+    let guesses = [own.to_string(), site("same-origin"), site("none")];
+    for (headers, wrong) in guesses.iter().zip(["1", "2", "3"]) {
+        let head = format!("POST /t3th3r/v1/pair/viewer\nHost: HOST\n{headers}\n{json}");
+        assert_eq!(hub.ask(&head, guess).error(), "403 wrong_code", "{headers}");
+        assert_eq!(count(), [wrong]);
+    }
+}
+
+#[test]
+fn the_cookies_of_other_programs_do_not_lock_a_browser_out() {
+    let hub = Hub::start("cookies");
+    let token = hub.viewer("Browser");
+    let others: String = (0..40)
+        .map(|n| format!("other{n}={}; ", "x".repeat(1_015)))
+        .collect();
+    assert!(others.len() > 40 * 1_024);
+    for path in ["/", "/t3th3r/v1/devices"] {
+        let head = format!("GET {path}\nHost: HOST\nCookie: {others}t3th3r={token}");
+        assert_eq!(hub.ask(&head, b"").status, 200, "{path}");
+    }
+
+    // A cookie with the same name and a longer path comes first.
+    let same = |value: &str, times| format!("t3th3r={value}; ").repeat(times);
+    let read = |cookies: &str| hub.devices(&format!("Cookie: {cookies}")).status;
+    let (own, unknown) = (same(&token, 1), "0".repeat(64));
+    for other in [
+        "",
+        "x",
+        WRONG,
+        &"ü".repeat(32),
+        &format!("{token}0"),
+        &unknown,
+    ] {
+        assert_eq!(read(&(same(other, 1) + &own)), 200, "{other}");
+        let two = format!("{}\n{}", cookie(other), cookie(&token));
+        assert_eq!(hub.devices(&two).status, 200, "{other}");
+    }
+    assert_eq!(read(&(same("x", 4_000) + &own)), 200);
+    // The hub looks for 32 tokens at most. A browser never sends so many.
+    assert_eq!(read(&(same(&unknown, 31) + &own)), 200);
+    assert_eq!(read(&(same(&unknown, 32) + &own)), 401);
+}
+
+#[test]
+fn a_browser_that_pairs_again_has_only_one_entry() {
+    let hub = Hub::start("again");
+    let of_machine = hub.token(FIRST, "First");
+    let other = hub.viewer("Browser");
+    let again = |code: &str, old: &str| {
+        let request = json!({ "code": code }).to_string();
+        hub.ask(&format!("{PAIR_VIEWER}\n{old}"), request.as_bytes())
+    };
+    let names = || names(&hub.folder.db(), Role::Viewer).unwrap();
+    let read = |token: &str| hub.devices(&cookie(token)).status;
+
+    let first = hub.viewer("Browser");
+    assert_eq!(names(), ["Browser", "Browser (2)"]);
+    // Only a right code ends the old token.
+    assert_eq!(again(WRONG, &cookie(&first)).error(), "403 wrong_code");
+    assert_eq!(read(&first), 200);
+    // Another program can have set a cookie with the same name.
+    let old = format!("{}; t3th3r={first}", cookie(&"0".repeat(64)));
+    let reply = again(&hub.viewer_code("Browser"), &old);
+    assert_eq!(reply.text("name"), "Browser (2)");
+    let second = reply.cookie().0;
+    assert_eq!([read(&first), read(&second)], [401, 200]);
+    // It gets the new name, also if its address is another one now.
+    hub.execute("UPDATE credentials SET address = '100.64.0.9' WHERE name = 'Browser (2)'");
+    assert_eq!(read(&second), 401);
+    let reply = again(&hub.viewer_code("My phone"), &cookie(&second));
+    assert_eq!(reply.text("name"), "My phone");
+    assert_eq!(names(), ["Browser", "My phone"]);
+    // This takes nothing from a machine or from the other browser.
+    again(&hub.viewer_code("My phone"), &cookie(&of_machine));
+    assert_eq!(names(), ["Browser", "My phone", "My phone (2)"]);
+    assert_eq!(hub.ingest(&of_machine, EXAMPLE).status, 200);
+    assert_eq!(read(&other), 200);
 }
 
 #[test]
@@ -780,6 +1269,8 @@ fn one_caller_has_16_connections_at_most() {
 fn a_slow_or_silent_caller_is_cut_off() {
     let hub = Hub::start("slow");
     let token = hub.token(FIRST, "First");
+    hub.token(SECOND, "Second");
+    let viewer = hub.viewer("Browser");
     let start = Instant::now();
     let took = |seconds: u64| {
         let took = start.elapsed();
@@ -841,6 +1332,23 @@ fn a_slow_or_silent_caller_is_cut_off() {
             let arrived: u64 = hub.rows(query)[0].parse().unwrap();
             assert!((before..after).contains(&arrived));
         });
+        scope.spawn(|| {
+            // Not a caller, but this test runs long enough. Every 5 seconds the hub looks which
+            // machines are paired.
+            let names = || {
+                let devices = hub.devices(&bearer(&viewer)).json();
+                let devices = devices["devices"].as_array().unwrap().clone();
+                devices
+                    .iter()
+                    .map(|one| one["name"].clone())
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(names(), ["First", "Second"]);
+            revoke(&hub.folder.db(), "Second").unwrap();
+            let revoked = Instant::now();
+            eventually(|| (names() == ["First"]).then_some(()));
+            assert!(revoked.elapsed() < Duration::from_secs(10));
+        });
         // Meanwhile the others get their answers.
         for run in 1..=10 {
             thread::sleep(Duration::from_millis(500));
@@ -850,8 +1358,8 @@ fn a_slow_or_silent_caller_is_cut_off() {
         }
     });
     assert_eq!(
-        hub.lines()[2..],
-        ["paired", "refused reason=too_slow count=1"]
+        hub.lines()[4..],
+        ["viewer_paired", "refused reason=too_slow count=1"]
     );
 }
 

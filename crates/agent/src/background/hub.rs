@@ -8,7 +8,7 @@ use std::convert::Infallible;
 use std::io::ErrorKind;
 use std::net::{Ipv4Addr, SocketAddrV4};
 use t3th3r_hub::database::{self, Connection, OpenError, open_and_migrate};
-use t3th3r_hub::pairing;
+use t3th3r_hub::pairing::{self, Role};
 use t3th3r_hub::server::{self, Listen, StartError};
 use t3th3r_proto::v2::{Collector, unix_ms};
 
@@ -18,6 +18,9 @@ const PORT: u16 = 7433;
 const NOT_YET: &str = "The hub has not run yet. Start it first.";
 const NOT_OPENED: &str = "Could not open the database.";
 const NOT_WRITTEN: &str = "Could not write to the database.";
+const NOT_RUNNING: &str = "The hub is not running now.";
+const ONE_ADDRESS: &str = "A browser counts for one of the two addresses only. \
+                           Use the one that you want to keep.";
 
 /// Runs the hub until the process ends. It comes back only with a problem. Without an address it
 /// listens on 127.0.0.1 and in the Tailscale network.
@@ -79,12 +82,30 @@ fn open(files: &Files) -> Result<(Connection, u16), &'static str> {
 
 /// Makes a code for one machine.
 pub fn pair() -> Result<String, String> {
+    show_code(pairing::new_code, pair_text)
+}
+
+/// Makes a code for one browser, which gets this name if it is free.
+pub fn pair_viewer(name: &str) -> Result<String, String> {
+    if !pairing::is_name(name) {
+        return Err("Use a name with 1 to 64 printable characters.".into());
+    }
+    show_code(
+        |db, now| pairing::new_viewer_code(db, name, now),
+        viewer_text,
+    )
+}
+
+fn show_code<E>(
+    new_code: impl FnOnce(&mut Connection, u64) -> Result<String, E>,
+    text: fn(&str, u16, Option<Ipv4Addr>, bool) -> String,
+) -> Result<String, String> {
     let files = own_files(HUB)?;
     let (mut db, port) = open(&files)?;
-    let code = pairing::new_code(&mut db, unix_ms()).map_err(|_| NOT_WRITTEN)?;
+    let code = new_code(&mut db, unix_ms()).map_err(|_| NOT_WRITTEN)?;
     let is_running = !matches!(is_locked(&files), Ok(false));
     let tailscale = own_tailscale().first().copied();
-    Ok(pair_text(&code, port, tailscale, is_running))
+    Ok(text(&code, port, tailscale, is_running))
 }
 
 fn pair_text(code: &str, port: u16, tailscale: Option<Ipv4Addr>, is_running: bool) -> String {
@@ -98,21 +119,47 @@ fn pair_text(code: &str, port: u16, tailscale: Option<Ipv4Addr>, is_running: boo
         },
     ];
     if !is_running {
-        lines.push("The hub is not running now.".into());
+        lines.push(NOT_RUNNING.into());
     }
     lines.join("\n")
 }
 
-/// Takes the token of a machine away.
+/// The code is behind the #, so that it is in no request line and no preview of the link uses it up.
+fn viewer_text(code: &str, port: u16, tailscale: Option<Ipv4Addr>, is_running: bool) -> String {
+    let letters = code.replace('-', "");
+    let link = |address| format!("http://{address}:{port}/#{letters}");
+    let mut lines = vec![
+        format!("Code: {code} (for one browser, valid for 10 minutes)"),
+        format!("On this computer:   {}", link(Ipv4Addr::LOCALHOST)),
+    ];
+    if let Some(address) = tailscale {
+        lines.push(format!("On another device:  {}", link(address)));
+        lines.push(ONE_ADDRESS.into());
+    } else {
+        lines.push("Tailscale was not found, so other devices cannot reach the hub.".into());
+    }
+    if !is_running {
+        lines.push(NOT_RUNNING.into());
+    }
+    lines.join("\n")
+}
+
+/// Takes the token of a machine or a browser away.
 pub fn revoke(name: &str) -> Result<String, String> {
     let (db, _) = open(&own_files(HUB)?)?;
-    if pairing::revoke(&db, name).map_err(|_| NOT_WRITTEN)? {
-        return Ok(format!("\"{name}\" can no longer send. Its history stays."));
+    match pairing::revoke(&db, name).map_err(|_| NOT_WRITTEN)? {
+        Some(Role::Machine) => {
+            return Ok(format!("\"{name}\" can no longer send. Its history stays."));
+        }
+        Some(Role::Viewer) => return Ok(format!("\"{name}\" can no longer read.")),
+        None => {}
     }
-    let known = pairing::names(&db).map_err(|_| NOT_OPENED)?;
-    let mut problem = "No machine has this name.".to_string();
-    if !known.is_empty() {
-        problem += &format!(" Known: {}", known.join(", "));
+    let mut problem = "No machine and no browser has this name.".to_string();
+    for (kind, role) in [("Machines", Role::Machine), ("Browsers", Role::Viewer)] {
+        let known = pairing::names(&db, role).map_err(|_| NOT_OPENED)?;
+        if !known.is_empty() {
+            problem += &format!("\n{kind}: {}", known.join(", "));
+        }
     }
     Err(problem)
 }
@@ -135,6 +182,25 @@ On another machine:  t3th3r agent pair http://100.64.0.1:7433 WDJB-MJHT"
             "Code: WDJB-MJHT (for one machine, valid for 10 minutes)
 On this machine:     t3th3r agent pair http://127.0.0.1:7434 WDJB-MJHT
 Tailscale was not found, so other machines cannot reach the hub.
+The hub is not running now."
+        );
+    }
+
+    #[test]
+    fn a_code_for_a_browser_comes_as_a_link() {
+        let own = Some(Ipv4Addr::new(100, 64, 0, 1));
+        assert_eq!(
+            viewer_text("WDJB-MJHT", 7433, own, true),
+            "Code: WDJB-MJHT (for one browser, valid for 10 minutes)
+On this computer:   http://127.0.0.1:7433/#WDJBMJHT
+On another device:  http://100.64.0.1:7433/#WDJBMJHT
+A browser counts for one of the two addresses only. Use the one that you want to keep."
+        );
+        assert_eq!(
+            viewer_text("WDJB-MJHT", 7434, None, false),
+            "Code: WDJB-MJHT (for one browser, valid for 10 minutes)
+On this computer:   http://127.0.0.1:7434/#WDJBMJHT
+Tailscale was not found, so other devices cannot reach the hub.
 The hub is not running now."
         );
     }

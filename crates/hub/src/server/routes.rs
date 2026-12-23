@@ -1,28 +1,35 @@
 //! What the hub answers. The checks come in a fixed order: the address and the page that the caller
 //! names, the path and the method, the type of the body, the token, and only then the body.
+//!
+//! Every path for browsers and tools has two addresses. The one below `/t3th3r` is for the page. A
+//! browser sends a cookie to every port of a computer, and other programs use `/v1` too, such as local
+//! model servers. They would get the cookie.
 
 use super::Hub;
 use crate::fleet::write_facts;
 use crate::ingest::store;
-use crate::pairing::{Pairing, is_valid, node, pair};
+use crate::pairing::{Pairing, is_valid, is_viewer, node, pair, pair_viewer};
 use axum::Router;
 use axum::body::{Body, HttpBody};
-use axum::extract::{Request, State};
+use axum::extract::rejection::PathRejection;
+use axum::extract::{Path, Request, State};
 use axum::http::StatusCode;
 use axum::http::header::{
-    AUTHORIZATION, CACHE_CONTROL, CONTENT_SECURITY_POLICY, CONTENT_TYPE, HOST, HeaderMap, ORIGIN,
-    REFERRER_POLICY, WWW_AUTHENTICATE, X_CONTENT_TYPE_OPTIONS,
+    AUTHORIZATION, CACHE_CONTROL, CONTENT_SECURITY_POLICY, CONTENT_TYPE, COOKIE, HOST, HeaderMap,
+    HeaderValue, ORIGIN, REFERRER_POLICY, SET_COOKIE, WWW_AUTHENTICATE, X_CONTENT_TYPE_OPTIONS,
 };
 use axum::middleware::{Next, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use rusqlite::Connection;
+use serde::Deserialize;
 use std::future::poll_fn;
 use std::net::SocketAddr;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use t3th3r_proto::v2::{Ingest, PairRequest, Problem, ReadError, Stored, unix_ms};
+use t3th3r_proto::api::{Devices, OneDevice};
+use t3th3r_proto::v2::{Ingest, PairRequest, Paired, Problem, ReadError, Stored, unix_ms};
 use tokio::time::timeout;
 
 /// The longest time for one request.
@@ -31,13 +38,13 @@ const MAX_PAIR: usize = 4 * 1024;
 const MAX_INGEST: usize = 2 * 1024 * 1024;
 const JSON: &str = "application/json";
 
-const PAGE: &str = "<!doctype html>
-<html lang=\"en\">
-<meta charset=\"utf-8\">
-<title>T3TH3R hub</title>
-<p>The hub is running. It stores readings, but you cannot see them here yet.</p>
-</html>
-";
+/// The rules of the cookie. It lives for 400 days, which is the longest time that a browser allows.
+const COOKIE_RULES: &str = "Path=/t3th3r; HttpOnly; SameSite=Strict; Max-Age=34560000";
+
+/// Nothing inside of the page itself works, neither a script nor a style.
+const PAGE_POLICY: &str = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; \
+                           connect-src 'self'; base-uri 'none'; form-action 'none'; \
+                           frame-ancestors 'none'";
 
 /// An answer with an error. The text is also the reason in the log.
 #[derive(Clone, Copy, PartialEq)]
@@ -55,6 +62,8 @@ const TOO_LARGE: Refusal = Refusal(StatusCode::PAYLOAD_TOO_LARGE, "too_large");
 const NOT_JSON: Refusal = Refusal(StatusCode::UNSUPPORTED_MEDIA_TYPE, "not_json");
 const WRONG_HOST: Refusal = Refusal(StatusCode::MISDIRECTED_REQUEST, "wrong_host");
 const FAILED: Refusal = Refusal(StatusCode::INTERNAL_SERVER_ERROR, "failed");
+/// `with_fleet` gave no answer. It has written that into the log already.
+const FAULT: Refusal = Refusal(StatusCode::INTERNAL_SERVER_ERROR, "fault");
 
 impl IntoResponse for Refusal {
     fn into_response(self) -> Response {
@@ -102,10 +111,21 @@ pub struct Caller {
 }
 
 pub fn routes(caller: Caller) -> Router {
+    let for_viewers = Router::new()
+        .route("/v1/devices", get(devices))
+        .route("/v1/devices/{id}", get(device))
+        .route("/v1/pair/viewer", post(pair_browser));
+    let html = async || file("text/html", include_str!("page.html"));
+    let script = async || file("text/javascript", include_str!("page.js"));
+    let style = async || file("text/css", include_str!("page.css"));
     Router::new()
-        .route("/", get(page))
+        .route("/", get(html))
+        .route("/page.js", get(script))
+        .route("/page.css", get(style))
         .route("/v1/pair", post(pair_machine))
         .route("/v1/ingest", post(ingest))
+        .merge(for_viewers.clone())
+        .nest("/t3th3r", for_viewers)
         .fallback(async || NOT_FOUND)
         .method_not_allowed_fallback(async || WRONG_METHOD)
         .layer(from_fn_with_state(caller.clone(), check))
@@ -114,7 +134,7 @@ pub fn routes(caller: Caller) -> Router {
 
 /// Comes before every route.
 async fn check(State(caller): State<Caller>, request: Request, next: Next) -> Response {
-    let answer = match check_host(request.headers(), caller.local) {
+    let mut answer = match check_caller(&request, caller.local) {
         Ok(()) => timeout(TIME, next.run(request))
             .await
             .unwrap_or_else(|_| TOO_SLOW.into_response()),
@@ -122,10 +142,28 @@ async fn check(State(caller): State<Caller>, request: Request, next: Next) -> Re
     };
     match answer.extensions().get() {
         Some(&FAILED) => caller.hub.log_failure(),
+        Some(&FAULT) | None => {}
         Some(Refusal(_, reason)) => caller.hub.log_refusal(reason),
-        None => {}
     }
+    let headers = answer.headers_mut();
+    // Every answer is new.
+    headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    headers.insert(X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+    // No page of another program can load it, not even as a script or a picture, or show it in a frame.
+    let policy = HeaderValue::from_static("same-origin");
+    headers.insert("cross-origin-resource-policy", policy);
+    let policy = HeaderValue::from_static("frame-ancestors 'none'");
+    headers.entry(CONTENT_SECURITY_POLICY).or_insert(policy);
     answer
+}
+
+fn check_caller(request: &Request, local: SocketAddr) -> Result<(), Refusal> {
+    check_host(request.headers(), local)?;
+    // Anybody can follow a link to the page, for example from a chat.
+    if request.uri().path() == "/" {
+        return Ok(());
+    }
+    check_site(request.headers())
 }
 
 /// A foreign page in a browser can reach the hub, but it cannot choose these two headers.
@@ -146,16 +184,26 @@ fn check_host(headers: &HeaderMap, local: SocketAddr) -> Result<(), Refusal> {
     Ok(())
 }
 
-async fn page() -> impl IntoResponse {
-    let policy = "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+/// The page of another program on this computer has the same site as the hub, so the browser adds the
+/// cookie to its requests. Browsers say here where a request comes from. They leave it out on the
+/// address of Tailscale, because that has no HTTPS.
+fn check_site(headers: &HeaderMap) -> Result<(), Refusal> {
+    let mut sites = headers.get_all("sec-fetch-site").iter();
+    if sites.all(|site| site == "same-origin" || site == "none") {
+        Ok(())
+    } else {
+        Err(WRONG_ORIGIN)
+    }
+}
+
+/// The page or a part of it.
+fn file(kind: &str, text: &'static str) -> impl IntoResponse + use<> {
     let headers = [
-        (CONTENT_TYPE, "text/html; charset=utf-8"),
-        (CONTENT_SECURITY_POLICY, policy),
-        (X_CONTENT_TYPE_OPTIONS, "nosniff"),
-        (REFERRER_POLICY, "no-referrer"),
-        (CACHE_CONTROL, "no-store"),
+        (CONTENT_TYPE, format!("{kind}; charset=utf-8")),
+        (CONTENT_SECURITY_POLICY, PAGE_POLICY.into()),
+        (REFERRER_POLICY, "no-referrer".into()),
     ];
-    (headers, PAGE)
+    (headers, text)
 }
 
 async fn pair_machine(State(caller): State<Caller>, request: Request) -> Result<Response, Refusal> {
@@ -167,18 +215,52 @@ async fn pair_machine(State(caller): State<Caller>, request: Request) -> Result<
     }
     let Caller { hub, peer, .. } = caller;
     let own = hub.clone();
-    let change = move |db: &mut _| {
+    let paired = use_code(&hub, move |db| {
         let result = pair(db, &request, peer.ip(), unix_ms())?;
         if matches!(result, Pairing::Done(_)) {
             own.look_in(db);
         }
-        Ok::<_, Refusal>(result)
-    };
-    match hub.with_db(change).await? {
-        Pairing::Done(paired) => {
-            hub.log.write("paired");
-            Ok(json(StatusCode::OK, &paired))
-        }
+        Ok(result)
+    });
+    let paired = paired.await?;
+    hub.log.write("paired");
+    Ok(json(StatusCode::OK, &paired))
+}
+
+/// What the page sends.
+#[derive(Deserialize)]
+struct Code {
+    code: String,
+}
+
+async fn pair_browser(State(caller): State<Caller>, request: Request) -> Result<Response, Refusal> {
+    // A browser always names the page that wants to pair, and `check` has looked at it.
+    if !request.headers().contains_key(ORIGIN) {
+        return Err(WRONG_ORIGIN);
+    }
+    check_type(request.headers())?;
+    let old = cookies(request.headers());
+    let body = read(request.into_body(), MAX_PAIR).await?;
+    let Code { code } = serde_json::from_slice(&body).map_err(|_| BAD_REQUEST)?;
+    let Caller { hub, peer, .. } = caller;
+    let paired = use_code(&hub, move |db| {
+        pair_viewer(db, &code, &old, peer.ip(), unix_ms())
+    });
+    let Paired { token, name } = paired.await?;
+    hub.log.write("viewer_paired");
+    let mut answer = json(StatusCode::OK, &serde_json::json!({ "name": name }));
+    let cookie = format!("t3th3r={token}; {COOKIE_RULES}");
+    let cookie = cookie.parse().expect("a token has only plain letters");
+    answer.headers_mut().insert(SET_COOKIE, cookie);
+    Ok(answer)
+}
+
+async fn use_code(
+    hub: &Hub,
+    pair: impl FnOnce(&mut Connection) -> rusqlite::Result<Pairing> + Send + 'static,
+) -> Result<Paired, Refusal> {
+    match hub.with_db(pair).await? {
+        Pairing::Done(paired) => Ok(paired),
         Pairing::WrongCode { cancelled } => {
             if cancelled > 0 {
                 hub.log.write("codes_cancelled");
@@ -186,6 +268,62 @@ async fn pair_machine(State(caller): State<Caller>, request: Request) -> Result<
             Err(WRONG_CODE)
         }
     }
+}
+
+/// All machines with their newest readings
+#[cfg_attr(test, utoipa::path(
+    get,
+    path = "/v1/devices",
+    responses(
+        (status = 200, description = "All paired machines", body = Devices),
+        (status = 401, description = "No token, or it is not valid", body = Problem),
+    ),
+))]
+async fn devices(State(caller): State<Caller>, headers: HeaderMap) -> Result<Response, Refusal> {
+    let devices = newest(&caller, &headers).await?;
+    Ok(json(StatusCode::OK, &devices))
+}
+
+/// One machine with its newest readings
+#[cfg_attr(test, utoipa::path(
+    get,
+    path = "/v1/devices/{id}",
+    params(("id" = String, Path, description = "The `id` of the machine")),
+    responses(
+        (status = 200, description = "The machine", body = OneDevice),
+        (status = 401, description = "No token, or it is not valid", body = Problem),
+        (status = 404, description = "No paired machine has this ID", body = Problem),
+    ),
+))]
+async fn device(
+    State(caller): State<Caller>,
+    id: Result<Path<String>, PathRejection>,
+    headers: HeaderMap,
+) -> Result<Response, Refusal> {
+    let Devices {
+        now_ms, devices, ..
+    } = newest(&caller, &headers).await?;
+    let Path(id) = id.map_err(|_| NOT_FOUND)?;
+    let device = devices.into_iter().find(|device| device.id == id);
+    let device = device.ok_or(NOT_FOUND)?;
+    Ok(json(StatusCode::OK, &OneDevice { now_ms, device }))
+}
+
+/// What the hub knows now, if the caller may read it.
+async fn newest(caller: &Caller, headers: &HeaderMap) -> Result<Devices, Refusal> {
+    let Caller { hub, peer, .. } = caller;
+    // The header wins over the cookie.
+    let tokens = match headers.contains_key(AUTHORIZATION) {
+        true => token(headers).into_iter().collect(),
+        false => cookies(headers),
+    };
+    let address = peer.ip();
+    let find = move |db: &mut _| is_viewer(db, &tokens, address);
+    if !hub.with_db(find).await? {
+        return Err(UNAUTHORIZED);
+    }
+    let devices = hub.with_fleet(|fleet| fleet.devices(hub.now()));
+    devices.ok_or(FAULT)
 }
 
 async fn ingest(State(caller): State<Caller>, request: Request) -> Result<Response, Refusal> {
@@ -251,6 +389,20 @@ fn token(headers: &HeaderMap) -> Option<String> {
     only.to_str().ok()?.strip_prefix("Bearer ").map(Into::into)
 }
 
+/// All that can be the token of a browser. Other programs on this computer can have cookies too, with
+/// any bytes and also with this name. A browser sends one for each path that fits, the longest path
+/// first, and Chromium can send two. That makes 16 with the paths of today and 4 more for each level.
+/// Without a limit they could keep the database busy.
+fn cookies(headers: &HeaderMap) -> Vec<String> {
+    let all = headers.get_all(COOKIE).iter();
+    let pairs = all.flat_map(|cookies| cookies.as_bytes().split(|byte| *byte == b';'));
+    let values = pairs.filter_map(|pair| pair.trim_ascii().strip_prefix(b"t3th3r="));
+    let texts = values.filter_map(|value| str::from_utf8(value).ok());
+    let is_digit = |byte: u8| byte.is_ascii_hexdigit();
+    let tokens = texts.filter(|text| text.len() == 64 && text.bytes().all(is_digit));
+    tokens.take(32).map(Into::into).collect()
+}
+
 /// Copies the body piece by piece. A piece keeps its whole buffer of 8 KB or more, also if it is
 /// only one byte, so collecting them like `to_bytes` could take all the memory.
 async fn read(mut body: Body, limit: usize) -> Result<Vec<u8>, Refusal> {
@@ -273,9 +425,11 @@ async fn read(mut body: Body, limit: usize) -> Result<Vec<u8>, Refusal> {
 mod tests {
     use super::*;
     use crate::database::in_memory;
-    use crate::pairing::{new_code, revoke};
+    use crate::pairing::{new_code, new_viewer_code, revoke};
     use axum::body::Bytes;
     use hyper::body::Frame;
+    use hyper::service::Service;
+    use hyper_util::service::TowerToHyperService;
     use serde_json::{Value, json};
     use std::convert::Infallible;
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -286,6 +440,9 @@ mod tests {
     /// Six buckets of one run.
     const EXAMPLE: &str = include_str!("../../../proto/tests/fixtures/ingest-v2.json");
     const PC: &str = include_str!("../../../proto/tests/fixtures/snapshot-v2-windows.json");
+
+    /// With this time the clock of the hub does not work.
+    const BROKEN: u64 = u64::MAX;
 
     /// A hub without a network, with one machine.
     struct Test {
@@ -299,13 +456,18 @@ mod tests {
 
     impl Test {
         fn new() -> Self {
-            let runtime = tokio::runtime::Builder::new_current_thread().build();
+            let mut runtime = tokio::runtime::Builder::new_current_thread();
+            let runtime = runtime.enable_time().build();
             let lines = Arc::new(Mutex::new(Vec::new()));
             let log = lines.clone();
             let log = move |line: &str| log.lock().unwrap().push(line.to_string());
             let clock = Arc::new(AtomicU64::new(1_000_000));
             let of_hub = clock.clone();
-            let boot_ms = move || of_hub.load(Ordering::Relaxed);
+            let boot_ms = move || {
+                let ms = of_hub.load(Ordering::Relaxed);
+                assert!(ms != BROKEN, "a fault");
+                ms
+            };
             let mut test = Self {
                 runtime: runtime.unwrap(),
                 clock,
@@ -431,6 +593,68 @@ mod tests {
         assert_eq!(test.ingest(pc()), Ok(()));
         assert_eq!(test.count("SELECT count(*) FROM buckets"), 6);
         assert_eq!(test.devices()[0].state, "online");
+    }
+
+    #[test]
+    fn a_fault_in_the_newest_readings_is_no_empty_answer() {
+        let test = Test::new();
+        let code = test.db(|db| new_viewer_code(db, "Browser", unix_ms()));
+        let local = SocketAddr::from(([127, 0, 0, 1], 1));
+        let viewer = test.db(move |db| pair_viewer(db, &code, &[], local.ip(), unix_ms()));
+        let Pairing::Done(Paired { token, .. }) = viewer else {
+            panic!("the code is good");
+        };
+        let (State(caller), _) = test.request("/", &json!({}));
+        let app = TowerToHyperService::new(routes(caller));
+        let read = || {
+            let request = Request::get("/t3th3r/v1/devices")
+                .header(HOST, "127.0.0.1:1")
+                .header(COOKIE, format!("t3th3r={token}"))
+                .body(Body::empty());
+            test.runtime.block_on(async {
+                let answer = app.call(request.unwrap()).await.unwrap();
+                let status = answer.status().as_u16();
+                (status, read(answer.into_body(), MAX_INGEST).await.ok())
+            })
+        };
+        assert_eq!(read().0, 200);
+        test.clock.store(BROKEN, Ordering::Relaxed);
+        assert_eq!(read(), (500, Some(br#"{"error":"fault"}"#.into())));
+        test.clock.store(2_000_000, Ordering::Relaxed);
+        assert_eq!(read().0, 200);
+        // The log has one line about it, and that does not blame the database.
+        let line = "error Could not keep the newest readings.";
+        assert_eq!(*test.lines.lock().unwrap(), ["paired", line]);
+    }
+
+    #[test]
+    fn the_token_of_a_browser_belongs_to_the_address_of_the_browser() {
+        let test = Test::new();
+        let code = test.db(|db| new_viewer_code(db, "Browser", unix_ms()));
+        // The hub has the first address of the network, and the browser another one.
+        let ask = |last: u8, request: axum::http::request::Builder, body: String| {
+            let request = request
+                .header(HOST, "100.64.0.1:7433")
+                .body(Body::from(body));
+            let app = TowerToHyperService::new(routes(Caller {
+                hub: test.hub.clone(),
+                local: ([100, 64, 0, 1], 7433).into(),
+                peer: ([100, 64, 0, last], 50_000).into(),
+            }));
+            test.runtime.block_on(app.call(request.unwrap())).unwrap()
+        };
+        let request = Request::post("/t3th3r/v1/pair/viewer")
+            .header(ORIGIN, "http://100.64.0.1:7433")
+            .header(CONTENT_TYPE, JSON);
+        let answer = ask(2, request, json!({ "code": code }).to_string());
+        assert_eq!(answer.status(), 200);
+        let cookie = answer.headers()[SET_COOKIE].to_str().unwrap();
+        let token = cookie.split(';').next().unwrap();
+        let read = |last| {
+            let request = Request::get("/t3th3r/v1/devices").header(COOKIE, token);
+            ask(last, request, String::new()).status().as_u16()
+        };
+        assert_eq!([2, 3, 1].map(read), [200, 401, 401]);
     }
 
     #[test]

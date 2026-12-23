@@ -18,3 +18,7 @@ sha2 = { version = "0.11.3", default-features = false }
 t3th3r-proto.workspace = true
 # This version gets fixes for a long time.
 tokio = { version = "~1.53", default-features = false, features = ["net", "rt", "sync", "time"] }
+
+[dev-dependencies]
+# Only a test compares docs/openapi.json with the code.
+utoipa.workspace = true
