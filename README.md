@@ -217,17 +217,20 @@ A paired browser can read the names, the hardware and the newest readings of all
 2. Open the link that fits in the browser that you want to pair. Another device needs Tailscale, signed in to the same network. Then click `Pair this browser`. If everything went well, the page says `This browser is paired. The dashboard comes next.`
 
 - **The name** is the one that you gave, or `Browser`. If a machine or another browser already has it, the new one becomes `NAME (2)`. If you pair the same browser again at the same address, the new entry replaces the old one.
-- **The browser keeps a cookie for 400 days.** It works only at the address of the link and only from the address that the device had when it paired. If one of them changes, or if you delete the cookies of the browser, pair it again.
-- **To take it away,** run `t3th3r hub revoke NAME`. If you do not know the name, use any other word. The command then lists all machines and browsers. **One browser can have more than one entry:** one for each address at which you paired it, and an old one from before you deleted its cookies. Then revoke them all.
+- **The browser keeps a cookie for 400 days.** Each new [stream](#read-the-newest-state) starts the 400 days again. The cookie works only at the address of the link and only from the address that the device had when it paired. If one of them changes, or if you delete the cookies of the browser, pair it again.
+- **To take it away,** run `t3th3r hub revoke NAME`. If you do not know the name, use any other word. The command then lists all machines and browsers. **One browser can have more than one entry:** one for each address at which you paired it, and an old one from before you deleted its cookies. Then revoke them all. A stream that is open ends within 10 seconds.
 - **If the page stays empty or reports error 431,** other programs on the computer with the hub have set too many cookies. Delete the cookies of this address in the browser and pair it again.
 - **Open the page only while Tailscale is on.** [Nobody can check who answers](#what-can-reach-it) at that address.
 
-These two addresses give JSON:
+#### Read the newest state
 
 | Address in a paired browser | Answer |
 | --- | --- |
 | `http://127.0.0.1:7433/t3th3r/v1/devices` | All machines with their state and their newest readings, and the sums of those that are online |
 | `http://127.0.0.1:7433/t3th3r/v1/devices/ID` | One machine, by the `id` in the first answer |
+| `http://127.0.0.1:7433/t3th3r/v1/stream` | The first answer again each second, as a stream of server-sent events |
+
+The first two give JSON. **A page that reads the stream needs about 33 MB an hour with three machines,** by an estimate from a test with invented ones, in which each second brought about 9 KB. That matters on a phone without Wi-Fi. The page at `http://127.0.0.1:7433` does not use the stream yet.
 
 A machine that has sent nothing for a minute is offline, and then the answer has only its hardware. Other programs will use the same paths without `/t3th3r`, with the token in an `Authorization: Bearer` header, but the hub gives no tokens for them yet. [docs/openapi.json](docs/openapi.json) describes the answers. **They can change in any way until M5,** the step that makes this interface stable.
 
@@ -284,7 +287,9 @@ The log has the same size and times as [the log of the agent](#the-log). It hold
 
 - It keeps values for every 10 seconds for 7 days and values for every 5 minutes for 400 days. A machine can send what it measured in the last 7 days.
 - One machine can store at most 150,000 steps of 10 seconds in 8 days, and at most 200 different series, such as the CPU usage or the power of one GPU. Normal use needs less than half of the steps and about 15 series. By calculation even a machine that sends false readings on purpose uses less than 4 GB, and it needs 400 days for that.
-- One device can have 16 open connections, and all devices together 64 for each address of the hub.
+- One device can have 16 open connections, and all devices together 64 for each address of the hub. If a device takes nothing of an answer for 30 seconds, it loses that connection. The system of the hub computer decides that. On a Mac a reader that took about 270 KB in 30 seconds lost its connection too.
+- One browser can have 4 open streams, and one device 8. One more ends the oldest. A reader that is too slow falls behind, and what it gets can be some minutes old. Then it loses its connection. A browser connects again by itself and has the newest state. A reader that stops for a while and then goes on gets the old states first and misses some seconds.
+- The newest state shows at most 32 GPUs of one machine, and it cuts names after 128 bytes and short words, such as the source of a reading, after 32.
 - It starts when you sign in, not when the computer starts. While the computer sleeps, nobody can reach it.
 - **An older version of the program does not open the database of a newer one.** The first start of this version changes a database from before, and there is no way back. If you may want to go back, stop the hub first and copy `hub.db`, `hub.db-wal` and `hub.db-shm`.
 - There is no background hub on Windows, and no hub on Linux yet.

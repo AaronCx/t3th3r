@@ -14,6 +14,8 @@ const VALID_S: u64 = 10 * 60;
 const MAX_WRONG: u32 = 5;
 const MAX_NAME: usize = 64;
 
+pub(crate) type Hash = [u8; 32];
+
 /// What a token is good for. A code or a token never counts for the other role.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Role {
@@ -206,21 +208,27 @@ pub(crate) fn node(db: &Connection, token: &str, address: IpAddr) -> rusqlite::R
     .optional()
 }
 
-/// Whether one of these is the token of a browser. Never if it comes from another address.
-pub(crate) fn is_viewer(
+/// The first of these that is the token of a browser. None if it comes from another address.
+pub(crate) fn viewer(
     db: &Connection,
-    tokens: &[String],
+    tokens: Vec<String>,
     address: IpAddr,
-) -> rusqlite::Result<bool> {
+) -> rusqlite::Result<Option<String>> {
     let mut query = db.prepare(
         "SELECT 1 FROM credentials WHERE hash = ?1 AND role = 'viewer' AND address = ?2",
     )?;
     for token in tokens {
-        if query.exists(params![hash(token), address.to_string()])? {
-            return Ok(true);
+        if query.exists(params![hash(&token), address.to_string()])? {
+            return Ok(Some(token));
         }
     }
-    Ok(false)
+    Ok(None)
+}
+
+/// The SHA-256 of the tokens of all browsers.
+pub(crate) fn viewers(db: &Connection) -> rusqlite::Result<Vec<Hash>> {
+    let mut query = db.prepare("SELECT hash FROM credentials WHERE role = 'viewer'")?;
+    query.query_map([], |row| row.get(0))?.collect()
 }
 
 fn delete_expired(db: &Connection, now: u64) -> rusqlite::Result<usize> {
@@ -246,13 +254,13 @@ fn free_name(db: &Connection, wanted: &str, node_id: &str) -> rusqlite::Result<S
 }
 
 /// People may write a code in small letters, with other signs or without the one in the middle.
-fn code_hash(code: &str) -> [u8; 32] {
+fn code_hash(code: &str) -> Hash {
     let letters = code.chars().map(|letter| letter.to_ascii_uppercase());
     let is_letter = |letter: &char| LETTERS.iter().any(|known| char::from(*known) == *letter);
     hash(&letters.filter(is_letter).collect::<String>())
 }
 
-fn hash(secret: &str) -> [u8; 32] {
+pub(crate) fn hash(secret: &str) -> Hash {
     Sha256::digest(secret).into()
 }
 

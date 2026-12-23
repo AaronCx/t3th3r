@@ -598,6 +598,36 @@
         "summary": "One machine with its newest readings",
         "tags": []
       }
+    },
+    "/v1/stream": {
+      "get": {
+        "description": "Server-sent events, as the HTML standard describes them. A browser reads them with `EventSource`.\nThe answer begins with `retry: 1000` and the first event, and then one comes each second:\n\n```text\ndata: {\"now_ms\":1800000000000,\"hub_version\":\"0.1.0\", and so on}\n```\n\n- `data` is the whole answer of `/v1/devices` on one line, a `Devices`. The event has no name and no\n  ID, because nobody has to know the ones before.\n- **An event can wait in the network, and then its readings are older than they say.** A reader that\n  is too slow falls behind more and more. For each event take your own clock at its arrival minus\n  `now_ms`, and keep the lowest of these numbers since the connection began. What an event has more\n  than the lowest is the time that it waited. Add that to every age, and also the time since the\n  event arrived. The two clocks do not have to agree.\n- **On a very slow connection these ages are still too low,** because the event with the lowest number\n  needed some time itself. That was at most the time from your request to the first event. If it was\n  more than a few seconds, add it to every age too.\n- **If an event has waited more than 10 seconds, end this stream and open a new one.** Nothing waits\n  in a new one. This also helps after somebody has set one of the two clocks.\n- **One browser can have 4 open streams, and one address 8.** One more ends the oldest one. That one\n  gets a last event with the name `closed` and a `Problem`, unless its reader is too slow. If more\n  than two streams of one address have to end within a second, only the last two are sure to get it.\n  Do not connect again by yourself after `closed`, because that would end another stream. An\n  `EventSource` connects again until you call `close()`.\n\n  ```text\n  event: closed\n  data: {\"error\":\"too_many_streams\"}\n  ```\n- **A stream that ends without `closed`** has lost the hub, was revoked, had a reader that was too\n  slow, or was one of more than two that had to end within a second. The hub ends every connection\n  on which its system takes no more data for 30 seconds. On a Mac that also happened to a reader that\n  took about 270 KB in 30 seconds. Connect again after a second. An `EventSource` does that by\n  itself, and it gives up after an answer like 401. It does not say why, so ask `/v1/devices` then.",
+        "operationId": "stream",
+        "responses": {
+          "200": {
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Server-sent events. The first one comes at once"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "No token, or it is not valid"
+          }
+        },
+        "summary": "All machines with their newest readings, again each second",
+        "tags": []
+      }
     }
   },
   "security": [

@@ -13,7 +13,7 @@ use t3th3r_proto::api::{
     Device, Devices, Fact, Facts, Gpu, Machines, Metric, Power, Total, Totals, Value, Word,
 };
 use t3th3r_proto::v2::{
-    self, DeviceFacts, Entry, Ingest, MAX_GPUS, MAX_WHOLE, Reason, Status, Unit, WITHOUT_HISTORY,
+    self, DeviceFacts, Entry, Ingest, MAX_WHOLE, Reason, Status, Unit, WITHOUT_HISTORY,
 };
 
 /// So long a machine is online after its newest sample, and a reading counts after its last value.
@@ -31,8 +31,14 @@ const MAX_LATE_MS: u64 = 60_000;
 const WRITE_MS: u64 = 60_000;
 /// A clock that is wrong by more is a problem.
 const MAX_WRONG_MS: u64 = 60_000;
-/// The longest text in letters. A machine can send any text, and everybody gets it.
+// A machine can send any text, and everybody gets the answer again each second. With these limits and
+// `MAX_SERIES` one machine adds 64 KB at most. A PC with 16 GPUs needs less than half of that.
+/// The most GPUs of one machine. A snapshot can have twice as many.
+const MAX_GPUS: usize = 32;
+/// The longest text, such as the name of a processor, in bytes of the JSON.
 const MAX_TEXT: usize = 128;
+/// The longest source, reason or key of a GPU. The longest known one has 19 bytes.
+const MAX_WORD: usize = 32;
 
 const ONLINE: &str = "online";
 const STALE: &str = "stale";
@@ -292,7 +298,7 @@ impl Machine {
         if clocks.iter().any(|clock| *clock > MAX_WHOLE) {
             return;
         }
-        let run_id = cut(&live.run_id);
+        let run_id = cut(&live.run_id, MAX_TEXT);
         let is_newer = |newest: &Sample| newest.run_id == run_id && newest.seq > live.seq;
         if self.newest.as_ref().is_some_and(is_newer) {
             return;
@@ -324,7 +330,7 @@ impl Machine {
             powers,
         };
         let mut hardware = Hardware {
-            agent_version: Some(cut(&live.agent_version)),
+            agent_version: Some(cut(&live.agent_version, MAX_TEXT)),
             platform: Some(word(live.platform)),
             facts: facts(&live.device),
             ..Hardware::default()
@@ -332,8 +338,8 @@ impl Machine {
         let taken = live.taken_at_unix_ms;
         let own = live.metrics.entries();
         hardware.metrics = sample.add(None, own, taken, known.metrics, &mut before);
-        for gpu in &live.gpus {
-            let key = cut(&gpu.key);
+        for gpu in live.gpus.iter().take(MAX_GPUS) {
+            let key = cut(&gpu.key, MAX_WORD);
             // Nobody can say which of two with one key is right.
             if sample.gpus.contains_key(&key) {
                 continue;
@@ -768,15 +774,27 @@ fn facts(device: &DeviceFacts) -> Facts {
 fn fact<T: Display>(fact: &Option<v2::Fact<T>>) -> Option<Fact> {
     let fact = fact.as_ref()?;
     Some(Fact {
-        value: cut(&fact.value.to_string()),
+        value: cut(&fact.value.to_string(), MAX_TEXT),
         source: word(&fact.source),
     })
 }
 
 fn word(text: impl Display) -> Word {
-    cut(&text.to_string()).into()
+    cut(&text.to_string(), MAX_WORD).into()
 }
 
-fn cut(text: &str) -> String {
-    text.chars().take(MAX_TEXT).collect()
+/// The beginning of a text that needs so many bytes in JSON at most. Control characters need six bytes
+/// each and say nothing, so they are left out.
+fn cut(text: &str, mut bytes: usize) -> String {
+    let fits = |letter: &char| {
+        let size = match letter {
+            '"' | '\\' => 2,
+            _ => letter.len_utf8(),
+        };
+        let left = bytes.checked_sub(size);
+        bytes = left.unwrap_or(0);
+        left.is_some()
+    };
+    let letters = text.chars().filter(|letter| !letter.is_control());
+    letters.take_while(fits).collect()
 }

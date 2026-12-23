@@ -1,7 +1,7 @@
 //! Compares `docs/openapi.json` with the code. `UPDATE_OPENAPI=1` writes the file anew.
 
 use super::Hub;
-use super::routes::{__path_device, __path_devices, Caller, routes};
+use super::routes::{__path_device, __path_devices, __path_stream, Caller, routes};
 use crate::database::in_memory;
 use crate::fleet::known;
 use crate::pairing::{Pairing, new_code, new_viewer_code, pair, pair_viewer};
@@ -35,7 +35,7 @@ use utoipa::{Modify, OpenApi};
             error without a body.",
         license(name = "MIT"),
     ),
-    paths(devices, device),
+    paths(devices, device, stream),
     security(("token" = [])),
     modifiers(&Token),
 )]
@@ -94,7 +94,13 @@ fn the_hub_has_every_path_of_the_file() {
     let hub = Arc::new(Hub::new(db, || 0, |_| ()));
     hub.with_fleet(|fleet| fleet.look(hub.now(), machines));
     let local = peer;
-    let app = TowerToHyperService::new(routes(Caller { hub, local, peer }));
+    let line = Arc::default();
+    let app = TowerToHyperService::new(routes(Caller {
+        hub,
+        local,
+        peer,
+        line,
+    }));
 
     let mut runtime = tokio::runtime::Builder::new_current_thread();
     let runtime = runtime.enable_time().build().unwrap();
@@ -105,8 +111,9 @@ fn the_hub_has_every_path_of_the_file() {
             .header("Host", peer.to_string())
             .header("Authorization", format!("Bearer {}", viewer.token))
             .body(Body::empty());
-        let answer = runtime.block_on(app.call(request.unwrap()));
-        answer.unwrap().status().as_u16()
+        let answer = runtime.block_on(app.call(request.unwrap())).unwrap();
+        let kind = answer.headers()["content-type"].to_str().unwrap();
+        (answer.status().as_u16(), kind.to_string())
     };
     let api = api();
     let mut asked = 0;
@@ -118,15 +125,15 @@ fn the_hub_has_every_path_of_the_file() {
                 let text = answer["description"].as_str().unwrap_or_default();
                 assert!(!text.is_empty(), "{method} {path} {status}");
             }
-            assert_eq!(
-                ask(method, &path.replace("{id}", ID)),
-                200,
-                "{method} {path}"
-            );
-            let unknown = path.replace("{id}", "unknown");
-            let expected = if unknown == *path { 200 } else { 404 };
-            assert_eq!(ask(method, &unknown), expected, "{method} {path}");
+            for id in [ID, "unknown"] {
+                let known = id == ID || !path.contains("{id}");
+                let expected = if known { "200" } else { "404" };
+                let (status, kind) = ask(method, &path.replace("{id}", id));
+                assert_eq!(status.to_string(), expected, "{method} {path}");
+                let kinds = about["responses"][expected]["content"].as_object();
+                assert!(kinds.unwrap().keys().eq([&kind]), "{method} {path} {kind}");
+            }
         }
     }
-    assert_eq!(asked, 2);
+    assert_eq!(asked, 3);
 }

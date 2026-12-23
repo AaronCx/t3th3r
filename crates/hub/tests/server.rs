@@ -172,6 +172,14 @@ impl Hub {
     fn devices(&self, headers: &str) -> Reply {
         self.ask(&format!("GET /v1/devices\nHost: HOST\n{headers}"), b"")
     }
+
+    /// Opens a stream and leaves its events for later.
+    fn stream(&self, headers: &str) -> Client {
+        let mut client = self.connect();
+        client.send(&format!("GET /v1/stream\nHost: HOST\n{headers}"), b"");
+        assert_eq!(client.reply().unwrap().status, 200);
+        client
+    }
 }
 
 impl Drop for Hub {
@@ -221,6 +229,17 @@ fn eventually<T>(mut look: impl FnMut() -> Option<T>) -> T {
 struct Client {
     stream: TcpStream,
     host: String,
+    /// What came of a stream after the last event.
+    rest: String,
+}
+
+/// How a stream ended.
+#[derive(Debug, PartialEq)]
+enum End {
+    /// The answer was complete.
+    Whole,
+    /// The connection broke.
+    Broken,
 }
 
 struct Reply {
@@ -237,7 +256,8 @@ impl Client {
             .set_read_timeout(Some(Duration::from_secs(40)))
             .unwrap();
         let host = format!("{address}:{port}");
-        Self { stream, host }
+        let rest = String::new();
+        Self { stream, host, rest }
     }
 
     /// Sends a head and a body. The hub may close the connection before it has read everything.
@@ -291,6 +311,48 @@ impl Client {
         self.stream.read_exact(&mut body).unwrap();
         let body = String::from_utf8(body).unwrap();
         Some(Reply { status, head, body })
+    }
+
+    /// The next event of a stream without its empty line.
+    fn event(&mut self) -> Result<String, End> {
+        loop {
+            if let Some((event, rest)) = self.rest.split_once("\n\n") {
+                let event = event.to_string();
+                self.rest = rest.into();
+                return Ok(event);
+            }
+            let broken = |_| End::Broken;
+            let mut size = Vec::new();
+            while !size.ends_with(b"\r\n") {
+                let mut byte = [0];
+                self.stream.read_exact(&mut byte).map_err(broken)?;
+                size.push(byte[0]);
+            }
+            let size = str::from_utf8(&size).unwrap().trim_end();
+            let size = usize::from_str_radix(size, 16).unwrap();
+            let mut piece = vec![0; size + 2];
+            self.stream.read_exact(&mut piece).map_err(broken)?;
+            piece.truncate(size);
+            if size == 0 {
+                assert_eq!(self.rest, "", "the last event is not complete");
+                return Err(End::Whole);
+            }
+            self.rest += str::from_utf8(&piece).unwrap();
+        }
+    }
+
+    /// The next event that has the whole state.
+    fn state(&mut self) -> Result<Value, End> {
+        let event = self.event()?;
+        // This comes before the first one.
+        if event == "retry: 1000" {
+            return self.state();
+        }
+        let json = event
+            .strip_prefix("data: ")
+            .unwrap_or_else(|| panic!("{event}"));
+        assert!(!json.contains(['\n', '\r']));
+        Ok(serde_json::from_str(json).unwrap())
     }
 }
 
@@ -979,8 +1041,9 @@ fn only_a_browser_that_is_paired_can_read() {
     );
     let check = |what: &str, headers: &str| {
         for path in BOTH {
-            for rest in ["", "/unknown", &format!("/{FIRST}")] {
-                let head = format!("GET {path}/devices{rest}\nHost: HOST\n{headers}");
+            let one = format!("/devices/{FIRST}");
+            for rest in ["/devices", "/devices/unknown", &one, "/stream"] {
+                let head = format!("GET {path}{rest}\nHost: HOST\n{headers}");
                 let reply = hub.ask(&head, b"");
                 assert_eq!(reply.status, 401, "{what} {path}{rest}");
                 assert_eq!((&reply.head, &reply.body), (&missing.head, &missing.body));
@@ -1026,6 +1089,123 @@ fn only_a_browser_that_is_paired_can_read() {
     assert_eq!(client.reply().unwrap().error(), "401 unauthorized");
     check("revoked", &cookie(&token));
     check("revoked", &bearer(&token));
+}
+
+#[test]
+fn a_stream_brings_the_whole_state_each_second() {
+    let hub = Hub::start("stream");
+    let of_machine = hub.token(FIRST, "First\u{2028}line");
+    let token = hub.viewer("Browser");
+    thread::scope(|scope| {
+        for path in BOTH {
+            for way in [cookie(&token), bearer(&token)] {
+                let (hub, of_machine, token) = (&hub, &of_machine, &token);
+                scope.spawn(move || {
+                    let mut client = hub.connect();
+                    let start = Instant::now();
+                    client.send(&format!("GET {path}/stream\nHost: HOST\n{way}"), b"");
+                    let reply = client.reply().unwrap();
+                    assert_eq!(reply.status, 200);
+                    let mut head = reply.head.clone();
+                    // The same token again, for another 400 days. Only a browser has a cookie.
+                    if way.starts_with("Cookie") {
+                        let rules = "Path=/t3th3r; HttpOnly; SameSite=Strict; Max-Age=34560000";
+                        assert_eq!(reply.cookie(), (token.clone(), rules.into()));
+                        head.retain(|line| !line.starts_with("set-cookie"));
+                    }
+                    assert_eq!(
+                        head,
+                        [
+                            "content-type: text/event-stream",
+                            "connection: close",
+                            "cache-control: no-store",
+                            "x-content-type-options: nosniff",
+                            "cross-origin-resource-policy: same-origin",
+                            "content-security-policy: frame-ancestors 'none'",
+                            "transfer-encoding: chunked",
+                        ]
+                    );
+                    assert_eq!(client.event().unwrap(), "retry: 1000");
+                    let mut states = Vec::new();
+                    for second in 0..3 {
+                        states.push(client.state().unwrap());
+                        let took = start.elapsed().as_millis();
+                        let expected = second * 1_000..second * 1_000 + 900;
+                        assert!(expected.contains(&took), "{second} {took}");
+                        if second == 0 && way.starts_with("Cookie") && path == "/v1" {
+                            assert_eq!(hub.ingest(of_machine, EXAMPLE).status, 200);
+                        }
+                    }
+                    // Each one is what the hub says to a single question at that moment.
+                    let mut whole = hub.devices(&bearer(token)).json();
+                    let without_times = |state: &mut Value| {
+                        for field in ["now_ms", "devices"] {
+                            state[field].take();
+                        }
+                        state.to_string()
+                    };
+                    let times = states.iter().map(|one| one["now_ms"].as_u64().unwrap());
+                    let times: Vec<_> = times.collect();
+                    for pair in times.windows(2) {
+                        assert!((900..1_500).contains(&(pair[1] - pair[0])), "{times:?}");
+                    }
+                    assert_eq!(states[0]["devices"][0]["name"], "First\u{2028}line");
+                    assert_eq!(states[0]["devices"][0]["state"], "stale");
+                    assert_eq!(states[2]["devices"][0]["state"], "online");
+                    let last = states.last_mut().unwrap();
+                    assert_eq!(without_times(last), without_times(&mut whole));
+                });
+            }
+        }
+    });
+
+    // Only the token that fits is renewed, and only if it came by cookie.
+    let unknown = "0".repeat(64);
+    let among = format!("{}; t3th3r={token}; t3th3r=x", cookie(&unknown));
+    let wins = format!("{}\n{}", cookie(&unknown), bearer(&token));
+    let both = format!("{}\n{}", cookie(&token), bearer(&token));
+    for (headers, is_renewed) in [(&among, true), (&wins, false), (&both, false)] {
+        let mut client = hub.connect();
+        client.send(
+            &format!("GET /t3th3r/v1/stream\nHost: HOST\n{headers}"),
+            b"",
+        );
+        let reply = client.reply().unwrap();
+        assert_eq!(reply.status, 200);
+        let has_cookie = reply.head.iter().any(|line| line.starts_with("set-cookie"));
+        assert_eq!(has_cookie, is_renewed, "{headers}");
+        if is_renewed {
+            assert_eq!(reply.cookie().0, token);
+        }
+    }
+    // No line has a secret, and a reader that leaves is no error.
+    assert_eq!(hub.lines()[2..], ["paired", "viewer_paired"]);
+}
+
+#[test]
+fn open_streams_do_not_hold_up_the_end_of_the_hub() {
+    let mut hub = Hub::start("end");
+    let token = bearer(&hub.viewer("Browser"));
+    let mut streams: Vec<_> = (0..4).map(|_| hub.stream(&token)).collect();
+    for stream in &mut streams {
+        stream.state().unwrap();
+    }
+    // HEAD gives only the headers. It is no stream, so it does not end the oldest one.
+    let mut head = hub.connect();
+    head.send(&format!("HEAD /v1/stream\nHost: HOST\n{token}"), b"");
+    let reply = head.reply().unwrap();
+    assert_eq!(reply.status, 200);
+    assert_eq!(reply.head[0], "content-type: text/event-stream");
+    assert!(head.reply().is_none());
+    streams[0].state().unwrap();
+    let start = Instant::now();
+    let (stop, thread) = hub.stop.take().unwrap();
+    stop.send(()).unwrap();
+    thread.join().unwrap();
+    for mut stream in streams {
+        while stream.state().is_ok() {}
+    }
+    assert!(start.elapsed() < Duration::from_millis(900));
 }
 
 #[test]
@@ -1111,11 +1291,11 @@ fn a_page_of_another_program_cannot_pair_or_read() {
             ("Sec-Fetch-Site: cross-site".into(), 403),
             ("Origin: http://127.0.0.1:1".into(), 403),
         ] {
-            let head = format!(
-                "GET {path}/devices\nHost: HOST\n{headers}\n{}",
-                cookie(&token)
-            );
-            assert_eq!(hub.ask(&head, b"").status, expected, "{headers}");
+            for rest in ["devices", "stream"] {
+                let head = format!("GET {path}/{rest}\nHost: HOST\n{headers}");
+                let reply = hub.ask(&format!("{head}\n{}", cookie(&token)), b"");
+                assert_eq!(reply.status, expected, "{rest} {headers}");
+            }
         }
     }
     // What a page says about itself comes after its address, and before the path and the token.
@@ -1137,10 +1317,10 @@ fn a_page_of_another_program_cannot_pair_or_read() {
     for path in BOTH {
         let viewer = format!("{path}/pair/viewer");
         check(&format!("GET {viewer}\nHost: HOST"), "405 wrong_method");
-        check(
-            &format!("POST {path}/devices\nHost: HOST"),
-            "405 wrong_method",
-        );
+        for rest in ["devices", "stream"] {
+            let head = format!("POST {path}/{rest}\nHost: HOST");
+            check(&head, "405 wrong_method");
+        }
         check(&format!("GET {path}/devices/\nHost: HOST"), "404 not_found");
         check(
             &format!("GET {path}/devices/a/b\nHost: HOST"),
@@ -1271,6 +1451,7 @@ fn a_slow_or_silent_caller_is_cut_off() {
     let token = hub.token(FIRST, "First");
     hub.token(SECOND, "Second");
     let viewer = hub.viewer("Browser");
+    let [revoked, replaced] = ["Revoked", "Replaced"].map(|name| cookie(&hub.viewer(name)));
     let start = Instant::now();
     let took = |seconds: u64| {
         let took = start.elapsed();
@@ -1316,6 +1497,46 @@ fn a_slow_or_silent_caller_is_cut_off() {
             took(20);
         });
         scope.spawn(|| {
+            // Asks again and again, and never reads an answer.
+            let mut client = hub.connect();
+            client.stream.set_nonblocking(true).unwrap();
+            let request = client.head("GET /page.js\nHost: HOST");
+            loop {
+                match client.stream.write(request.as_bytes()) {
+                    // The hub has stopped reading, too.
+                    Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                        assert!(start.elapsed() < Duration::from_secs(40));
+                        thread::sleep(Duration::from_millis(100));
+                    }
+                    Err(_) => break,
+                    Ok(size) => assert_eq!(size, request.len()),
+                }
+            }
+            took(30);
+        });
+        scope.spawn(|| {
+            // A browser that is revoked or paired again loses its streams. The others keep theirs.
+            let ways = [&revoked, &replaced, &cookie(&viewer)];
+            let [mut first, mut second, mut other] = ways.map(|way| hub.stream(way));
+            for stream in [&mut first, &mut second, &mut other] {
+                stream.state().unwrap();
+            }
+            let code = hub.viewer_code("Replaced");
+            revoke(&hub.folder.db(), "Revoked").unwrap();
+            let request = json!({ "code": code }).to_string();
+            let reply = hub.ask(&format!("{PAIR_VIEWER}\n{replaced}"), request.as_bytes());
+            assert_eq!(reply.status, 200);
+            let ended = Instant::now();
+            for stream in [&mut first, &mut second] {
+                // Without the limit in here a stream that never ends would hold up the test.
+                while stream.state().is_ok() {
+                    assert!(ended.elapsed() < Duration::from_secs(10));
+                }
+            }
+            let now = unix_ms();
+            while other.state().unwrap()["now_ms"].as_u64().unwrap() <= now {}
+        });
+        scope.spawn(|| {
             // A slow body does not make its buckets late. The time of the header counts.
             let mut client = hub.connect();
             let body = run_number(11);
@@ -1357,10 +1578,12 @@ fn a_slow_or_silent_caller_is_cut_off() {
             assert!(sent.elapsed() < Duration::from_secs(5));
         }
     });
-    assert_eq!(
-        hub.lines()[4..],
-        ["viewer_paired", "refused reason=too_slow count=1"]
-    );
+    let lines = hub.lines();
+    let lines: Vec<_> = lines[4..]
+        .iter()
+        .filter(|line| *line != "viewer_paired")
+        .collect();
+    assert_eq!(lines, ["refused reason=too_slow count=1"]);
 }
 
 #[test]

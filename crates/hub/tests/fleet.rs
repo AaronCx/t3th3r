@@ -863,10 +863,10 @@ fn a_machine_that_lies_harms_only_itself() {
     });
     fn longest(json: &Json) -> usize {
         match json {
-            Json::String(text) => text.chars().count(),
+            Json::String(text) => text.len(),
             Json::Array(items) => items.iter().map(longest).max().unwrap_or(0),
             Json::Object(fields) => {
-                let names = fields.keys().map(|name| name.chars().count());
+                let names = fields.keys().map(|name| name.len());
                 names.chain(fields.values().map(longest)).max().unwrap_or(0)
             }
             _ => 0,
@@ -875,6 +875,7 @@ fn a_machine_that_lies_harms_only_itself() {
     assert_eq!(longest(&json!(answer)), 128);
     // The cut goes between two letters, and the key is still the one of a GPU.
     let pc = &answer.devices[0];
+    assert_eq!(pc.gpus[1].key, "é".repeat(16));
     assert!(
         pc.gpus
             .iter()
@@ -882,14 +883,137 @@ fn a_machine_that_lies_harms_only_itself() {
     );
 }
 
+/// Everybody gets the answer again each second, so one stolen token must not make it long.
 #[test]
-fn a_machine_has_200_series_and_64_gpus_at_most() {
+fn one_machine_adds_64_kb_to_the_answer_at_most() {
+    let size = |machine: &[&Snapshot]| {
+        let mut hub = Hub::new(2);
+        hub.send(2, mac_at(101_000));
+        machine.iter().for_each(|live| hub.send(1, (*live).clone()));
+        let answer = hub.0.devices(at(102_000));
+        serde_json::to_string(&answer).unwrap().len()
+    };
+    let alone = size(&[]);
+    let read = |json: Json| serde_json::from_value::<Snapshot>(json).ok();
+    // The longest number that this metric can have. Some are whole.
+    let longest = |list: &str, name: &str| {
+        let (mut live, real) = (json!(pc_at(101_000)), json!(-1.2345678901234567e299));
+        let metric = json!({"status": "measured", "value": real, "unit": "watts", "source": "",
+            "observed_at_unix_ms": START});
+        match list {
+            "gpus" => live["gpus"][0]["metrics"] = json!({ name: metric }),
+            _ => live["metrics"] = json!({ name: metric }),
+        }
+        read(live).map_or(json!(MAX_WHOLE), |_| real)
+    };
+
+    // A metric has a value or a reason. With values the sums also name their sources.
+    let in_a_sum = |name: &str| {
+        let watts = ["processor_power", "board_power"];
+        watts.contains(&name) || name.ends_with("_total") || name.ends_with("cores")
+    };
+    let has_value: [&dyn Fn(&str) -> bool; 3] = [&|_| true, &|_| false, &in_a_sum];
+    let mut most = 0;
+    for letter in ["x", "\"", "\\", "\n", "\u{1}", "\u{7f}", "é", "\u{10ffff}"] {
+        for has_value in has_value {
+            // No two are the same, also after the hub has cut them.
+            let mut number = 0;
+            let mut text = || {
+                number += 1;
+                format!("{number:04}{}", letter.repeat(500))
+            };
+            let mut metrics = |list: &str, names: &[&str]| -> Json {
+                let metric = |name: &&str| {
+                    let mut metric = json!({"unit": "percent", "source": text()});
+                    if has_value(name) {
+                        metric["status"] = json!("estimated");
+                        metric["value"] = longest(list, name);
+                        metric["observed_at_unix_ms"] = json!(START);
+                    } else {
+                        metric["status"] = json!("unavailable");
+                        metric["reason"] = json!(text());
+                        metric["attempted_at_unix_ms"] = json!(START);
+                    }
+                    (name.to_string(), metric)
+                };
+                names.iter().map(metric).collect()
+            };
+            let mut live = json!(pc_at(101_000));
+            live["metrics"] = metrics("metrics", Metrics::NAMES);
+            let gpus = (0..64).map(|_| metrics("gpus", GpuMetrics::NAMES));
+            let gpus: Vec<_> = gpus.collect();
+            let mut fact = || json!({"value": text(), "source": text()});
+            let gpu = |metrics| {
+                let name = fact();
+                json!({"key": name["source"], "name": name, "metrics": metrics})
+            };
+            live["gpus"] = gpus.into_iter().map(gpu).collect();
+            for name in ["os_version", "model", "cpu_name", "form_factor"] {
+                live["device"][name] = fact();
+            }
+            live["agent_version"] = json!(text());
+
+            let first = read(live).unwrap();
+            // The hub keeps for a while what the next sample does not have.
+            let mut next = first.clone();
+            (next.seq, next.boot_ms) = (102_000, BOOT + 102_000);
+            next.gpus = next.gpus.split_off(32);
+            next.gpus.truncate(10);
+            for machine in [&[&first][..], &[&first, &next]] {
+                most = most.max(size(machine) - alone);
+            }
+        }
+    }
+    assert!(most <= 64 * 1024, "{most}");
+}
+
+/// No honest machine loses something by these limits.
+#[test]
+fn a_pc_with_16_gpus_shows_everything() {
+    let mut live = json!(pc_at(100_000));
+    let name = "Example GPU with a name that is longer than that of any real GPU, 24 GB";
+    // Everything that a machine of any kind can have.
+    let metrics = |names: &[&str]| -> Json {
+        let metric = |name: &&str| {
+            (
+                name.to_string(),
+                json!({"status": "measured", "value": MAX_WHOLE, "unit": "percent",
+                    "source": "windows_system_info", "observed_at_unix_ms": START}),
+            )
+        };
+        names.iter().map(metric).collect()
+    };
+    live["metrics"] = metrics(Metrics::NAMES);
+    live["gpus"] = (0..16)
+        .map(|bus| {
+            json!({"key": format!("0000:{bus:02x}:00.0#12"), "metrics": metrics(GpuMetrics::NAMES),
+                "name": {"value": name, "source": "windows_d3dkmt"}})
+        })
+        .collect();
+    let mut hub = Hub::new(1);
+    hub.send(1, serde_json::from_value(live).unwrap());
+    let pc = hub.device(1, at(100_000));
+    let all = Metrics::NAMES.len() + 16 * GpuMetrics::NAMES.len();
+    assert_eq!((names(&pc).len(), pc.gpus.len()), (all, 16));
+    for gpu in &pc.gpus {
+        assert_eq!(gpu.name.as_ref().unwrap().value, name);
+        assert_eq!(gpu.key.len(), "0000:00:00.0#12".len());
+    }
+    // Half of the room is still free, for example for a list of programs.
+    let size = serde_json::to_string(&pc).unwrap().len();
+    assert!(size < 32 * 1024, "{size}");
+}
+
+#[test]
+fn a_machine_has_200_series_and_32_gpus_at_most() {
     let mut hub = Hub::new(1);
     // Other GPUs in every sample. The hub would keep each one for 5 seconds.
     for sample in 0..40 {
         let ms = 100_000 + sample * 100;
         let mut live = pc_at(ms);
-        let template = live.gpus[0].clone();
+        let mut template = live.gpus[0].clone();
+        template.metrics.core_power = watts(1.0, ms);
+        template.metrics.active_residency = template.metrics.busiest_engine_usage.clone();
         let gpu = |number| Gpu {
             key: format!("{sample} {number}"),
             ..template.clone()
@@ -900,7 +1024,7 @@ fn a_machine_has_200_series_and_64_gpus_at_most() {
             .collect();
         hub.send(1, live);
         let pc = hub.device(1, at(ms));
-        assert_eq!(pc.gpus.len(), 64);
+        assert_eq!(pc.gpus.len(), 32);
         let hardware = ["memory_total", "vram_total", "gpu_count"];
         let live = names(&pc)
             .into_iter()
