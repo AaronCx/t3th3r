@@ -255,6 +255,38 @@ The log has the same size and times as [the log of the agent](#the-log). It hold
 - An older version of the program does not open the database of a newer one.
 - There is no background hub on Windows, and no hub on Linux yet.
 
+### Check a run of 24 hours
+
+This script reads the database of the hub and says whether your machines were measured for 24 hours without a gap. It needs Python 3.12 or later, is part of the source checkout and runs on the computer with the hub. **So far it has passed only tests with invented data and short trials on one Mac.**
+
+First write a file, for example `run.json`, with the time when the run begins and the names that the hub gave to the machines. All of them must already send at that time.
+
+```json
+{"began": "2026-01-31T08:00:00Z", "machines": ["A Mac", "A PC"]}
+```
+
+Then call the script as often as you like. While the run goes on, it shows how many hours are counted and left, and whether something has failed already.
+
+```sh
+python3 -B scripts/check_m2_gate.py ~/Library/"Application Support"/T3TH3R/hub.db run.json
+```
+
+To pass, each machine must have:
+
+- no restart of the agent or the computer, and no missing sample number
+- at most 5 seconds awake between two samples, or 30 seconds if the computer slept in between
+- samples for at least 99% of the seconds awake, and CPU usage and used memory in at least 99% of the samples
+- at most 20 minutes of sleep in the counted hours. More gives no result, because then the machines were not awake together for long enough.
+
+**You can [pause an agent](#pause) during the run if you announce it.** The hours then stand still for all machines, and 8 of them must be in one piece without a pause. Write a line like these into a file just before you create and just before you delete `agent.pause`, with the time of the computer with the hub, and add `--pauses pauses.jsonl` to the command. The script accepts a pause only if both lines are within 5 seconds of what the agent did. If you have to try more than once, write a new line for each try, or the other command if you give up. Of lines that follow each other within 25 seconds, only the last one says what came out of it.
+
+```json
+{"at": "2026-01-31T12:00:00Z", "machine": "A PC", "command": "pause"}
+{"at": "2026-01-31T12:30:00Z", "machine": "A PC", "command": "resume"}
+```
+
+The exit code is 0 for a pass, 1 for a broken rule and 2 if there is no result, or not yet. `--state` shows only the hours, and `--help` describes everything else. The script works on a copy that it deletes at the end, so the hub can go on. Its output contains the names of your machines. Call it within 7 days after the beginning, because the hub keeps the values of 10 seconds no longer.
+
 ### Remove the hub
 
 ```sh
@@ -440,7 +472,7 @@ python3 -B scripts/check_blocked_sources.py
 node scripts/check_snapshot_schema.cjs
 ```
 
-The Python tests cover the observer and offline comparison tools using synthetic captures, and the check of the background agent using invented logs. The blocked-source check reads every file Git tracks, and every new file it does not ignore, and looks for known private-backend, stored-credential, browser-session and terminal-scraping references. It leaves out only itself and its own test. The schema check validates a native snapshot, two example snapshots and the synthetic captures, and it makes sure that the schema refuses broken ones. It runs the debug binary, so build first. On the hosted Mac it also requires measured CPU usage, physical RAM and swap, and a reading for RAM used. Windows CI also checks the declarations of Windows calls against the installed x64 Windows SDK, runs WDDM enumeration, checks the reason on a PC without energy meters and [checks live PDH timestamps](docs/m1-accuracy.md#windows-pdh-timestamps) against the CLI process lifetime. That timing test requires measured CPU usage and checks GPU readings when available. Enumeration can succeed without exposing an eligible GPU.
+The Python tests cover the observer and offline comparison tools using synthetic captures, the check of the background agent using invented logs, and the check of a run of 24 hours using invented databases. The blocked-source check reads every file Git tracks, and every new file it does not ignore, and looks for known private-backend, stored-credential, browser-session and terminal-scraping references. It leaves out only itself and its own test. The schema check validates a native snapshot, two example snapshots and the synthetic captures, and it makes sure that the schema refuses broken ones. It runs the debug binary, so build first. On the hosted Mac it also requires measured CPU usage, physical RAM and swap, and a reading for RAM used. Windows CI also checks the declarations of Windows calls against the installed x64 Windows SDK, runs WDDM enumeration, checks the reason on a PC without energy meters and [checks live PDH timestamps](docs/m1-accuracy.md#windows-pdh-timestamps) against the CLI process lifetime. That timing test requires measured CPU usage and checks GPU readings when available. Enumeration can succeed without exposing an eligible GPU.
 
 On macOS and Windows, CI also installs the real background agent, replaces it, kills it, waits for its return and removes it. On the Mac it also installs the hub, opens its page, checks that it listens only on `127.0.0.1`, and removes it. This test is ignored by default. Another test runs a real hub and a real agent on the same computer and kills the hub in the middle of requests. Afterwards no sample may be missing in the database or count twice. On Windows, CI checks that the program asks for no console window and that `agent install` refuses an administrator.
 
