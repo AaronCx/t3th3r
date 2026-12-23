@@ -95,11 +95,8 @@ fn rejects_empty_oversized_and_changing_sets_without_extra_keys() {
         assert_eq!(calls, 2);
     }
     for field in [Field::Actual(10), Field::Maximum(255)] {
-        assert!(
-            field
-                .read(&mut |_, _| panic!("unexpected request"))
-                .is_none()
-        );
+        let read = field.read(&mut |_, _| panic!("unexpected request"));
+        assert_eq!(read, Err(Missing::Failed));
     }
     assert_eq!(
         simulate(&[(1000.0, 2000.0)], |call, bytes| {
@@ -113,7 +110,7 @@ fn rejects_empty_oversized_and_changing_sets_without_extra_keys() {
 }
 
 #[test]
-fn only_a_count_of_zero_means_that_there_is_no_fan() {
+fn a_count_of_zero_means_that_there_is_no_fan() {
     let all = |_, _: &mut [u8; 80]| Some(80);
     assert_eq!(simulated(&[], all), Ok(None));
     let fans = [(2100.0, 5000.0), (0.0, 5000.0)];
@@ -136,9 +133,50 @@ fn only_a_count_of_zero_means_that_there_is_no_fan() {
 }
 
 #[test]
+fn a_controller_without_a_key_for_the_count_means_that_there_is_no_fan() {
+    let fans = [(2100.0, 5000.0), (0.0, 5000.0)];
+    // One reply says that the key does not exist, with one byte changed.
+    let read = |bad, offset: usize, value, size| {
+        simulated(&fans, |call, bytes| {
+            if call != bad {
+                return Some(80);
+            }
+            bytes[40] = 132;
+            bytes[offset] = value;
+            size
+        })
+    };
+    assert_eq!(read(0, 40, 132, Some(80)), Ok(None));
+    // The other bytes of this reply do not matter.
+    for offset in [4, 28, 32, 36, 39, 43, 48, 79] {
+        assert_eq!(read(0, offset, 0xff, Some(80)), Ok(None), "{offset}");
+    }
+    // Any doubt about the reply is a failed read, not a Mac without a fan.
+    for result in [1, 131, 133, 255] {
+        let failed = read(0, 40, result, Some(80));
+        assert_eq!(failed, Err(Reason::READ_FAILED), "{result}");
+    }
+    for offset in [0, 1, 2, 3, 41, 42] {
+        let failed = read(0, offset, 1, Some(80));
+        assert_eq!(failed, Err(Reason::READ_FAILED), "{offset}");
+    }
+    for size in [None, Some(0), Some(79), Some(81)] {
+        let failed = read(0, 40, 132, size);
+        assert_eq!(failed, Err(Reason::READ_FAILED), "{size:?}");
+    }
+    // The key was described, so it exists.
+    assert_eq!(read(1, 40, 132, Some(80)), Err(Reason::READ_FAILED));
+    // The number of fans is known, so there is a fan.
+    for later in 2..12 {
+        let failed = read(later, 40, 132, Some(80));
+        assert_eq!(failed, Err(Reason::INCOMPLETE), "{later}");
+    }
+}
+
+#[test]
 fn every_transport_and_status_error_discards_the_whole_set() {
     let request = Message([0; 80]);
-    assert!(request.send(&mut |_, _| Some(80)).is_none());
+    assert!(request.send(&mut |_, _| Some(80)).is_err());
     let fans = [(2100.0, 5000.0), (0.0, 5000.0)];
     for bad in 0..12 {
         for size in [None, Some(0), Some(79), Some(81)] {
@@ -153,15 +191,14 @@ fn every_transport_and_status_error_discards_the_whole_set() {
                 // The metadata operation itself returns attributes.
                 continue;
             }
-            assert_eq!(
-                simulate(&fans, |i, bytes| {
-                    if i == bad {
-                        bytes[offset] ^= 0xff;
-                    }
-                    Some(80)
-                }),
-                None
-            );
+            // An error, and never a Mac without a fan.
+            let read = simulated(&fans, |i, bytes| {
+                if i == bad {
+                    bytes[offset] ^= 0xff;
+                }
+                Some(80)
+            });
+            assert!(read.is_err(), "{bad} {offset}");
         }
     }
 }
@@ -314,7 +351,8 @@ fn die_sensors_are_exactly_the_checked_plain_keys() {
             .collect();
         assert_eq!(actual, expected, "{chip:?}");
         let mut none = |_: &Message, _: &mut Message| panic!("unexpected request");
-        assert!(Field::Die(chip, sensors.len()).read(&mut none).is_none());
+        let read = Field::Die(chip, sensors.len()).read(&mut none);
+        assert_eq!(read, Err(Missing::Failed));
     }
 }
 
