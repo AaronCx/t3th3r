@@ -551,6 +551,7 @@ dependencies = [
  "sha2",
  "t3th3r-proto",
  "tokio",
+ "utoipa",
 ]
 
 [[package]]

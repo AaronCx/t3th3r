@@ -22,6 +22,7 @@ const USAGE: &str = "Usage: t3th3r agent --once --json
        t3th3r hub install
        t3th3r hub uninstall
        t3th3r hub pair
+       t3th3r hub pair --viewer [NAME]
        t3th3r hub revoke NAME
        t3th3r schema";
 #[cfg(windows)]
@@ -65,7 +66,9 @@ enum HubCommand {
     Install,
     Uninstall,
     Pair,
-    /// With the name of a machine.
+    /// With the name that the browser gets.
+    PairViewer(Option<String>),
+    /// With the name of a machine or a browser.
     Revoke(String),
 }
 
@@ -84,6 +87,12 @@ fn hub_command(words: &[OsString]) -> Option<HubCommand> {
         ("install", []) => Some(HubCommand::Install),
         ("uninstall", []) => Some(HubCommand::Uninstall),
         ("pair", []) => Some(HubCommand::Pair),
+        ("pair", [flag]) if flag == "--viewer" => Some(HubCommand::PairViewer(None)),
+        ("pair", [flag, name]) if flag == "--viewer" => {
+            // Rather a wrong option than a name.
+            let name = name.to_str().filter(|name| !name.starts_with('-'))?;
+            Some(HubCommand::PairViewer(Some(name.into())))
+        }
         ("revoke", [name]) => Some(HubCommand::Revoke(name.to_str()?.into())),
         _ => None,
     }
@@ -101,6 +110,7 @@ fn run_hub(command: HubCommand) -> ExitCode {
         HubCommand::Install => install::install(HUB),
         HubCommand::Uninstall => install::uninstall(HUB),
         HubCommand::Pair => hub::pair(),
+        HubCommand::PairViewer(name) => hub::pair_viewer(name.as_deref().unwrap_or("Browser")),
         HubCommand::Revoke(name) => hub::revoke(&name),
     })
 }
@@ -382,6 +392,12 @@ mod tests {
         assert_eq!(parse("install"), Some(HubCommand::Install));
         assert_eq!(parse("uninstall"), Some(HubCommand::Uninstall));
         assert_eq!(parse("pair"), Some(HubCommand::Pair));
+        assert_eq!(parse("pair --viewer"), Some(HubCommand::PairViewer(None)));
+        let named = ["pair".into(), "--viewer".into(), "A phone".into()];
+        assert_eq!(
+            hub_command(&named),
+            Some(HubCommand::PairViewer(Some("A phone".into())))
+        );
         let name = ["revoke".into(), "A Mac (2)".into()];
         assert_eq!(
             hub_command(&name),
@@ -402,6 +418,9 @@ mod tests {
             "install --listen 127.0.0.1:0",
             "uninstall uninstall",
             "pair synthetic",
+            "pair synthetic --viewer",
+            "pair --viewer --synthetic",
+            "pair --viewer A phone",
             "revoke",
             "revoke A Mac",
         ] {

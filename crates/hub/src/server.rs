@@ -1,6 +1,8 @@
 //! The hub on the network: its addresses, its connections and its regular work.
 
 mod log;
+#[cfg(test)]
+mod openapi;
 mod routes;
 
 use crate::database::{delete_old, set_port};
@@ -252,7 +254,8 @@ async fn accept(listener: TcpListener, hub: Arc<Hub>) {
     http.timer(TokioTimer::new())
         // This also ends a connection without a request.
         .header_read_timeout(Duration::from_secs(30))
-        .max_header_size(8 * 1024)
+        // A browser also sends the cookies that other programs on this computer have set.
+        .max_header_size(48 * 1024)
         .max_buf_size(64 * 1024);
     loop {
         let (stream, peer) = match listener.accept().await {

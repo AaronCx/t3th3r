@@ -202,12 +202,19 @@ fn eventually<T>(mut look: impl FnMut() -> Option<T>) -> T {
 
 /// One request on a connection of its own. Gives the status and the body of the answer.
 fn ask(port: u16, line: &str, token: &str, body: &str) -> (u16, String) {
+    let (head, body) = ask_for_all(port, &format!("{line} HTTP/1.1"), token, body);
+    let status = head.split(' ').nth(1).unwrap().parse().unwrap();
+    (status, body)
+}
+
+/// The same with the whole head of the answer. More headers can follow the first line.
+fn ask_for_all(port: u16, first: &str, token: &str, body: &str) -> (String, String) {
     let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
     let limit = Some(Duration::from_secs(30));
     stream.set_read_timeout(limit).unwrap();
     let length = body.len();
     let request = format!(
-        "{line} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\
+        "{first}\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\
          Content-Type: application/json\r\nAuthorization: Bearer {token}\r\n\
          Content-Length: {length}\r\n\r\n{body}"
     );
@@ -215,8 +222,7 @@ fn ask(port: u16, line: &str, token: &str, body: &str) -> (u16, String) {
     let mut answer = String::new();
     stream.read_to_string(&mut answer).unwrap();
     let (head, body) = answer.split_once("\r\n\r\n").unwrap();
-    let status = head.split(' ').nth(1).unwrap().parse().unwrap();
-    (status, body.into())
+    (head.into(), body.into())
 }
 
 /// Sends the example as another run, so that its six buckets are new.
@@ -233,7 +239,7 @@ fn stored() -> (u16, String) {
 fn a_command_before_the_first_start_fails_and_creates_nothing() {
     let home = Home::new("before");
     let both_fail = || {
-        for words in [&["pair"][..], &["revoke", "A Mac"]] {
+        for words in [&["pair"][..], &["pair", "--viewer"], &["revoke", "A Mac"]] {
             assert_eq!(home.say(words), failed(NOT_YET));
         }
     };
@@ -265,6 +271,7 @@ fn a_database_that_is_not_usable_ends_every_command() {
     assert_eq!(hub.end(), (1, format!("{newer}\n")));
     let other = failed("The hub has another version. Install it again first.");
     assert_eq!(home.say(&["pair"]), other);
+    assert_eq!(home.say(&["pair", "--viewer"]), other);
     assert_eq!(home.say(&["revoke", "A Mac"]), other);
 
     fs::write(&file, "This is not a database. ".repeat(100)).unwrap();
@@ -313,7 +320,7 @@ fn the_commands_work_while_the_hub_stores() {
     assert!(page.contains("The hub is running."), "{page}");
 
     // Nobody has paired yet.
-    let nobody = "No machine has this name.";
+    let nobody = "No machine and no browser has this name.";
     assert_eq!(home.say(&["revoke", "A Mac"]), failed(nobody));
 
     let first = home.token(port, 1, "A Mac");
@@ -336,7 +343,7 @@ fn the_commands_work_while_the_hub_stores() {
             }
         }
         let second = home.token(port, 2, "Böses \"PC\"");
-        let known = format!("{nobody} Known: A Mac, Böses \"PC\"");
+        let known = format!("{nobody}\nMachines: A Mac, Böses \"PC\"");
         assert_eq!(home.say(&["revoke", "a mac"]), failed(&known));
         assert_eq!(ingest(port, &second, 1), stored());
         is_done.store(true, SeqCst);
@@ -391,6 +398,82 @@ fn the_commands_work_while_the_hub_stores() {
 }
 
 #[test]
+fn a_browser_gets_a_link_and_reads_until_it_is_revoked() {
+    let home = Home::new("browser");
+    let hub = home.start("hub", LOCAL);
+    let port = home.port(1);
+    let machine = home.token(port, 1, "A phone");
+    let pair = |words: &[&str]| {
+        let (exit, text, problem) = home.say(&[&["pair", "--viewer"], words].concat());
+        assert_eq!((exit, &*problem), (0, ""));
+        let lines: Vec<_> = text.lines().collect();
+        let code = lines[0].strip_prefix("Code: ").unwrap();
+        let code = code.strip_suffix(" (for one browser, valid for 10 minutes)");
+        let letters = code.unwrap().replace('-', "");
+        let here = format!("On this computer:   http://127.0.0.1:{port}/#{letters}");
+        assert_eq!(lines[1], here);
+        // This computer can have Tailscale. Then nobody should see its address in a message.
+        let end = format!(":{port}/#{letters}");
+        let is_there = lines[2].starts_with("On another device:  http://100.")
+            && lines[2].ends_with(&end)
+            && lines[3..]
+                == ["A browser counts for one of the two addresses only. \
+                     Use the one that you want to keep."];
+        let nowhere = "Tailscale was not found, so other devices cannot reach the hub.";
+        assert!(is_there || lines[2..] == [nowhere]);
+        letters
+    };
+    // Gives the name and the token.
+    let show = |code: &str| {
+        let origin =
+            format!("POST /t3th3r/v1/pair/viewer HTTP/1.1\r\nOrigin: http://127.0.0.1:{port}");
+        let request = json!({ "code": code }).to_string();
+        let (head, body) = ask_for_all(port, &origin, "", &request);
+        assert!(head.starts_with("HTTP/1.1 200 "), "{body}");
+        let body: Value = serde_json::from_str(&body).unwrap();
+        let mut cookies = head
+            .lines()
+            .filter_map(|line| line.strip_prefix("set-cookie: t3th3r="));
+        let token = cookies.next().unwrap().split(';').next().unwrap();
+        (
+            body["name"].as_str().unwrap().to_string(),
+            token.to_string(),
+        )
+    };
+    let (first, second) = (pair(&[]), pair(&["A phone"]));
+    let (first, second) = (show(&first), show(&second));
+    assert_eq!([&*first.0, &*second.0], ["Browser", "A phone (2)"]);
+    for (_, token) in [&first, &second] {
+        let (status, devices) = ask(port, "GET /v1/devices", token, "");
+        assert_eq!(status, 200, "{devices}");
+        let devices: Value = serde_json::from_str(&devices).unwrap();
+        assert_eq!(devices["devices"][0]["name"], "A phone");
+    }
+
+    for name in ["", "two\nlines", &"ü".repeat(65)] {
+        let wrong = failed("Use a name with 1 to 64 printable characters.");
+        assert_eq!(home.say(&["pair", "--viewer", name]), wrong);
+    }
+    let known = "No machine and no browser has this name.\nMachines: A phone\n\
+                 Browsers: A phone (2), Browser";
+    assert_eq!(home.say(&["revoke", "browser"]), failed(known));
+    let revoked = "\"A phone (2)\" can no longer read.\n";
+    let said = home.say(&["revoke", "A phone (2)"]);
+    assert_eq!(said, (0, revoked.into(), String::new()));
+    let refused = (401, r#"{"error":"unauthorized"}"#.into());
+    assert_eq!(ask(port, "GET /v1/devices", &second.1, ""), refused);
+    assert_eq!(ask(port, "GET /v1/devices", &first.1, "").0, 200);
+    assert_eq!(ingest(port, &machine, 1), stored());
+
+    let log = home.log().join("\n");
+    assert!(log.contains("\nviewer_paired"), "{log}");
+    for private in [&*first.1, &second.1, "phone", "Browser", "127.0.0.1"] {
+        assert!(!log.contains(private), "{private}");
+    }
+    drop(hub);
+}
+
+#[test]
 fn a_second_hub_waits_until_the_first_is_killed() {
     let home = Home::new("second");
     let mut first = home.start("first", LOCAL);
@@ -422,6 +505,8 @@ fn wrong_words_give_only_the_usage() {
         &["install", "--force"],
         &["uninstall", "uninstall"],
         &["pair", typed],
+        &["pair", "--viewer", typed, typed],
+        &["pair", "--viewer", "--synthetic-sensitive-input"],
         &["revoke"],
         &["revoke", typed, typed],
     ] {
@@ -439,6 +524,7 @@ fn a_hub_needs_the_full_path_of_a_home_folder() {
         &["install"],
         &["uninstall"],
         &["pair"],
+        &["pair", "--viewer"],
         &["revoke", "A Mac"],
     ] {
         let expected = failed("Could not find your home folder.");
