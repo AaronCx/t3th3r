@@ -120,6 +120,9 @@ jobs:
       - name: Verify the script that measures the background agent
         shell: bash
         run: python -B -m unittest discover -s scripts -p test_check_background_agent.py
+      - name: Verify the script that checks a run of 24 hours
+        shell: bash
+        run: python -B -m unittest discover -s scripts -p test_check_m2_gate.py
 
   blocked-sources:
     runs-on: ubuntu-latest
