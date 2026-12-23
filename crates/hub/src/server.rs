@@ -1,14 +1,18 @@
 //! The hub on the network: its addresses, its connections and its regular work.
 
+mod connection;
 mod log;
 #[cfg(test)]
 mod openapi;
 mod routes;
+mod stream;
 
 use crate::database::{delete_old, set_port};
 use crate::fleet::{Fleet, Now, known};
+use crate::pairing::viewers;
+use connection::Line;
 use hyper::server::conn::http1;
-use hyper_util::rt::{TokioIo, TokioTimer};
+use hyper_util::rt::TokioTimer;
 use hyper_util::service::TowerToHyperService;
 use log::Log;
 use rusqlite::Connection;
@@ -20,6 +24,7 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddrV4};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
+use stream::Streams;
 use t3th3r_proto::v2::unix_ms;
 use tokio::net::TcpListener;
 use tokio::task::{AbortHandle, spawn_blocking};
@@ -127,6 +132,11 @@ struct Hub {
     db: Arc<tokio::sync::Mutex<Connection>>,
     /// Only for `with_fleet`.
     fleet: Mutex<Fleet>,
+    streams: Streams,
+    /// A caller that takes nothing of its answer for so long loses its connection.
+    patience: Duration,
+    /// The time between two events of a stream.
+    step: Duration,
     boot_ms: Box<dyn Fn() -> u64 + Send + Sync>,
     log: Log,
 }
@@ -144,6 +154,9 @@ impl Hub {
         Self {
             db: Arc::new(tokio::sync::Mutex::new(db)),
             fleet: Mutex::new(Fleet::new(now)),
+            streams: Streams::default(),
+            patience: Duration::from_secs(30),
+            step: Duration::from_secs(1),
             boot_ms: Box::new(boot_ms),
             log: Log::new(log),
         }
@@ -167,7 +180,7 @@ impl Hub {
         done.ok()
     }
 
-    /// Looks which machines are paired.
+    /// Looks which machines and browsers are paired.
     async fn look(self: &Arc<Self>) {
         let hub = self.clone();
         self.with_db(move |db| hub.look_in(db)).await;
@@ -178,6 +191,10 @@ impl Hub {
             Ok(known) => {
                 self.with_fleet(|fleet| fleet.look(self.now(), known));
             }
+            Err(_) => self.log_failure(),
+        }
+        match viewers(db) {
+            Ok(viewers) => self.streams.keep(&viewers),
             Err(_) => self.log_failure(),
         }
     }
@@ -280,14 +297,21 @@ async fn accept(listener: TcpListener, hub: Arc<Hub>) {
             hub.log_refusal("too_many_connections");
             continue;
         };
-        let hub = hub.clone();
-        let app = routes::routes(routes::Caller { hub, local, peer });
-        let work = http.serve_connection(TokioIo::new(stream), TowerToHyperService::new(app));
-        tokio::spawn(async move {
+        let line = Arc::new(Line::default());
+        let io = connection::Connection::new(stream, line.clone(), hub.patience);
+        let app = routes::routes(routes::Caller {
+            hub: hub.clone(),
+            local,
+            peer,
+            line: line.clone(),
+        });
+        let work = http.serve_connection(io, TowerToHyperService::new(app));
+        let task = tokio::spawn(async move {
             // An error here is only a connection that broke.
             let _ = work.await;
             drop(place);
         });
+        line.set_task(task.abort_handle());
     }
 }
 
@@ -340,7 +364,17 @@ impl Drop for Place {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::net::TcpStream;
+    use crate::database::in_memory;
+    use crate::pairing::{Pairing, new_code, new_viewer_code, pair, pair_viewer, revoke};
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::{SocketAddr, TcpStream};
+    use std::thread;
+    use t3th3r_proto::v2::{PairRequest, Paired};
+    use tokio::net::TcpSocket;
+    use tokio::runtime::Handle;
+
+    /// Six buckets of one run.
+    const EXAMPLE: &str = include_str!("../../proto/tests/fixtures/ingest-v2.json");
 
     fn ip(text: &str) -> IpAddr {
         text.parse().unwrap()
@@ -409,6 +443,255 @@ mod tests {
                 tokio::task::yield_now().await;
                 assert!(!can_connect());
             }
+        });
+    }
+
+    /// Callers over real connections, beside a hub in the same process.
+    struct Network {
+        address: SocketAddr,
+        hub: Arc<Hub>,
+        runtime: Handle,
+        machine: String,
+        viewers: [String; 3],
+    }
+
+    impl Network {
+        /// The streams of this hub are fast. It also knows so many machines that the system holds only
+        /// a few events for a slow reader.
+        fn run(patience: Duration, work: impl FnOnce(&Network) + Send + 'static) {
+            let mut runtime = tokio::runtime::Builder::new_current_thread();
+            let runtime = runtime.enable_all().build().unwrap();
+            runtime.block_on(async {
+                let local = IpAddr::from(Ipv4Addr::LOCALHOST);
+                let mut db = in_memory();
+                let code = new_code(&mut db, unix_ms()).unwrap();
+                let machine = PairRequest {
+                    code,
+                    node_id: "0".repeat(32),
+                    name: "Example".into(),
+                };
+                let machine = pair(&mut db, &machine, local, unix_ms());
+                let viewers = ["First", "Second", "Third"].map(|name| {
+                    let code = new_viewer_code(&mut db, name, unix_ms()).unwrap();
+                    pair_viewer(&mut db, &code, &[], local, unix_ms())
+                });
+                let token = |paired| match paired {
+                    Ok(Pairing::Done(Paired { token, .. })) => token,
+                    _ => panic!("the code is good"),
+                };
+                let others =
+                    "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n LIMIT 999)
+                     INSERT INTO nodes(node_id, name) SELECT 'id ' || i, 'Other ' || i FROM n;
+                     INSERT INTO credentials(hash, role, node)
+                     SELECT randomblob(32), 'machine', id FROM nodes WHERE name LIKE 'Other %'";
+                db.execute_batch(others).unwrap();
+                let mut hub = Hub::new(db, || 0, |_| ());
+                (hub.patience, hub.step) = (patience, Duration::from_millis(50));
+                let hub = Arc::new(hub);
+                hub.look().await;
+                let listener = TcpListener::bind((local, 0)).await.unwrap();
+                let network = Network {
+                    address: listener.local_addr().unwrap(),
+                    hub: hub.clone(),
+                    runtime: Handle::current(),
+                    machine: token(machine),
+                    viewers: viewers.map(token),
+                };
+                tokio::spawn(accept(listener, hub));
+                spawn_blocking(move || work(&network)).await.unwrap();
+            });
+        }
+
+        /// The system holds little for this caller.
+        fn connect(&self) -> TcpStream {
+            let connect = async {
+                let socket = TcpSocket::new_v4()?;
+                socket.set_recv_buffer_size(16 * 1024)?;
+                socket.connect(self.address).await?.into_std()
+            };
+            let client = self.runtime.block_on(connect).unwrap();
+            client.set_nonblocking(false).unwrap();
+            let limit = Some(Duration::from_secs(20));
+            client.set_read_timeout(limit).unwrap();
+            client.set_write_timeout(limit).unwrap();
+            client
+        }
+
+        fn request(&self, line: &str, token: &str, body: &str) -> String {
+            let (host, length) = (self.address, body.len());
+            format!(
+                "{line} HTTP/1.1\r\nHost: {host}\r\nAuthorization: Bearer {token}\r\n\
+                 Content-Type: application/json\r\nContent-Length: {length}\r\n\r\n{body}"
+            )
+        }
+
+        /// Sends a request and reads only that the answer is good.
+        fn ask(&self, request: &str) -> TcpStream {
+            let mut client = self.connect();
+            client.write_all(request.as_bytes()).unwrap();
+            let mut status = [0; 12];
+            client.read_exact(&mut status).unwrap();
+            assert_eq!(&status, b"HTTP/1.1 200");
+            client
+        }
+
+        fn stream(&self, viewer: usize) -> TcpStream {
+            self.ask(&self.request("GET /v1/stream", &self.viewers[viewer], ""))
+        }
+
+        /// Waits until the system takes nothing more for any stream. How much it holds is not the same
+        /// everywhere, and it can still take a bit more after it was full.
+        fn wait_until_full(&self) {
+            let (start, mut last) = (Instant::now(), Instant::now());
+            while last.elapsed() < Duration::from_millis(300) {
+                if !self.hub.streams.are_full() {
+                    last = Instant::now();
+                }
+                assert!(start.elapsed() < Duration::from_secs(20), "not full");
+                thread::sleep(Duration::from_millis(5));
+            }
+        }
+
+        /// What an agent does each second, but on a new connection. It waits until the hub has ended
+        /// that one, so that its place is free again.
+        fn ingest(&self) {
+            let request = self.request("POST /v1/ingest", &self.machine, EXAMPLE);
+            read_to_end(self.ask(&request.replacen("Host", "Connection: close\r\nHost", 1)));
+        }
+
+        /// Takes the token of a browser away.
+        fn revoke(&self, name: &'static str) {
+            self.runtime.block_on(async {
+                let revoked = self.hub.with_db(move |db| revoke(db, name)).await;
+                revoked.unwrap();
+                self.hub.look().await;
+            });
+        }
+    }
+
+    /// Everything that comes until the hub ends the connection. Events can come all the time, so the
+    /// limit for one read is not enough.
+    fn read_to_end(mut client: TcpStream) -> String {
+        let start = Instant::now();
+        let (mut all, mut piece) = (Vec::new(), vec![0; 64 * 1024]);
+        loop {
+            let size = client.read(&mut piece).unwrap();
+            if size == 0 {
+                return String::from_utf8(all).unwrap();
+            }
+            all.extend(&piece[..size]);
+            assert!(start.elapsed() < Duration::from_secs(10), "it does not end");
+        }
+    }
+
+    /// Waits until exactly so many of these connections are open.
+    fn wait_for_open(clients: &[TcpStream], expected: usize) {
+        let start = Instant::now();
+        while clients.iter().filter(|one| is_open(one)).count() != expected {
+            assert!(start.elapsed() < Duration::from_secs(5), "not {expected}");
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// Writing fails as soon as the hub has ended the connection.
+    fn is_open(mut client: &TcpStream) -> bool {
+        client.write_all(b"x").is_ok()
+    }
+
+    #[test]
+    fn a_caller_that_takes_nothing_loses_its_connection() {
+        const PATIENCE: Duration = Duration::from_millis(500);
+        Network::run(PATIENCE, |network| {
+            // They ask again and again, but they never read an answer.
+            let devices = network.request("GET /v1/devices", &network.viewers[0], "");
+            let start = Instant::now();
+            let callers = (0..15).map(|_| {
+                let mut client = network.connect();
+                client.write_all(devices.repeat(40).as_bytes()).unwrap();
+                client
+            });
+            let callers: Vec<_> = callers.collect();
+            while callers.iter().any(is_open) {
+                // The last place is enough for an agent.
+                network.ingest();
+                assert!(start.elapsed() < Duration::from_secs(10));
+            }
+            assert!(start.elapsed() > PATIENCE);
+            // All places are free again.
+            let _open: Vec<_> = (0..15).map(|_| network.connect()).collect();
+            network.ingest();
+        });
+    }
+
+    #[test]
+    fn slow_streams_do_not_hold_up_an_agent() {
+        const HOUR: Duration = Duration::from_secs(3_600);
+        Network::run(HOUR, |network| {
+            let mut slow: Vec<_> = (0..8).map(|n| network.stream(n / 4)).collect();
+            let start = Instant::now();
+            while start.elapsed() < Duration::from_millis(1_500) {
+                let sent = Instant::now();
+                network.ingest();
+                assert!(sent.elapsed() < Duration::from_secs(1));
+            }
+            // The ninth ends the oldest, also if nobody reads that one.
+            let _ninth = network.stream(2);
+            let oldest = read_to_end(slow.remove(0));
+            let closed = "event: closed\ndata: {\"error\":\"too_many_streams\"}\n\n\r\n0\r\n\r\n";
+            assert!(oldest.ends_with(closed));
+            // The others get the events that the system holds, and then a new one.
+            for client in slow {
+                let (now, mut last, mut gap) = (unix_ms(), None, None);
+                for line in BufReader::new(client).lines() {
+                    let line = line.unwrap();
+                    let Some(state) = line.strip_prefix("data: {\"now_ms\":") else {
+                        continue;
+                    };
+                    let at: u64 = state.split(',').next().unwrap().parse().unwrap();
+                    if at >= now {
+                        gap = last.map(|last| at - last);
+                        break;
+                    }
+                    last = Some(at);
+                }
+                assert!(gap.is_some_and(|gap| gap > 500), "{gap:?}");
+            }
+        });
+    }
+
+    /// A stream that is replaced keeps its connection while its reader takes nothing.
+    #[test]
+    fn replaced_streams_leave_room_for_an_agent() {
+        const HOUR: Duration = Duration::from_secs(3_600);
+        Network::run(HOUR, |network| {
+            let old: Vec<_> = (0..8).map(|n| network.stream(n / 4)).collect();
+            network.wait_until_full();
+            let new = (0..8).map(|n| {
+                let new = network.stream(n / 4);
+                // An agent that connects anew each time gets in.
+                network.ingest();
+                new
+            });
+            let new: Vec<_> = new.collect();
+            wait_for_open(&old, 2);
+            wait_for_open(&new, 8);
+        });
+    }
+
+    #[test]
+    fn a_revoked_browser_loses_also_a_stream_that_waits() {
+        const HOUR: Duration = Duration::from_secs(3_600);
+        Network::run(HOUR, |network| {
+            let [waits, other] = [0, 1].map(|viewer| network.stream(viewer));
+            network.wait_until_full();
+            // With four more the first one is replaced.
+            let mut own = vec![waits];
+            own.extend((0..4).map(|_| network.stream(0)));
+            network.runtime.block_on(network.hub.look());
+            wait_for_open(&own, 5);
+            network.revoke("First");
+            wait_for_open(&own, 0);
+            assert!(is_open(&other));
         });
     }
 }

@@ -6,17 +6,20 @@
 //! model servers. They would get the cookie.
 
 use super::Hub;
+use super::connection::Line;
+use super::stream::Events;
 use crate::fleet::write_facts;
 use crate::ingest::store;
-use crate::pairing::{Pairing, is_valid, is_viewer, node, pair, pair_viewer};
+use crate::pairing::{Pairing, hash, is_valid, node, pair, pair_viewer, viewer};
 use axum::Router;
 use axum::body::{Body, HttpBody};
 use axum::extract::rejection::PathRejection;
 use axum::extract::{Path, Request, State};
 use axum::http::StatusCode;
 use axum::http::header::{
-    AUTHORIZATION, CACHE_CONTROL, CONTENT_SECURITY_POLICY, CONTENT_TYPE, COOKIE, HOST, HeaderMap,
-    HeaderValue, ORIGIN, REFERRER_POLICY, SET_COOKIE, WWW_AUTHENTICATE, X_CONTENT_TYPE_OPTIONS,
+    AUTHORIZATION, CACHE_CONTROL, CONNECTION, CONTENT_SECURITY_POLICY, CONTENT_TYPE, COOKIE, HOST,
+    HeaderMap, HeaderValue, ORIGIN, REFERRER_POLICY, SET_COOKIE, WWW_AUTHENTICATE,
+    X_CONTENT_TYPE_OPTIONS,
 };
 use axum::middleware::{Next, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
@@ -108,12 +111,14 @@ pub struct Caller {
     pub hub: Arc<Hub>,
     pub local: SocketAddr,
     pub peer: SocketAddr,
+    pub line: Arc<Line>,
 }
 
 pub fn routes(caller: Caller) -> Router {
     let for_viewers = Router::new()
         .route("/v1/devices", get(devices))
         .route("/v1/devices/{id}", get(device))
+        .route("/v1/stream", get(stream))
         .route("/v1/pair/viewer", post(pair_browser));
     let html = async || file("text/html", include_str!("page.html"));
     let script = async || file("text/javascript", include_str!("page.js"));
@@ -249,10 +254,14 @@ async fn pair_browser(State(caller): State<Caller>, request: Request) -> Result<
     let Paired { token, name } = paired.await?;
     hub.log.write("viewer_paired");
     let mut answer = json(StatusCode::OK, &serde_json::json!({ "name": name }));
+    set_cookie(&mut answer, &token);
+    Ok(answer)
+}
+
+fn set_cookie(answer: &mut Response, token: &str) {
     let cookie = format!("t3th3r={token}; {COOKIE_RULES}");
     let cookie = cookie.parse().expect("a token has only plain letters");
     answer.headers_mut().insert(SET_COOKIE, cookie);
-    Ok(answer)
 }
 
 async fn use_code(
@@ -309,21 +318,85 @@ async fn device(
     Ok(json(StatusCode::OK, &OneDevice { now_ms, device }))
 }
 
+/// All machines with their newest readings, again each second
+///
+/// Server-sent events, as the HTML standard describes them. A browser reads them with `EventSource`.
+/// The answer begins with `retry: 1000` and the first event, and then one comes each second:
+///
+/// ```text
+/// data: {"now_ms":1800000000000,"hub_version":"0.1.0", and so on}
+/// ```
+///
+/// - `data` is the whole answer of `/v1/devices` on one line, a `Devices`. The event has no name and no
+///   ID, because nobody has to know the ones before.
+/// - **An event can wait in the network, and then its readings are older than they say.** A reader that
+///   is too slow falls behind more and more. For each event take your own clock at its arrival minus
+///   `now_ms`, and keep the lowest of these numbers since the connection began. What an event has more
+///   than the lowest is the time that it waited. Add that to every age, and also the time since the
+///   event arrived. The two clocks do not have to agree.
+/// - **On a very slow connection these ages are still too low,** because the event with the lowest number
+///   needed some time itself. That was at most the time from your request to the first event. If it was
+///   more than a few seconds, add it to every age too.
+/// - **If an event has waited more than 10 seconds, end this stream and open a new one.** Nothing waits
+///   in a new one. This also helps after somebody has set one of the two clocks.
+/// - **One browser can have 4 open streams, and one address 8.** One more ends the oldest one. That one
+///   gets a last event with the name `closed` and a `Problem`, unless its reader is too slow. If more
+///   than two streams of one address have to end within a second, only the last two are sure to get it.
+///   Do not connect again by yourself after `closed`, because that would end another stream. An
+///   `EventSource` connects again until you call `close()`.
+///
+///   ```text
+///   event: closed
+///   data: {"error":"too_many_streams"}
+///   ```
+/// - **A stream that ends without `closed`** has lost the hub, was revoked, had a reader that was too
+///   slow, or was one of more than two that had to end within a second. The hub ends every connection
+///   on which its system takes no more data for 30 seconds. On a Mac that also happened to a reader that
+///   took about 270 KB in 30 seconds. Connect again after a second. An `EventSource` does that by
+///   itself, and it gives up after an answer like 401. It does not say why, so ask `/v1/devices` then.
+#[cfg_attr(test, utoipa::path(
+    get,
+    path = "/v1/stream",
+    responses(
+        (status = 200, description = "Server-sent events. The first one comes at once",
+            body = String, content_type = "text/event-stream"),
+        (status = 401, description = "No token, or it is not valid", body = Problem),
+    ),
+))]
+async fn stream(State(caller): State<Caller>, headers: HeaderMap) -> Result<Response, Refusal> {
+    let token = viewer_token(&caller, &headers).await?;
+    let Caller {
+        hub, peer, line, ..
+    } = caller;
+    let events = Events::new(hub, hash(&token), peer.ip(), line);
+    // The connection ends with the stream, so that its place is free at once.
+    let kind = [(CONTENT_TYPE, "text/event-stream"), (CONNECTION, "close")];
+    let mut answer = (kind, Body::new(events)).into_response();
+    // A browser that comes back within 400 days never has to pair again.
+    if !headers.contains_key(AUTHORIZATION) {
+        set_cookie(&mut answer, &token);
+    }
+    Ok(answer)
+}
+
 /// What the hub knows now, if the caller may read it.
 async fn newest(caller: &Caller, headers: &HeaderMap) -> Result<Devices, Refusal> {
-    let Caller { hub, peer, .. } = caller;
+    viewer_token(caller, headers).await?;
+    let Caller { hub, .. } = caller;
+    let devices = hub.with_fleet(|fleet| fleet.devices(hub.now()));
+    devices.ok_or(FAULT)
+}
+
+/// The token with which the caller may read.
+async fn viewer_token(caller: &Caller, headers: &HeaderMap) -> Result<String, Refusal> {
     // The header wins over the cookie.
     let tokens = match headers.contains_key(AUTHORIZATION) {
         true => token(headers).into_iter().collect(),
         false => cookies(headers),
     };
-    let address = peer.ip();
-    let find = move |db: &mut _| is_viewer(db, &tokens, address);
-    if !hub.with_db(find).await? {
-        return Err(UNAUTHORIZED);
-    }
-    let devices = hub.with_fleet(|fleet| fleet.devices(hub.now()));
-    devices.ok_or(FAULT)
+    let address = caller.peer.ip();
+    let find = move |db: &mut _| viewer(db, tokens, address);
+    caller.hub.with_db(find).await?.ok_or(UNAUTHORIZED)
 }
 
 async fn ingest(State(caller): State<Caller>, request: Request) -> Result<Response, Refusal> {
@@ -493,6 +566,7 @@ mod tests {
                 hub: self.hub.clone(),
                 local: address,
                 peer: address,
+                line: Arc::default(),
             };
             (State(caller), request.unwrap())
         }
@@ -640,6 +714,7 @@ mod tests {
                 hub: test.hub.clone(),
                 local: ([100, 64, 0, 1], 7433).into(),
                 peer: ([100, 64, 0, last], 50_000).into(),
+                line: Arc::default(),
             }));
             test.runtime.block_on(app.call(request.unwrap())).unwrap()
         };
