@@ -552,9 +552,11 @@ mod tests {
             }
         }
 
-        /// What an agent does each second.
+        /// What an agent does each second, but on a new connection. It waits until the hub has ended
+        /// that one, so that its place is free again.
         fn ingest(&self) {
-            self.ask(&self.request("POST /v1/ingest", &self.machine, EXAMPLE));
+            let request = self.request("POST /v1/ingest", &self.machine, EXAMPLE);
+            read_to_end(self.ask(&request.replacen("Host", "Connection: close\r\nHost", 1)));
         }
 
         /// Takes the token of a browser away.
