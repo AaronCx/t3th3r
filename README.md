@@ -432,7 +432,7 @@ The controller key `PHPC` is only [an estimate of the heat of the chip](https://
 
 The agent opens one short private AppleSMC connection for this reading. It asks only for [fan count, actual speeds and maximum speeds](https://github.com/sebhildebrandt/macos-smc/blob/main/docs/smc-keys.md). It never lists keys, changes fan settings or requests additional privileges. The pass includes at most 44 metadata and data requests with no extra wait. The 100 ms freshness limit includes time asleep. A slower pass yields no reading. OS calls can take longer.
 
-A fan at full speed can run slightly above its rated maximum, so the agent accepts readings up to 10% over it. On a Mac without a fan the reading is missing. A changed count, an unknown layout, denied access or any invalid fan makes it `unavailable`.
+A fan at full speed can run slightly above its rated maximum, so the agent accepts readings up to 10% over it. On a Mac without a fan the reading is missing: the controller reports zero fans or has no key for the number of fans. A changed count, an unknown layout, denied access or any invalid fan makes it `unavailable`.
 
 #### Apple Silicon die temperature
 

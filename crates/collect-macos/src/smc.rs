@@ -14,6 +14,9 @@ use t3th3r_proto::v2::Reason;
 const INFO: u8 = 9;
 const READ: u8 = 5;
 const DATA: usize = 48;
+/// The result for a key that does not exist, kSMCKeyNotFound in
+/// https://github.com/beltex/SMCKit/blob/master/SMCKit/SMC.swift
+const NOT_FOUND: u8 = 132;
 
 // Field offsets in the AppleSMCKeysEndpoint message. Include *all* padding
 // in the backing array so no process memory can leak through a request.
@@ -22,15 +25,30 @@ struct Message([u8; 80]);
 
 type Exchange<'a> = dyn FnMut(&Message, &mut Message) -> Option<usize> + 'a;
 
+/// Why a key gave no value.
+#[derive(Debug, PartialEq)]
+enum Missing {
+    /// The controller says that it has no such key.
+    NoKey,
+    Failed,
+}
+
 impl Message {
-    fn send(&self, exchange: &mut Exchange<'_>) -> Option<Self> {
+    fn send(&self, exchange: &mut Exchange<'_>) -> Result<Self, Missing> {
         // An unwritten reply must not look like a successful zero-RPM read.
         let mut reply = Self([0xff; 80]);
-        let size = exchange(self, &mut reply)?;
+        let size = exchange(self, &mut reply).ok_or(Missing::Failed)?;
         // This layout returns no echoed key or command. Result and status
         // must both indicate success, in addition to transport success.
-        (size == size_of::<Self>() && reply.0[..4] == [0; 4] && reply.0[40..43] == [0; 3])
-            .then_some(reply)
+        if size != size_of::<Self>() || reply.0[..4] != [0; 4] || reply.0[41..43] != [0; 2] {
+            return Err(Missing::Failed);
+        }
+        match reply.0[40] {
+            0 => Ok(reply),
+            // Only the metadata request asks whether a key exists.
+            NOT_FOUND if self.0[42] == INFO => Err(Missing::NoKey),
+            _ => Err(Missing::Failed),
+        }
     }
 }
 
@@ -99,14 +117,17 @@ enum Field {
 }
 
 impl Field {
-    fn read(self, exchange: &mut Exchange<'_>) -> Option<[u8; 4]> {
+    fn read(self, exchange: &mut Exchange<'_>) -> Result<[u8; 4], Missing> {
         let (key, kind, size) = match self {
             Self::Count => (*b"FNum", *b"ui8 ", 1_u32),
             Self::Actual(n @ 0..=9) => ([b'F', b'0' + n, b'A', b'c'], *b"flt ", 4),
             Self::Maximum(n @ 0..=9) => ([b'F', b'0' + n, b'M', b'x'], *b"flt ", 4),
             Self::SystemPower => (*b"PSTR", *b"flt ", 4),
-            Self::Die(chip, n) => (**chip.die_sensors().get(n)?, *b"flt ", 4),
-            _ => return None,
+            Self::Die(chip, n) => {
+                let key = chip.die_sensors().get(n).ok_or(Missing::Failed)?;
+                (**key, *b"flt ", 4)
+            }
+            _ => return Err(Missing::Failed),
         };
 
         // FourCCs are big-endian numbers in a little-endian structure.
@@ -117,7 +138,7 @@ impl Field {
         if info.0[28..32] != size.to_le_bytes()
             || info.0[32..36] != u32::from_be_bytes(kind).to_le_bytes()
         {
-            return None;
+            return Err(Missing::Failed);
         }
         // Carry only size, type and attributes. The data reply has no
         // metadata. Reject different layouts instead of guessing a format.
@@ -125,25 +146,29 @@ impl Field {
         request.0[42] = READ;
         let data = request.send(exchange)?;
         if data.0[28..37] != [0; 9] {
-            return None;
+            return Err(Missing::Failed);
         }
-        data.0[DATA..DATA + 4].try_into().ok()
+        data.0[DATA..DATA + 4]
+            .try_into()
+            .map_err(|_| Missing::Failed)
     }
 }
 
-/// None on a Mac without a fan, which has no maximum.
+/// None on a Mac without a fan, which has no maximum. Its controller reports
+/// zero fans or has no key for the count.
 fn maximum_rpm(exchange: &mut Exchange<'_>) -> Result<Option<u64>, Reason> {
-    let [count, ..] = Field::Count.read(exchange).ok_or(Reason::READ_FAILED)?;
-    if count == 0 {
-        return Ok(None);
-    }
+    let count = match Field::Count.read(exchange) {
+        Ok([0, ..]) | Err(Missing::NoKey) => return Ok(None),
+        Ok([count, ..]) => count,
+        Err(Missing::Failed) => return Err(Reason::READ_FAILED),
+    };
     // One decimal index per fan.
     if count > 10 {
         return Err(Reason::OUT_OF_RANGE);
     }
     let mut peak = 0.0_f32;
     for n in 0..count {
-        let mut read = |field: Field| field.read(exchange).ok_or(Reason::INCOMPLETE);
+        let mut read = |field: Field| field.read(exchange).map_err(|_| Reason::INCOMPLETE);
         let max = f32::from_le_bytes(read(Field::Maximum(n))?);
         let actual = f32::from_le_bytes(read(Field::Actual(n))?);
         // An outer sanity bound also catches a malformed advertised maximum.
@@ -159,7 +184,7 @@ fn maximum_rpm(exchange: &mut Exchange<'_>) -> Result<Option<u64>, Reason> {
         peak = peak.max(actual);
     }
     match Field::Count.read(exchange) {
-        Some([last, ..]) if last == count => Ok(Some(peak.round() as u64)),
+        Ok([last, ..]) if last == count => Ok(Some(peak.round() as u64)),
         _ => Err(Reason::INCOMPLETE),
     }
 }
@@ -170,7 +195,7 @@ fn maximum_rpm(exchange: &mut Exchange<'_>) -> Result<Option<u64>, Reason> {
 fn system_watts(exchange: &mut Exchange<'_>) -> Result<f64, Reason> {
     let watts = Field::SystemPower
         .read(exchange)
-        .ok_or(Reason::READ_FAILED)?;
+        .map_err(|_| Reason::READ_FAILED)?;
     let watts = f32::from_le_bytes(watts);
     (0.01..=2000.0)
         .contains(&watts)
@@ -182,7 +207,7 @@ fn hottest_die(chip: Chip, exchange: &mut Exchange<'_>) -> Result<f64, Reason> {
     let mut peak = 0.0_f32;
     for n in 0..chip.die_sensors().len() {
         let sensor = Field::Die(chip, n).read(exchange);
-        let celsius = f32::from_le_bytes(sensor.ok_or(Reason::INCOMPLETE)?);
+        let celsius = f32::from_le_bytes(sensor.map_err(|_| Reason::INCOMPLETE)?);
         // A sensor reads exactly zero while its part of the chip has no power.
         // Any other value outside the exported range could hide the peak.
         if celsius != 0.0 && !(0.1..=200.0).contains(&celsius) {
