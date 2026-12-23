@@ -7,7 +7,7 @@ use std::time::Duration;
 
 /// Step 1 makes version 1 out of an empty file, step 2 makes version 2, and so on. Never change a
 /// step that was in use.
-const STEPS: [&str; 1] = [include_str!("schema-1.sql")];
+const STEPS: [&str; 2] = [include_str!("schema-1.sql"), include_str!("schema-2.sql")];
 
 #[derive(Debug)]
 pub enum OpenError {
@@ -105,6 +105,14 @@ pub fn delete_old(db: &Connection, now_unix_ms: u64) -> rusqlite::Result<()> {
         db.execute(&delete, [now - days * 86_400])?;
     }
     Ok(())
+}
+
+/// A database for a test that needs no file.
+#[cfg(test)]
+pub(crate) fn in_memory() -> Connection {
+    let mut db = Connection::open_in_memory().unwrap();
+    migrate(&mut db, &STEPS).unwrap();
+    db
 }
 
 #[cfg(test)]

@@ -1,0 +1,535 @@
+{
+  "now_ms": 1800010000000,
+  "hub_version": "0.1.0",
+  "machines": {
+    "online": 2,
+    "stale": 0,
+    "offline": 1,
+    "paused": 0
+  },
+  "totals": {
+    "power": {
+      "value": 204.06,
+      "unit": "watts",
+      "status": "estimated",
+      "age_ms": 1800,
+      "sources": [
+        "macos_smc",
+        "windows_nvml",
+        "windows_pdh"
+      ],
+      "machines": 2
+    },
+    "cpu_cores": {
+      "value": 20,
+      "unit": "count",
+      "status": "measured",
+      "sources": [
+        "macos_sysctl",
+        "windows_system_info"
+      ],
+      "machines": 2
+    },
+    "apple_gpu_cores": {
+      "value": 20,
+      "unit": "count",
+      "status": "measured",
+      "sources": [
+        "macos_ioregistry"
+      ],
+      "machines": 1
+    },
+    "other_gpus": {
+      "value": 2,
+      "unit": "count",
+      "status": "measured",
+      "sources": [
+        "windows_d3dkmt"
+      ],
+      "machines": 1
+    },
+    "vram": {
+      "value": 8589934592,
+      "unit": "bytes",
+      "status": "measured",
+      "sources": [
+        "windows_d3dkmt"
+      ],
+      "machines": 1
+    },
+    "memory": {
+      "value": 85899341824,
+      "unit": "bytes",
+      "status": "measured",
+      "sources": [
+        "macos_sysctl",
+        "windows_memory"
+      ],
+      "machines": 2
+    }
+  },
+  "devices": [
+    {
+      "id": "00000000000000000000000000000001",
+      "name": "Example Mac",
+      "state": "online",
+      "last_seen_ms": 1800009999400,
+      "problems": [],
+      "agent_version": "0.1.0",
+      "platform": "macos",
+      "facts": {
+        "os_version": {
+          "value": "27.0",
+          "source": "macos_sysctl"
+        },
+        "model": {
+          "value": "Example Mac",
+          "source": "macos_sysctl"
+        },
+        "cpu_name": {
+          "value": "Example Chip",
+          "source": "macos_sysctl"
+        },
+        "form_factor": {
+          "value": "laptop",
+          "source": "macos_ioregistry"
+        }
+      },
+      "metrics": {
+        "ane_power": {
+          "status": "estimated",
+          "value": 0.0,
+          "unit": "watts",
+          "source": "macos_ioreport",
+          "age_ms": 612
+        },
+        "chip_power": {
+          "status": "estimated",
+          "value": 9.25,
+          "unit": "watts",
+          "source": "macos_ioreport",
+          "age_ms": 612
+        },
+        "cpu_logical_cores": {
+          "status": "measured",
+          "value": 12,
+          "unit": "count",
+          "source": "macos_sysctl"
+        },
+        "cpu_physical_cores": {
+          "status": "measured",
+          "value": 12,
+          "unit": "count",
+          "source": "macos_sysctl"
+        },
+        "cpu_power": {
+          "status": "estimated",
+          "value": 4.1,
+          "unit": "watts",
+          "source": "macos_ioreport",
+          "age_ms": 612
+        },
+        "cpu_usage": {
+          "status": "measured",
+          "value": 12.35,
+          "unit": "percent",
+          "source": "mach_cpu",
+          "age_ms": 612
+        },
+        "die_temperature": {
+          "status": "measured",
+          "value": 51.3,
+          "unit": "celsius",
+          "source": "macos_smc",
+          "age_ms": 600
+        },
+        "gpu_count": {
+          "status": "measured",
+          "value": 1,
+          "unit": "count",
+          "source": "macos_ioregistry"
+        },
+        "gpu_wired_limit": {
+          "status": "unavailable",
+          "reason": "system_default",
+          "unit": "bytes",
+          "source": "macos_sysctl"
+        },
+        "memory_pressure": {
+          "status": "measured",
+          "value": 0,
+          "unit": "level",
+          "source": "macos_sysctl",
+          "age_ms": 600
+        },
+        "memory_total": {
+          "status": "measured",
+          "value": 51539607552,
+          "unit": "bytes",
+          "source": "macos_sysctl"
+        },
+        "memory_used": {
+          "status": "estimated",
+          "value": 32212254720,
+          "unit": "bytes",
+          "source": "mach_vm",
+          "age_ms": 600
+        },
+        "swap_used": {
+          "status": "measured",
+          "value": 0,
+          "unit": "bytes",
+          "source": "macos_sysctl",
+          "age_ms": 600
+        },
+        "system_fan_speed": {
+          "status": "unavailable",
+          "reason": "not_present",
+          "unit": "rpm",
+          "source": "macos_smc",
+          "age_ms": 600
+        },
+        "system_power": {
+          "status": "measured",
+          "value": 18.5,
+          "unit": "watts",
+          "source": "macos_smc",
+          "age_ms": 600
+        },
+        "thermal_state": {
+          "status": "measured",
+          "value": 1,
+          "unit": "level",
+          "source": "macos_process_info",
+          "age_ms": 600
+        },
+        "uptime": {
+          "status": "measured",
+          "value": 90000,
+          "unit": "seconds",
+          "source": "macos_process_info",
+          "age_ms": 600
+        }
+      },
+      "gpus": [
+        {
+          "key": "apple",
+          "name": {
+            "value": "Example GPU",
+            "source": "macos_ioregistry"
+          },
+          "metrics": {
+            "active_residency": {
+              "status": "measured",
+              "value": 100.0,
+              "unit": "percent",
+              "source": "macos_ioreport",
+              "age_ms": 612
+            },
+            "core_power": {
+              "status": "estimated",
+              "value": 0.3,
+              "unit": "watts",
+              "source": "macos_ioreport",
+              "age_ms": 612
+            },
+            "cores": {
+              "status": "measured",
+              "value": 20,
+              "unit": "count",
+              "source": "macos_ioregistry"
+            }
+          }
+        }
+      ],
+      "main_gpu": "apple",
+      "power": {
+        "value": 18.5,
+        "unit": "watts",
+        "status": "measured",
+        "age_ms": 600,
+        "sources": [
+          "macos_smc"
+        ],
+        "scope": "machine"
+      }
+    },
+    {
+      "id": "00000000000000000000000000000002",
+      "name": "Example PC",
+      "state": "online",
+      "last_seen_ms": 1800009999200,
+      "problems": [
+        "wrong_clock"
+      ],
+      "agent_version": "0.1.0",
+      "platform": "windows",
+      "facts": {
+        "os_version": {
+          "value": "10.0.22000",
+          "source": "windows_system_info"
+        },
+        "model": null,
+        "cpu_name": {
+          "value": "Example CPU",
+          "source": "windows_registry"
+        },
+        "form_factor": {
+          "value": "desktop",
+          "source": "windows_power"
+        }
+      },
+      "metrics": {
+        "cpu_logical_cores": {
+          "status": "measured",
+          "value": 16,
+          "unit": "count",
+          "source": "windows_system_info"
+        },
+        "cpu_physical_cores": {
+          "status": "measured",
+          "value": 8,
+          "unit": "count",
+          "source": "windows_system_info"
+        },
+        "cpu_power": {
+          "status": "unavailable",
+          "reason": "no_window",
+          "unit": "watts",
+          "source": "windows_pdh",
+          "age_ms": 800
+        },
+        "cpu_usage": {
+          "status": "measured",
+          "value": 93.46,
+          "unit": "percent",
+          "source": "windows_pdh",
+          "age_ms": 812,
+          "high": true
+        },
+        "gpu_count": {
+          "status": "measured",
+          "value": 2,
+          "unit": "count",
+          "source": "windows_d3dkmt"
+        },
+        "memory_total": {
+          "status": "measured",
+          "value": 34359734272,
+          "unit": "bytes",
+          "source": "windows_memory"
+        },
+        "memory_used": {
+          "status": "measured",
+          "value": 17179869184,
+          "unit": "bytes",
+          "source": "windows_memory",
+          "age_ms": 800
+        },
+        "page_file_used": {
+          "status": "measured",
+          "value": 0,
+          "unit": "bytes",
+          "source": "windows_page_file",
+          "age_ms": 800
+        },
+        "processor_power": {
+          "status": "estimated",
+          "value": 65.43,
+          "unit": "watts",
+          "source": "windows_pdh",
+          "age_ms": 812
+        },
+        "uptime": {
+          "status": "measured",
+          "value": 7200,
+          "unit": "seconds",
+          "source": "windows_tick_count",
+          "age_ms": 800
+        }
+      },
+      "gpus": [
+        {
+          "key": "0000:00:02.0",
+          "name": null,
+          "metrics": {
+            "busiest_engine_usage": {
+              "status": "measured",
+              "value": 0.0,
+              "unit": "percent",
+              "source": "windows_pdh",
+              "age_ms": 812
+            },
+            "fan_speed": {
+              "status": "unavailable",
+              "reason": "not_present",
+              "unit": "rpm",
+              "source": "windows_d3dkmt",
+              "age_ms": 800
+            },
+            "temperature": {
+              "status": "unavailable",
+              "reason": "not_present",
+              "unit": "celsius",
+              "source": "windows_d3dkmt",
+              "age_ms": 800
+            },
+            "vram_total": {
+              "status": "measured",
+              "value": 0,
+              "unit": "bytes",
+              "source": "windows_d3dkmt"
+            },
+            "vram_used": {
+              "status": "measured",
+              "value": 0,
+              "unit": "bytes",
+              "source": "windows_pdh",
+              "age_ms": 800
+            }
+          }
+        },
+        {
+          "key": "0000:01:00.0",
+          "name": {
+            "value": "Example GPU",
+            "source": "windows_d3dkmt"
+          },
+          "metrics": {
+            "board_power": {
+              "status": "measured",
+              "value": 120.13,
+              "unit": "watts",
+              "source": "windows_nvml",
+              "age_ms": 1800
+            },
+            "busiest_engine_usage": {
+              "status": "measured",
+              "value": 98.7,
+              "unit": "percent",
+              "source": "windows_pdh",
+              "age_ms": 812
+            },
+            "fan_speed": {
+              "status": "measured",
+              "value": 1200,
+              "unit": "rpm",
+              "source": "windows_d3dkmt",
+              "age_ms": 800
+            },
+            "temperature": {
+              "status": "measured",
+              "value": 65.7,
+              "unit": "celsius",
+              "source": "windows_d3dkmt",
+              "age_ms": 800
+            },
+            "vram_total": {
+              "status": "measured",
+              "value": 8589934592,
+              "unit": "bytes",
+              "source": "windows_d3dkmt"
+            },
+            "vram_used": {
+              "status": "measured",
+              "value": 5368709120,
+              "unit": "bytes",
+              "source": "windows_pdh",
+              "age_ms": 800
+            }
+          }
+        }
+      ],
+      "main_gpu": "0000:01:00.0",
+      "power": {
+        "value": 185.56,
+        "unit": "watts",
+        "status": "estimated",
+        "age_ms": 1800,
+        "sources": [
+          "windows_nvml",
+          "windows_pdh"
+        ],
+        "scope": "processor_and_gpus"
+      }
+    },
+    {
+      "id": "00000000000000000000000000000003",
+      "name": "Example Laptop",
+      "state": "offline",
+      "last_seen_ms": 1800006800000,
+      "problems": [],
+      "agent_version": "0.1.0",
+      "platform": "macos",
+      "facts": {
+        "os_version": {
+          "value": "27.0",
+          "source": "macos_sysctl"
+        },
+        "model": {
+          "value": "Example Mac",
+          "source": "macos_sysctl"
+        },
+        "cpu_name": {
+          "value": "Example Chip",
+          "source": "macos_sysctl"
+        },
+        "form_factor": {
+          "value": "laptop",
+          "source": "macos_ioregistry"
+        }
+      },
+      "metrics": {
+        "cpu_logical_cores": {
+          "status": "measured",
+          "value": 12,
+          "unit": "count",
+          "source": "macos_sysctl"
+        },
+        "cpu_physical_cores": {
+          "status": "measured",
+          "value": 12,
+          "unit": "count",
+          "source": "macos_sysctl"
+        },
+        "gpu_count": {
+          "status": "measured",
+          "value": 1,
+          "unit": "count",
+          "source": "macos_ioregistry"
+        },
+        "gpu_wired_limit": {
+          "status": "unavailable",
+          "reason": "system_default",
+          "unit": "bytes",
+          "source": "macos_sysctl"
+        },
+        "memory_total": {
+          "status": "measured",
+          "value": 51539607552,
+          "unit": "bytes",
+          "source": "macos_sysctl"
+        }
+      },
+      "gpus": [
+        {
+          "key": "apple",
+          "name": {
+            "value": "Example GPU",
+            "source": "macos_ioregistry"
+          },
+          "metrics": {
+            "cores": {
+              "status": "measured",
+              "value": 20,
+              "unit": "count",
+              "source": "macos_ioregistry"
+            }
+          }
+        }
+      ],
+      "main_gpu": "apple",
+      "power": null
+    }
+  ]
+}

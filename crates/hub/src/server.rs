@@ -4,6 +4,7 @@ mod log;
 mod routes;
 
 use crate::database::{delete_old, set_port};
+use crate::fleet::{Fleet, Now, known};
 use hyper::server::conn::http1;
 use hyper_util::rt::{TokioIo, TokioTimer};
 use hyper_util::service::TowerToHyperService;
@@ -14,7 +15,8 @@ use std::collections::hash_map::Entry;
 use std::convert::Infallible;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddrV4};
-use std::sync::{Arc, Mutex};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 use t3th3r_proto::v2::unix_ms;
 use tokio::net::TcpListener;
@@ -42,11 +44,12 @@ pub enum StartError {
     Network(io::Error),
 }
 
-/// Runs the hub until the process ends. The caller holds the lock of the hub, and `log` gets every
-/// line without its time.
+/// Runs the hub until the process ends. The caller holds the lock of the hub. `boot_ms` is the time
+/// since the computer started, with sleep, and `log` gets every line without its time.
 pub fn run(
     db: Connection,
     listen: Listen,
+    boot_ms: impl Fn() -> u64 + Send + Sync + 'static,
     log: impl Fn(&str) + Send + Sync + 'static,
 ) -> Result<Infallible, StartError> {
     // One thread for the network. The calls to the database block, so they get their own.
@@ -54,19 +57,17 @@ pub fn run(
         .enable_all()
         .build()
         .map_err(StartError::Network)?;
-    runtime.block_on(serve(db, listen, log))
+    runtime.block_on(serve(db, listen, boot_ms, log))
 }
 
 /// The same for a caller with its own runtime.
 pub async fn serve(
     db: Connection,
     listen: Listen,
+    boot_ms: impl Fn() -> u64 + Send + Sync + 'static,
     log: impl Fn(&str) + Send + Sync + 'static,
 ) -> Result<Infallible, StartError> {
-    let hub = Arc::new(Hub {
-        db: Arc::new(tokio::sync::Mutex::new(db)),
-        log: Log::new(log),
-    });
+    let hub = Arc::new(Hub::new(db, boot_ms, log));
     let (fixed, tailscale) = match listen {
         Listen::Standard { port, tailscale } => {
             let local = SocketAddrV4::new(Ipv4Addr::LOCALHOST, port);
@@ -86,6 +87,8 @@ pub async fn serve(
     hub.with_db(move |db| set_port(db, port))
         .await
         .map_err(StartError::Database)?;
+    // Before the first connection, so that no sample comes too early.
+    hub.look().await;
 
     let (version, pid) = (env!("CARGO_PKG_VERSION"), std::process::id());
     hub.log
@@ -113,16 +116,70 @@ pub async fn serve(
         {
             hub.log_address(port, !following.open.is_empty());
         }
+        hub.look().await;
     }
 }
 
 struct Hub {
     /// One connection for everything, so there is one call at a time.
     db: Arc<tokio::sync::Mutex<Connection>>,
+    /// Only for `with_fleet`.
+    fleet: Mutex<Fleet>,
+    boot_ms: Box<dyn Fn() -> u64 + Send + Sync>,
     log: Log,
 }
 
 impl Hub {
+    fn new(
+        db: Connection,
+        boot_ms: impl Fn() -> u64 + Send + Sync + 'static,
+        log: impl Fn(&str) + Send + Sync + 'static,
+    ) -> Self {
+        let now = Now {
+            unix_ms: unix_ms(),
+            boot_ms: boot_ms(),
+        };
+        Self {
+            db: Arc::new(tokio::sync::Mutex::new(db)),
+            fleet: Mutex::new(Fleet::new(now)),
+            boot_ms: Box::new(boot_ms),
+            log: Log::new(log),
+        }
+    }
+
+    fn now(&self) -> Now {
+        Now {
+            unix_ms: unix_ms(),
+            boot_ms: (self.boot_ms)(),
+        }
+    }
+
+    /// A fault in there ends here, because it must not stop the storing. Then there is no answer.
+    fn with_fleet<T>(&self, work: impl FnOnce(&mut Fleet) -> T) -> Option<T> {
+        let mut fleet = self.fleet.lock().unwrap_or_else(PoisonError::into_inner);
+        let done = catch_unwind(AssertUnwindSafe(|| work(&mut fleet)));
+        if done.is_err() {
+            let line = "error Could not keep the newest readings.";
+            self.log.count(line, 1, Instant::now());
+        }
+        done.ok()
+    }
+
+    /// Looks which machines are paired.
+    async fn look(self: &Arc<Self>) {
+        let hub = self.clone();
+        self.with_db(move |db| hub.look_in(db)).await;
+    }
+
+    fn look_in(&self, db: &Connection) {
+        match known(db) {
+            Ok(known) => {
+                self.with_fleet(|fleet| fleet.look(self.now(), known));
+            }
+            Err(_) => self.log_failure(),
+        }
+    }
+
     /// A call that has begun always finishes, also if nobody waits for it any more.
     async fn with_db<T: Send + 'static>(
         &self,
@@ -327,10 +384,7 @@ mod tests {
             .unwrap();
         runtime.block_on(async {
             let db = Connection::open_in_memory().unwrap();
-            let hub = Arc::new(Hub {
-                db: Arc::new(tokio::sync::Mutex::new(db)),
-                log: Log::new(|_| ()),
-            });
+            let hub = Arc::new(Hub::new(db, || 0, |_| ()));
             let local = Ipv4Addr::LOCALHOST;
             let free = std::net::TcpListener::bind((local, 0)).unwrap();
             let port = free.local_addr().unwrap().port();

@@ -1,7 +1,7 @@
 use serde_json::{Value, json};
 use t3th3r_proto::v2::{
-    GpuMetrics, Ingest, MAX_WHOLE, Metrics, PairRequest, Paired, Problem, ReadError, Reading,
-    Snapshot, Status, Stored, Unit, WITHOUT_HISTORY,
+    Entry, GpuMetrics, Ingest, MAX_WHOLE, Metrics, PairRequest, Paired, Platform, Problem,
+    ReadError, Reading, Snapshot, Status, Stored, Unit, WITHOUT_HISTORY,
 };
 
 /// The example of the bucket rules: a start, a pause of 30 seconds and a sleep of 10 minutes.
@@ -169,6 +169,41 @@ fn readings_are_the_values_that_have_a_history() {
 }
 
 #[test]
+fn entries_are_all_readings_with_their_times_and_reasons() {
+    let snapshot = include_str!("fixtures/snapshot-v2-windows.json");
+    let json: Value = serde_json::from_str(snapshot).unwrap();
+    let snapshot = Snapshot::read(snapshot.as_bytes()).unwrap();
+    let check = |entries: Vec<Entry>, metrics: &Value| {
+        assert_eq!(entries.len(), metrics.as_object().unwrap().len());
+        for one in entries {
+            let mut expected = metrics[one.metric].clone();
+            expected
+                .as_object_mut()
+                .unwrap()
+                .remove("window_start_unix_ms");
+            let mut found = json!({"source": one.source, "unit": one.unit});
+            match one.value {
+                Ok((status, value)) => {
+                    found["status"] = json!(status);
+                    found["value"] = json!(value);
+                    found["observed_at_unix_ms"] = json!(one.at_unix_ms);
+                }
+                Err(reason) => {
+                    found["status"] = json!("unavailable");
+                    found["reason"] = json!(reason);
+                    found["attempted_at_unix_ms"] = json!(one.at_unix_ms);
+                }
+            }
+            assert_eq!(found, expected, "{}", one.metric);
+        }
+    };
+    check(snapshot.metrics.entries(), &json["metrics"]);
+    for (index, gpu) in snapshot.gpus.iter().enumerate() {
+        check(gpu.metrics.entries(), &json["gpus"][index]["metrics"]);
+    }
+}
+
+#[test]
 fn metrics_without_a_history_are_in_the_table() {
     for name in WITHOUT_HISTORY {
         let tables = [Metrics::NAMES, GpuMetrics::NAMES];
@@ -182,6 +217,7 @@ fn metrics_without_a_history_are_in_the_table() {
 fn closed_texts_are_the_same_as_in_json() {
     assert_eq!(json!(Unit::Celsius), Unit::Celsius.to_string());
     assert_eq!(json!(Status::Estimated), Status::Estimated.to_string());
+    assert_eq!(json!(Platform::Macos), Platform::Macos.to_string());
     assert_eq!(MAX_WHOLE, 9_007_199_254_740_991);
 }
 

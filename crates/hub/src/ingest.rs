@@ -9,9 +9,9 @@ const MAX_AGE_MS: i64 = 7 * 86_400_000;
 // The limits of one machine, so that a stolen token cannot fill the disk. Normal are about 69,000
 // buckets in 8 days and 15 series.
 const MAX_BUCKETS: i64 = 150_000;
-const MAX_SERIES: usize = 200;
+pub(crate) const MAX_SERIES: usize = 200;
 /// No reading is this large. Below it, not even all buckets of a machine add up to infinity.
-const MAX_NUMBER: f64 = 1e300;
+pub(crate) const MAX_NUMBER: f64 = 1e300;
 
 /// What one request had and the hub did not store.
 #[derive(Debug, Default, PartialEq)]

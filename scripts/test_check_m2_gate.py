@@ -176,14 +176,14 @@ class Fleet:
     def command(self, name, command, seconds):
         self.log.append({"at": utc(seconds), "machine": name, "command": command})
 
-    def store(self):
-        """Writes a new database with everything that the machines have made, like the hub does it."""
+    def store(self, version=len(schema())):
+        """Writes a new database with everything that the machines have made, like the hub of this version does it."""
         self.database.unlink(missing_ok=True)
         with closing(sqlite3.connect(self.database)) as db:
             db.execute("PRAGMA synchronous = OFF")
-            for step in schema():
+            for step in schema()[:version]:
                 db.executescript(step)
-            db.execute(f"PRAGMA user_version = {len(schema())}")
+            db.execute(f"PRAGMA user_version = {version}")
             series, values = {}, defaultdict(int)
             for node, machine in enumerate(self.machines, 1):
                 db.execute("INSERT INTO nodes(id, node_id, name) VALUES (?, ?, ?)", (node, f"id {node}", machine.name))
@@ -968,23 +968,33 @@ class InputTests(GateCase):
         return file
 
     def test_the_script_knows_the_tables_of_the_hub(self):
-        """If this fails, the tables of the hub have changed. Look at every query of the script, then change SCHEMA and
+        """If this fails, the tables of the hub have changed. Look at every query of the script, then change SCHEMAS and
         the columns here."""
-        self.assertEqual(len(schema()), check.SCHEMA)
-        self.assertEqual(len(list(HUB.glob("schema-*.sql"))), check.SCHEMA)
+        self.assertEqual(len(schema()), max(check.SCHEMAS))
+        self.assertEqual(len(list(HUB.glob("schema-*.sql"))), max(check.SCHEMAS))
         with closing(sqlite3.connect(":memory:")) as db:
             for step in schema():
                 db.executescript(step)
             columns = {table: [row[1] for row in db.execute(f"PRAGMA table_info({table})")]
                        for table in ("nodes", "series", "buckets", "p10")}
         self.assertEqual(columns, {
-            "nodes": ["id", "node_id", "name"],
+            "nodes": ["id", "node_id", "name", "facts", "may_sleep"],
             "series": ["id", "node", "metric", "gpu", "source", "unit", "status"],
             "buckets": ["node", "run_id", "first_seq", "last_seq", "n", "t", "first_ms", "first_boot_ms",
                         "last_boot_ms", "first_awake_ms", "last_awake_ms", "max_step_ms", "max_wake_step_ms",
                         "paused_ms"],
             "p10": ["t", "series", "n", "sum", "lo", "hi"],
         })
+
+    def test_a_copy_from_an_older_hub_gives_the_same_result(self):
+        self.fleet.machine().until(2 * HOUR + 100)
+        outputs = []
+        for version in check.SCHEMAS:
+            self.fleet.store(version)
+            run, log = self.files()
+            outputs.append(self.script(self.fleet.database, run, "--pauses", log, *SHORT, now=at(2 * HOUR + 100)))
+        self.assertEqual(outputs[0][0], 0, outputs[0][1])
+        self.assertEqual(outputs, outputs[:1] * len(check.SCHEMAS))
 
     def test_the_example_of_the_hub_reads_the_same_here(self):
         """The rows of the first test in crates/hub/tests/storage.rs."""
@@ -1018,12 +1028,13 @@ class InputTests(GateCase):
         self.no_result("There is no database at this path.", self.fleet.folder, run)
         self.no_result("Could not read or copy the database.", self.write("text.db", "This is no database. " * 99), run)
         self.no_result("or the hub has not run yet", self.write("empty.db", ""), run)
-        for version, text in ((check.SCHEMA + 1, "The database has version"), (0, "has not run yet")):
+        newest = max(check.SCHEMAS)
+        for version, text in ((newest + 1, "The database has version"), (0, "has not run yet")):
             with closing(sqlite3.connect(database)) as db:
                 db.execute(f"PRAGMA user_version = {version}")
             self.no_result(text, database, run)
         with closing(sqlite3.connect(database)) as db:
-            db.execute(f"PRAGMA user_version = {check.SCHEMA}")
+            db.execute(f"PRAGMA user_version = {newest}")
             db.execute("DROP TABLE p10")
         self.no_result("Could not read or copy the database.", database, run)
 

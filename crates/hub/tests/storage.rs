@@ -741,6 +741,68 @@ fn a_connection_has_safe_settings_and_never_creates_a_file() {
     assert!(matches!(memory, Err(OpenError::NoWal)));
 }
 
+/// The hub of a machine that has run since version 1. Its first start with this one adds columns.
+#[test]
+fn a_database_of_version_1_keeps_all_its_rows() {
+    let mut hub = Hub::new("version 1");
+    let file = hub.folder.join("old.db");
+    let mut old = Connection::open(&file).unwrap();
+    old.execute_batch(include_str!("../src/schema-1.sql"))
+        .unwrap();
+    old.execute_batch(
+        "INSERT INTO settings VALUES ('port', '7433');
+         INSERT INTO nodes(id, node_id, name) VALUES (1, 'a', 'First'), (2, 'b', 'Second');
+         INSERT INTO credentials(hash, role, node, address)
+           VALUES (x'01', 'machine', 1, '127.0.0.1'), (x'02', 'machine', 2, '100.64.0.2');
+         INSERT INTO pair_codes(hash, role, expires, wrong) VALUES (x'03', 'machine', 5, 1);
+         PRAGMA user_version = 1;",
+    )
+    .unwrap();
+    store(&mut old, FIRST, ARRIVED, &example()).unwrap();
+    let columns = [
+        ("settings", "name, value"),
+        ("nodes", "id, node_id, name"),
+        ("credentials", "hex(hash), role, node, address"),
+        ("pair_codes", "hex(hash), role, expires, wrong"),
+        ("series", "*"),
+        ("buckets", "*"),
+        ("p10", "*"),
+        ("p300", "*"),
+    ];
+    let all = |db: &Connection| {
+        columns.map(|(table, columns)| rows(db, &format!("SELECT {columns} FROM {table}")))
+    };
+    let before = all(&old);
+    assert!(before.iter().all(|rows| !rows.is_empty()));
+    // A command does not change it, only the hub.
+    assert!(matches!(open(&file), Err(OpenError::OtherVersion)));
+    drop(old);
+
+    hub.db = open_and_migrate(&file).unwrap();
+    assert_eq!(hub.rows("PRAGMA user_version"), ["2"]);
+    assert_eq!(all(&hub.db), before);
+    let new = "SELECT facts IS NULL, may_sleep FROM nodes";
+    assert_eq!(hub.rows(new), ["1 0", "1 0"]);
+    assert_eq!(hub.rows("SELECT name IS NULL FROM credentials"), ["1", "1"]);
+    let new = "SELECT name IS NULL, may_sleep FROM pair_codes";
+    assert_eq!(hub.rows(new), ["1 0"]);
+    // It goes on where it was: the same steps again, and then new ones.
+    assert_eq!(hub.store(&example()), 0);
+    assert_eq!(all(&hub.db), before);
+    let mut other = example();
+    other.live.run_id = "2".into();
+    assert_eq!(hub.store(&other), 0);
+    assert_eq!(hub.count("buckets"), 12);
+    // Its tables are those of a new database.
+    let schema = "SELECT type, name FROM sqlite_schema ORDER BY name";
+    let columns = "SELECT m.name, c.* FROM sqlite_schema m, pragma_table_xinfo(m.name) c
+                   WHERE m.type = 'table' ORDER BY m.name, c.cid";
+    let new = Hub::new("version 2");
+    for query in [schema, columns] {
+        assert_eq!(hub.rows(query), new.rows(query));
+    }
+}
+
 #[test]
 fn another_version_is_refused() {
     let hub = Hub::new("version");
@@ -748,13 +810,13 @@ fn another_version_is_refused() {
     let version = |version: u32| {
         hub.db.pragma_update(None, "user_version", version).unwrap();
     };
-    assert_eq!(hub.rows("PRAGMA user_version"), ["1"]);
+    assert_eq!(hub.rows("PRAGMA user_version"), ["2"]);
     let before = hub.rows("SELECT * FROM sqlite_schema");
-    version(2);
+    version(3);
     assert!(matches!(open(&file), Err(OpenError::OtherVersion)));
     let newer = open_and_migrate(&file);
     assert!(matches!(newer, Err(OpenError::OtherVersion)));
-    assert_eq!(hub.rows("PRAGMA user_version"), ["2"]);
+    assert_eq!(hub.rows("PRAGMA user_version"), ["3"]);
     assert_eq!(hub.rows("SELECT * FROM sqlite_schema"), before);
 
     // Only the hub itself may create the tables.
@@ -764,7 +826,7 @@ fn another_version_is_refused() {
     assert_eq!(fs::metadata(&empty).unwrap().len(), 0);
 
     // A second start changes nothing.
-    version(1);
+    version(2);
     drop(open_and_migrate(&file).unwrap());
     assert_eq!(hub.rows("SELECT * FROM sqlite_schema"), before);
 }

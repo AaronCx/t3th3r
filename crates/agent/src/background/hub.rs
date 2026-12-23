@@ -3,14 +3,14 @@
 use super::files::{Files, private_file};
 use super::log::Log;
 use super::{HUB, is_locked, own_files, start};
-use crate::net::own_tailscale;
+use crate::{NativeCollector, net::own_tailscale};
 use std::convert::Infallible;
 use std::io::ErrorKind;
 use std::net::{Ipv4Addr, SocketAddrV4};
 use t3th3r_hub::database::{self, Connection, OpenError, open_and_migrate};
 use t3th3r_hub::pairing;
 use t3th3r_hub::server::{self, Listen, StartError};
-use t3th3r_proto::v2::unix_ms;
+use t3th3r_proto::v2::{Collector, unix_ms};
 
 /// The port of a hub that gets no other one.
 const PORT: u16 = 7433;
@@ -48,8 +48,11 @@ fn serve(files: &Files, listen: Vec<SocketAddrV4>, log: Log) -> Result<Infallibl
     } else {
         Listen::Only(listen)
     };
+    // The collector only gives the time. Nobody opens it.
+    let clocks = || NativeCollector::default().clocks();
+    let boot_ms = move || clocks().expect("the system has clocks").boot_ms;
     let write = move |line: &str| log.write(line);
-    server::run(db, listen, write).map_err(|error| match error {
+    server::run(db, listen, boot_ms, write).map_err(|error| match error {
         StartError::Listen(address, error) => {
             let port = address.port();
             // The log must not hold an address, so the text has only the port.

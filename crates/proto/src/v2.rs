@@ -6,6 +6,7 @@
 //! t3th3r_proto::v2::Source("future".into());
 //! ```
 
+use crate::api;
 use serde::de::{Error, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::value::RawValue;
@@ -21,7 +22,7 @@ mod table;
 
 pub use ingest::{Agg, Bucket, Ingest, PairRequest, Paired, Problem, Status, Stored};
 pub use sampling::{Clocks, Collected, Collector, Held, Moment, Previous, SampleWindow};
-pub use table::{GpuMetrics, MAX_WHOLE, Metrics, Reading, WITHOUT_HISTORY, violations};
+pub use table::{Entry, GpuMetrics, MAX_WHOLE, Metrics, Reading, WITHOUT_HISTORY, violations};
 
 pub const VERSION: u32 = 2;
 
@@ -115,6 +116,13 @@ pub enum Platform {
     Macos,
     Windows,
     Linux,
+}
+
+/// The same text as in JSON.
+impl fmt::Display for Platform {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        self.serialize(f)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
@@ -241,6 +249,7 @@ pub enum Metric<T> {
 pub trait Number {
     fn is_finite(&self) -> bool;
     fn as_f64(&self) -> f64;
+    fn value(&self) -> api::Value;
 }
 
 impl Number for u64 {
@@ -252,6 +261,10 @@ impl Number for u64 {
     fn as_f64(&self) -> f64 {
         *self as f64
     }
+
+    fn value(&self) -> api::Value {
+        api::Value::Whole(*self)
+    }
 }
 
 impl Number for f64 {
@@ -261,6 +274,10 @@ impl Number for f64 {
 
     fn as_f64(&self) -> f64 {
         *self
+    }
+
+    fn value(&self) -> api::Value {
+        api::Value::Real(*self)
     }
 }
 
