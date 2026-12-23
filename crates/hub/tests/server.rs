@@ -1501,15 +1501,18 @@ fn a_slow_or_silent_caller_is_cut_off() {
             let mut client = hub.connect();
             client.stream.set_nonblocking(true).unwrap();
             let request = client.head("GET /page.js\nHost: HOST");
+            let mut rest = request.as_bytes();
             loop {
-                match client.stream.write(request.as_bytes()) {
+                match client.stream.write(rest) {
                     // The hub has stopped reading, too.
                     Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
                         assert!(start.elapsed() < Duration::from_secs(40));
                         thread::sleep(Duration::from_millis(100));
                     }
                     Err(_) => break,
-                    Ok(size) => assert_eq!(size, request.len()),
+                    // The system can take a part of a request, too.
+                    Ok(size) if size < rest.len() => rest = &rest[size..],
+                    Ok(_) => rest = request.as_bytes(),
                 }
             }
             took(30);
