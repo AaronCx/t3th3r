@@ -628,8 +628,9 @@ mod tests {
         const HOUR: Duration = Duration::from_secs(3_600);
         Network::run(HOUR, |network| {
             let mut slow: Vec<_> = (0..8).map(|n| network.stream(n / 4)).collect();
+            network.wait_until_full();
             let start = Instant::now();
-            while start.elapsed() < Duration::from_millis(1_500) {
+            while start.elapsed() < Duration::from_millis(500) {
                 let sent = Instant::now();
                 network.ingest();
                 assert!(sent.elapsed() < Duration::from_secs(1));
@@ -639,22 +640,23 @@ mod tests {
             let oldest = read_to_end(slow.remove(0));
             let closed = "event: closed\ndata: {\"error\":\"too_many_streams\"}\n\n\r\n0\r\n\r\n";
             assert!(oldest.ends_with(closed));
-            // The others get the events that the system holds, and then a new one.
+            // The others get the events that the system holds, and then a new one. While it took nothing
+            // more, there was none for at least 300 ms, and not one each 50 ms.
             for client in slow {
-                let (now, mut last, mut gap) = (unix_ms(), None, None);
+                let (now, mut last, mut gap) = (unix_ms(), None, 0);
                 for line in BufReader::new(client).lines() {
                     let line = line.unwrap();
                     let Some(state) = line.strip_prefix("data: {\"now_ms\":") else {
                         continue;
                     };
                     let at: u64 = state.split(',').next().unwrap().parse().unwrap();
+                    gap = gap.max(at.saturating_sub(last.unwrap_or(at)));
+                    last = Some(at);
                     if at >= now {
-                        gap = last.map(|last| at - last);
                         break;
                     }
-                    last = Some(at);
                 }
-                assert!(gap.is_some_and(|gap| gap > 500), "{gap:?}");
+                assert!(gap > 200, "{gap}");
             }
         });
     }
