@@ -3,7 +3,7 @@
 
 use crate::energy::{ChipEnergy, GpuEnergy};
 use crate::registry::{Object, Owned, is};
-use crate::report::{ELEMENT_BYTES, Timebase};
+use crate::report::{ELEMENT_BYTES, Span, Timebase};
 use crate::residency::{Frame, STATE_COUNT};
 
 mod chip;
@@ -14,6 +14,7 @@ use power::{EnergyInfo, EnergySource};
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::mem::MaybeUninit;
 use std::ptr::{self, NonNull};
+use t3th3r_proto::v2::Reason;
 
 #[cfg(test)]
 mod tests;
@@ -339,11 +340,12 @@ impl IoReport {
     }
 
     #[allow(deprecated)]
-    fn sample(&self, group: &Group) -> Option<(Owned, u64)> {
+    fn sample(&self, group: &Group) -> Option<(Owned, Span)> {
+        let begin = unsafe { libc::mach_absolute_time() };
         // SAFETY: The live subscription and its actual channels form a pair.
         let sample = unsafe { (self.samples)(group.subscription.0, group.channels.0, ptr::null()) };
-        let observed = unsafe { libc::mach_absolute_time() };
-        (!sample.is_null()).then(|| (Owned(sample), observed))
+        let end = unsafe { libc::mach_absolute_time() };
+        (!sample.is_null()).then(|| (Owned(sample), Span { begin, end }))
     }
 
     // SAFETY: The channel must belong to a sample held by the caller.
@@ -363,16 +365,17 @@ impl IoReport {
     }
 }
 
+/// None if a counter is missing.
 pub(crate) trait ReportSource {
-    fn residency(&self) -> Option<Frame>;
-    fn gpu_energy(&self) -> Option<GpuEnergy>;
+    fn residency(&self) -> Option<Result<Frame, Reason>>;
+    fn gpu_energy(&self) -> Option<Result<GpuEnergy, Reason>>;
     fn chip_energy(&self) -> Option<ChipEnergy>;
 }
 
 impl ReportSource for IoReport {
-    fn residency(&self) -> Option<Frame> {
+    fn residency(&self) -> Option<Result<Frame, Reason>> {
         let gpu = self.gpu.as_ref()?;
-        let (sample, observed) = self.sample(&gpu.group)?;
+        let (sample, read) = self.sample(&gpu.group)?;
         let channel = self.info.gpu_channel(&sample)?;
         // SAFETY: The channel stays live within the sample. Require the
         // expected shape and state count before indexing state names.
@@ -381,36 +384,36 @@ impl ReportSource for IoReport {
             if raw[16] != 2 || usize::try_from((gpu.states)(channel)).ok()? != STATE_COUNT {
                 return None;
             }
-            Frame::decode(
+            Some(Frame::decode(
                 &raw,
                 (self.unit)(channel),
                 self.timebase,
-                observed,
+                read,
                 |i, expected| matches_label((gpu.state_name)(channel, i as c_int), expected),
-            )
+            ))
         }
     }
 
-    fn gpu_energy(&self) -> Option<GpuEnergy> {
+    fn gpu_energy(&self) -> Option<Result<GpuEnergy, Reason>> {
         let energy = self.energy.as_ref()?;
-        let (sample, observed) = self.sample(&energy.group)?;
+        let (sample, read) = self.sample(&energy.group)?;
         let channel = energy.channel(&self.info, &sample)?;
         // SAFETY: Only the verified energy channel, while the sample is live.
         unsafe {
             let raw = self.data::<ELEMENT_BYTES>(channel)?;
-            GpuEnergy::decode(
+            Some(GpuEnergy::decode(
                 &raw,
                 (self.unit)(channel),
                 energy.identity,
                 self.timebase,
-                observed,
-            )
+                read,
+            ))
         }
     }
 
     fn chip_energy(&self) -> Option<ChipEnergy> {
         let chip = self.chip.as_ref()?;
-        let (sample, observed) = self.sample(&chip.group)?;
+        let (sample, read) = self.sample(&chip.group)?;
         let channels = chip.counters.find(&self.info, &sample)?;
         let mut raw = [[0; ELEMENT_BYTES]; 4];
         for (raw, channel) in raw.iter_mut().zip(channels) {
@@ -418,6 +421,6 @@ impl ReportSource for IoReport {
             *raw = unsafe { self.data(channel)? };
         }
         let ids = chip.counters.ids.map(|id| [chip.counters.driver, id]);
-        ChipEnergy::decode(&raw, ids, self.timebase, observed)
+        ChipEnergy::decode(&raw, ids, self.timebase, read.end)
     }
 }

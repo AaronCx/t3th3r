@@ -2,7 +2,7 @@
 //! Its timestamps describe counter publication, independent of the other rails.
 //! The counters of the performance controller have no timestamps.
 
-use crate::report::{ELEMENT_BYTES, Timebase, identity, word};
+use crate::report::{ELEMENT_BYTES, Span, Timebase, identity, word};
 use std::time::Duration;
 use t3th3r_proto::v2::Reason;
 
@@ -43,18 +43,19 @@ impl GpuEnergy {
         unit: u64,
         channel: [u64; 2],
         timebase: Timebase,
-        observed: u64,
-    ) -> Option<Self> {
-        let (layout, nanojoules) = total(raw, channel)?;
-        let published = word(raw, 24)?;
-        if unit != NANOJOULES || !timebase.recent(observed, published) {
-            return None;
+        read: Span,
+    ) -> Result<Self, Reason> {
+        let (layout, nanojoules) = total(raw, channel).ok_or(Reason::READ_FAILED)?;
+        let published = word(raw, 24).ok_or(Reason::READ_FAILED)?;
+        if unit != NANOJOULES {
+            return Err(Reason::READ_FAILED);
         }
-        Some(Self {
+        timebase.fresh(read, published)?;
+        Ok(Self {
             layout,
             timebase,
             published,
-            observed,
+            observed: read.end,
             nanojoules,
         })
     }
@@ -164,8 +165,16 @@ mod tests {
         data
     }
 
-    fn reading(at: u64, value: u64) -> GpuEnergy {
-        GpuEnergy::decode(&element(at, value), NANOJOULES, CHANNEL, CLOCK, at).unwrap()
+    fn at(time: u64) -> Span {
+        Span {
+            begin: time,
+            end: time,
+        }
+    }
+
+    fn reading(time: u64, value: u64) -> GpuEnergy {
+        let raw = element(time, value);
+        GpuEnergy::decode(&raw, NANOJOULES, CHANNEL, CLOCK, at(time)).unwrap()
     }
 
     #[test]
@@ -177,7 +186,7 @@ mod tests {
             NANOJOULES,
             CHANNEL,
             CLOCK,
-            2 * SECOND,
+            at(2 * SECOND),
         )
         .unwrap();
         assert_eq!(first.watts(&last), Ok((2.0, Duration::from_secs(1))));
@@ -196,8 +205,10 @@ mod tests {
 
     #[test]
     fn rejects_unpublished_late_and_out_of_range_intervals() {
-        let read =
-            |at, observed| GpuEnergy::decode(&element(at, 0), NANOJOULES, CHANNEL, CLOCK, observed);
+        let read = |time, observed| {
+            let raw = element(time, 0);
+            GpuEnergy::decode(&raw, NANOJOULES, CHANNEL, CLOCK, at(observed)).ok()
+        };
         assert!(read(0, 0).is_none());
         assert!(read(SECOND + 1, SECOND).is_none());
         assert!(read(SECOND, SECOND + 480_000).is_some());
@@ -219,10 +230,11 @@ mod tests {
     #[test]
     fn rejects_wrong_scale_shape_sentinels_or_identity() {
         let good = element(SECOND, 5);
-        let parse = |raw: &[u8]| GpuEnergy::decode(raw, NANOJOULES, CHANNEL, CLOCK, SECOND);
+        let parse =
+            |raw: &[u8]| GpuEnergy::decode(raw, NANOJOULES, CHANNEL, CLOCK, at(SECOND)).ok();
         assert!(parse(&good).is_some());
         for unit in [0, (3 << 56) | (124 << 32), NANOJOULES + 1] {
-            assert!(GpuEnergy::decode(&good, unit, CHANNEL, CLOCK, SECOND).is_none());
+            assert!(GpuEnergy::decode(&good, unit, CHANNEL, CLOCK, at(SECOND)).is_err());
         }
         for size in 1..=ELEMENT_BYTES {
             assert!(parse(&good[..ELEMENT_BYTES - size]).is_none());

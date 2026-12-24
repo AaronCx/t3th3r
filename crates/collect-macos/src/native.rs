@@ -121,11 +121,17 @@ struct Reading<T> {
 
 impl<T> Reading<T> {
     /// Take the time right after the read.
-    fn new(value: Option<T>, now: Option<Moment>) -> Self {
+    fn new(value: Result<T, Reason>, now: Option<Moment>) -> Self {
         Self {
-            value: value.zip(now).ok_or(Reason::READ_FAILED),
+            value: value.and_then(|value| Ok((value, now.ok_or(Reason::READ_FAILED)?))),
             at: now.map_or_else(unix_ms, |now| now.unix_ms),
         }
+    }
+
+    /// Whether the source gave nothing. A read that only took too long came from a good source.
+    #[cfg(target_arch = "aarch64")]
+    fn failed(&self) -> bool {
+        matches!(&self.value, Err(reason) if *reason != Reason::NO_WINDOW)
     }
 }
 
@@ -213,13 +219,16 @@ impl ReportRates {
         now: impl Fn() -> Option<Moment>,
     ) {
         let source = self.source(sample, open);
+        const FAILED: Reason = Reason::READ_FAILED;
         // Both energies one after the other, because one checks the other.
-        let energy = Reading::new(source.and_then(ReportSource::gpu_energy), now());
-        let chip = Reading::new(source.and_then(ReportSource::chip_energy), now());
-        let residency = Reading::new(source.and_then(ReportSource::residency), now());
-        let failed = energy.value.is_err()
-            || residency.value.is_err()
-            || (self.has_chip_counters && chip.value.is_err());
+        let energy = source.and_then(ReportSource::gpu_energy);
+        let energy = Reading::new(energy.unwrap_or(Err(FAILED)), now());
+        let chip = source.and_then(ReportSource::chip_energy);
+        let chip = Reading::new(chip.ok_or(FAILED), now());
+        let residency = source.and_then(ReportSource::residency);
+        let residency = Reading::new(residency.unwrap_or(Err(FAILED)), now());
+        let failed =
+            energy.failed() || residency.failed() || (self.has_chip_counters && chip.failed());
         self.session.report(sample, failed);
 
         let gpu_power = self.gpu_energy.rate(energy.value, |first, last, window| {
@@ -549,7 +558,8 @@ impl Collector for MacosCollector {
         let device = self.device.get_or_init(device_facts).clone();
         let mut metrics = Metrics::default();
         let host = HostPort::open();
-        let ticks = Reading::new(host.as_ref().and_then(HostPort::cpu_ticks), moment());
+        let ticks = host.as_ref().and_then(HostPort::cpu_ticks);
+        let ticks = Reading::new(ticks.ok_or(Reason::READ_FAILED), moment());
         metrics.cpu_usage = Some(cpu_usage(&mut self.cpu, ticks));
         #[cfg(target_arch = "aarch64")]
         let mut gpu = GpuMetrics::default();
@@ -637,7 +647,7 @@ impl Collector for MacosCollector {
 mod tests {
     use super::*;
     use crate::energy::NANOJOULES;
-    use crate::report::{ELEMENT_BYTES, Timebase};
+    use crate::report::{ELEMENT_BYTES, Span, Timebase};
     use crate::residency::STATE_COUNT;
     use std::cell::Cell;
     use std::rc::Rc;
@@ -667,13 +677,18 @@ mod tests {
     struct Synthetic {
         clock: Rc<Cell<u64>>,
         works: [bool; 3],
+        /// How long each read then waits for a processor before it can take the time.
+        waits_ms: u64,
     }
 
     impl Synthetic {
-        /// The time of the read in nanoseconds, or None for a part that is missing.
-        fn read(&self, part: usize) -> Option<u64> {
-            self.clock.set(self.clock.get() + 1);
-            self.works[part].then(|| (1_000 + self.clock.get()) * 1_000_000)
+        /// The times of the read in nanoseconds, or None for a part that is missing. The counters
+        /// are from its begin.
+        fn read(&self, part: usize) -> Option<Span> {
+            let at = self.clock.get() + 1;
+            self.clock.set(at + self.waits_ms);
+            let [begin, end] = [at, at + self.waits_ms].map(|ms| (1_000 + ms) * 1_000_000);
+            self.works[part].then_some(Span { begin, end })
         }
     }
 
@@ -690,21 +705,23 @@ mod tests {
 
     impl ReportSource for Synthetic {
         /// 2 W.
-        fn gpu_energy(&self) -> Option<GpuEnergy> {
-            let at = self.read(GPU_ENERGY)?;
-            GpuEnergy::decode(&element(at, at * 2), NANOJOULES, [0, 0], CLOCK, at)
+        fn gpu_energy(&self) -> Option<Result<GpuEnergy, Reason>> {
+            let read = self.read(GPU_ENERGY)?;
+            let raw = element(read.begin, read.begin * 2);
+            Some(GpuEnergy::decode(&raw, NANOJOULES, [0, 0], CLOCK, read))
         }
 
         /// CPU 5 W, GPU 2 W as above, Neural Engine off, package 9 W.
         fn chip_energy(&self) -> Option<ChipEnergy> {
-            let at = self.read(CHIP_ENERGY)?;
-            let raw = [5, 2, 0, 9].map(|watts| element(0, at * watts));
-            ChipEnergy::decode(&raw, [[0, 0]; 4], CLOCK, at)
+            let read = self.read(CHIP_ENERGY)?;
+            let raw = [5, 2, 0, 9].map(|watts| element(0, read.begin * watts));
+            ChipEnergy::decode(&raw, [[0, 0]; 4], CLOCK, read.end)
         }
 
         /// Half of the time in OFF, the other half in P1.
-        fn residency(&self) -> Option<Frame> {
-            let at = self.read(RESIDENCY)?;
+        fn residency(&self) -> Option<Result<Frame, Reason>> {
+            let read = self.read(RESIDENCY)?;
+            let at = read.begin;
             let mut raw = [0; ELEMENT_BYTES * STATE_COUNT];
             for (i, entry) in raw.chunks_mut(ELEMENT_BYTES).enumerate() {
                 entry[16] = 2;
@@ -716,7 +733,8 @@ mod tests {
                     entry[48..56].copy_from_slice(&(at / 2).to_le_bytes());
                 }
             }
-            Frame::decode(&raw, (1 << 56) | (1 << 48), CLOCK, at, |_, _| true)
+            let unit = (1 << 56) | (1 << 48);
+            Some(Frame::decode(&raw, unit, CLOCK, read, |_, _| true))
         }
     }
 
@@ -742,7 +760,13 @@ mod tests {
                     let (works, has_chip_counters) = open(second);
                     let source = works.map(|works| {
                         let clock = clock.clone();
-                        Box::new(Synthetic { clock, works }) as Box<dyn ReportSource>
+                        let waits_ms = 0;
+                        let source = Synthetic {
+                            clock,
+                            works,
+                            waits_ms,
+                        };
+                        Box::new(source) as Box<dyn ReportSource>
                     });
                     (source, has_chip_counters)
                 },
@@ -819,6 +843,7 @@ mod tests {
             let mut source = Some(Box::new(Synthetic {
                 clock: clock.clone(),
                 works: [true; 3],
+                waits_ms: 0,
             }) as Box<dyn ReportSource>);
             for second in 0..5 {
                 clock.set(second * 1_000);
@@ -860,6 +885,38 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Opening takes 0.2 s of computing. On a computer whose processors are all busy that can be
+    /// several seconds without a sample. So a wait for a processor must not lead to it.
+    #[test]
+    fn a_read_that_waits_for_a_processor_does_not_open_the_source_again() {
+        let mut rates = ReportRates::default();
+        let clock = Rc::new(Cell::new(0));
+        let (start, mut opened) = (Instant::now(), Vec::new());
+        for second in 0..200 {
+            clock.set(second * 1_000);
+            let (mut metrics, mut gpu) = Default::default();
+            let open = || {
+                opened.push(second);
+                let source = Synthetic {
+                    clock: clock.clone(),
+                    works: [true; 3],
+                    waits_ms: 50,
+                };
+                (Some(Box::new(source) as Box<dyn ReportSource>), true)
+            };
+            let now = || Some(time(clock.get()));
+            let sample = start + Duration::from_secs(second);
+            rates.collect(&mut metrics, &mut gpu, sample, open, now);
+            for reading in [gpu.core_power, gpu.active_residency] {
+                let Some(Metric::Unavailable { reason, .. }) = reading else {
+                    panic!("{second} {reading:?}");
+                };
+                assert_eq!(reason, Reason::NO_WINDOW, "{second}");
+            }
+        }
+        assert_eq!(opened, [0]);
     }
 
     #[test]
@@ -915,7 +972,7 @@ mod tests {
             );
             assert_eq!(opened, [0, 60, 180]);
         }
-        let no_ticks = Reading::new(None, Some(time(0)));
+        let no_ticks = Reading::new(Err(Reason::READ_FAILED), Some(time(0)));
         assert_eq!(
             Some(cpu_usage(&mut Previous::default(), no_ticks)),
             missing(Unit::Percent, Source::MACH_CPU, 1_000, Reason::READ_FAILED)
