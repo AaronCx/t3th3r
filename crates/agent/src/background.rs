@@ -398,7 +398,9 @@ mod tests {
         let result = sample(&files, &log, &mut collector, sending, now, wait);
         let problem = "The part that sends to the hub has stopped.";
         assert_eq!(result, Err(problem));
-        let lines = lines(&files);
+        let mut lines = lines(&files);
+        // On a slow computer this takes more than a minute of the invented clock.
+        lines.retain(|line| !line.starts_with("timing"));
         let [.., before, end] = &lines[..] else {
             panic!("{lines:?}");
         };
