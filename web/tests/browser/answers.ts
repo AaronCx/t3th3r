@@ -4,6 +4,8 @@ import type { components } from '../../src/api.d.ts';
 
 export type Devices = components['schemas']['Devices'];
 export type Device = components['schemas']['Device'];
+export type History = components['schemas']['History'];
+export type Series = components['schemas']['Series'];
 type Metric = components['schemas']['Metric'];
 
 const FILE = new URL('../../../crates/hub/tests/fixtures/devices.json', import.meta.url);
@@ -56,6 +58,31 @@ export function unread({ metrics, gpus }: Device) {
     }
   }
 }
+
+/** The same machines some milliseconds later. */
+export const later = (all: Devices, ms: number): Devices => ({
+  ...all,
+  now_ms: all.now_ms + ms,
+  devices: all.devices.map((device) => (device.state === 'online'
+    ? { ...device, last_seen_ms: device.last_seen_ms! + ms } : device)),
+});
+
+/** The past of the CPU usage of a Mac. Each point has its age in seconds and its value. */
+export const past = (...pieces: [age: number, value: number][][]): Series[] => [{
+  metric: 'cpu_usage', gpu: null, sources: ['mach_cpu'], unit: 'percent', status: 'measured',
+  pieces: pieces.map((piece) => piece.map(([age, value]) => [300 - age, value])),
+}];
+
+/** The graphs of a machine that had the longest texts below it. */
+export const flat = (gpu: string, source: string, watts: number): Series[] => {
+  const pieces = [Array.from({ length: 300 }, (_, index) => [index, 50])];
+  const measured = { unit: 'percent', status: 'measured', sources: [source], pieces };
+  return [
+    { ...measured, metric: 'cpu_usage', gpu: null },
+    { ...measured, metric: 'busiest_engine_usage', gpu },
+    { ...measured, metric: 'power', gpu: null, unit: 'watts', pieces: [pieces[0].map(([at]) => [at, watts])] },
+  ];
+};
 
 const LONG = 'Archive in the small room at the end of the hall, W';
 /** A name that is HTML, one that turns the line around, one without a place to break, and a wide one. */

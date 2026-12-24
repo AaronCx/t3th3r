@@ -455,11 +455,12 @@ test.describe('with a finger', () => {
 
   /** Buttons that a tap misses 22 px away from their middle. */
   const small = (all: Element[]): string[] => all.filter((one) => {
+    one.scrollIntoView({ block: 'center' });
     const { x, y, width, height } = one.getBoundingClientRect();
     const hits = ([dx, dy]: number[]) =>
       one.contains(document.elementFromPoint(x + width / 2 + dx, y + height / 2 + dy));
     return ![[-21.5, 0], [21.5, 0], [0, -21.5], [0, 21.5]].every(hits);
-  }).map(({ className }) => className);
+  }).map(({ className, textContent }) => className || textContent);
 
   test('every target has at least 44 px at every width', async ({ page, hub }) => {
     test.slow();

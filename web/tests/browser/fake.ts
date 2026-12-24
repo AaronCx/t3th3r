@@ -6,7 +6,7 @@ import { readFileSync } from 'node:fs';
 import { createServer, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { text } from 'node:stream/consumers';
-import { type Devices, nobody } from './answers.ts';
+import { type Devices, type History, nobody, type Series } from './answers.ts';
 
 const read = (file: string) => readFileSync(new URL(`../../../crates/hub/src/server/${file}`, import.meta.url));
 // Rust leaves out what stands between a backslash at the end of a line and the next word.
@@ -27,19 +27,30 @@ const FILES: Record<string, [string, Buffer]> = {
  * itself if a connection breaks. A promise is a late answer. */
 export type Answer = number | null | Promise<number | null>;
 
+/** What the hub knows about the last 5 minutes of a machine. A number is the status of another answer, and a text
+ * is one that nobody can read. */
+export type Past = Series[] | number | string;
+
 export class Fake {
   /** What the API answers, one after the other, and then always 200. */
   answers: Answer[] = [];
   /** What it knows. A new stream begins with it. */
   devices: Devices = nobody();
-  /** What the page asked. */
+  /** The past of each machine. A promise is a late answer. */
+  past: (device: string) => Past | Promise<Past> = () => [];
+  /** What the page asked, without the questions for the past. */
   asked: string[] = [];
+  /** The machines of those questions. */
+  questions: string[] = [];
+  /** The most of them that were open at once. */
+  most = 0;
   /** The last request that brought something. */
   sent: { type?: string; origin?: string; body: string } | undefined;
   /** The cookie of the last request to the API. */
   cookie: string | undefined;
   address = '';
   #isGone = false;
+  #open = 0;
   #streams = new Set<ServerResponse>();
   #server = createServer(async (request, response) => {
     const path = new URL(request.url!, 'http://hub').pathname;
@@ -68,6 +79,10 @@ export class Fake {
       this.#streams.add(response);
       response.on('close', () => { this.#streams.delete(response); });
       this.send();
+      return;
+    }
+    if (path.endsWith('/history') && !this.#isGone) {
+      await this.#answer(new URL(request.url!, 'http://hub').searchParams.get('device')!, response);
       return;
     }
     const status = this.answers.length > 0 ? await this.answers.shift()! : 200;
@@ -102,6 +117,28 @@ export class Fake {
   /** Ends the streams without a word. */
   drop() {
     for (const stream of this.#streams) stream.end();
+  }
+
+  async #answer(device: string, response: ServerResponse) {
+    // The end of the one before can still be on its way.
+    if (this.#open > 0) await new Promise((done) => { setTimeout(done, 100); });
+    this.#open += 1;
+    this.most = Math.max(this.most, this.#open);
+    let isOpen = true;
+    // Also if the page gives up.
+    const end = () => {
+      if (isOpen) this.#open -= 1;
+      isOpen = false;
+    };
+    response.on('close', end);
+    const past = await this.past(device);
+    end();
+    const { now_ms: to_ms } = this.devices;
+    const history: History = { device, from_ms: to_ms - 300_000, to_ms, step_ms: 1_000, series: [], breaks: [] };
+    response.setHeader('Content-Type', 'application/json');
+    if (typeof past === 'number') response.statusCode = past;
+    const all = typeof past === 'number' ? {} : { ...history, series: past };
+    response.end(typeof past === 'string' ? past : JSON.stringify(all));
   }
 
   #write(event: string) {
@@ -144,9 +181,10 @@ export const test = base.extend<{ hub: Fake; faults: string[] }>({
       if (message.type() === 'error' && !isAnswer) faults.push(message.text());
     });
     page.on('request', (request) => {
-      const { origin, pathname } = new URL(request.url());
+      const { origin, pathname, searchParams } = new URL(request.url());
       if (origin !== hub.address) faults.push(request.url());
-      if (pathname.startsWith('/t3th3r/')) hub.asked.push(`${request.method()} ${pathname}`);
+      if (pathname.endsWith('/history')) hub.questions.push(searchParams.get('device')!);
+      else if (pathname.startsWith('/t3th3r/')) hub.asked.push(`${request.method()} ${pathname}`);
     });
     await page.addInitScript(() => {
       addEventListener('securitypolicyviolation', ({ effectiveDirective, blockedURI }) => {
@@ -155,6 +193,8 @@ export const test = base.extend<{ hub: Fake; faults: string[] }>({
     });
     await use(faults);
     expect(faults).toEqual([]);
+    // The hub lets the questions of one browser wait for each other.
+    expect(hub.most).toBeLessThanOrEqual(1);
   }, { auto: true }],
 });
 export { expect };

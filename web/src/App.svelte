@@ -6,10 +6,13 @@
   import { card } from './card.ts';
   import Head from './Head.svelte';
   import KeyBar from './KeyBar.svelte';
+  import { keyOf } from './keys.ts';
+  import { begin } from './lines.ts';
   import { chip } from './link.ts';
   import { note } from './note.svelte.ts';
   import Notes from './Notes.svelte';
   import Pairing from './Pairing.svelte';
+  import { load, save } from './settings.ts';
   import { hub } from './state.svelte.ts';
   import { alertLines, totals } from './totals.ts';
   import Totals from './Totals.svelte';
@@ -17,6 +20,10 @@
 
   // Whether a link with a code is open. Every website can open one, so the page asks the hub for nothing then.
   let hasLink = $state(false);
+  /** An event comes each second, and this one is late. */
+  const LATE_MS = 1_500;
+  /** Until there is an event that the page can read. */
+  const NO_LINES = begin(null, 0);
 
   const isPairing = $derived(hasLink || hub.link.paired === false);
   const word = $derived(chip(hub.link, hub.time));
@@ -40,8 +47,27 @@
     }
   });
   const sums = $derived(shown?.totals ?? totals(null, now, false));
+  /** The clock for the graphs. Between two events it stands still, because each one draws all of them again. */
+  const time = $derived.by(() => {
+    const { times } = hub.link;
+    return times ? hubNow(times, hub.time - times.arrived < LATE_MS ? times.arrived : hub.time) : now;
+  });
   // Four machines look better in two rows of two.
   const columns = $derived(shown?.cards.length === 4 ? 2 : Math.min(shown?.cards.length ?? 1, 3));
+
+  const store = () => localStorage;
+  let settings = $state.raw(load(store));
+  const hasGraphs = $derived(!isPairing && !!shown?.cards.length);
+
+  function onchart() {
+    settings = { ...settings, chart: settings.chart === 'power' ? 'usage' : 'power' };
+    save(store, settings);
+  }
+
+  function onkeydown(event: KeyboardEvent) {
+    // Nobody can use what is behind an open sheet, so no key changes it.
+    if (hasGraphs && !document.querySelector('dialog:modal') && keyOf(event) === 'c') onchart();
+  }
 
   const start = () => hub.send({ kind: 'start' });
 
@@ -91,7 +117,7 @@
 </script>
 
 <svelte:document onvisibilitychange={look} />
-<svelte:window onhashchange={open} onpageshow={({ persisted }) => { if (persisted) look(); }} />
+<svelte:window onhashchange={open} onpageshow={({ persisted }) => { if (persisted) look(); }} {onkeydown} />
 
 {#if isPairing}
   <Pairing {onpaired} />
@@ -117,10 +143,14 @@
     </main>
   {:else}
     <main class={['cards', `c${columns}`]}>
-      {#each shown.cards as one (one.id)}<Card card={one} isOld={age === 'old'} />{/each}
+      {#each shown.cards as one (one.id)}
+        <Card
+          card={one} isOld={age === 'old'} lines={hub.lines.get(one.id) ?? NO_LINES} chart={settings.chart} {time}
+        />
+      {/each}
     </main>
   {/if}
-  <KeyBar {word} {now} />
+  <KeyBar {word} {now} chart={hasGraphs ? settings.chart : null} {onchart} />
   {#if note.open}
     <Notes
       open={note.open} chip={CHIPS[word]} connection={connection(word, hub.all?.now_ms ?? null, now)}

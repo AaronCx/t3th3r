@@ -453,11 +453,13 @@ h2 i {
   --color: #408DEA;
 }
 
-.m.cpu {
+.m.cpu,
+:is(.chart, .cap) .cpu {
   --color: #70B445;
 }
 
 .m.gpu,
+:is(.chart, .cap) .gpu,
 .more {
   --color: #C39DEE;
 }
@@ -466,7 +468,8 @@ h2 i {
   --color: #D9629A;
 }
 
-.m.power {
+.m.power,
+:is(.chart, .cap) .power {
   --color: #F9D544;
 }
 
@@ -596,6 +599,74 @@ h2 i {
   color: #F97316;
 }
 
+/* The graph. Without data it is as high. */
+
+.chart {
+  display: block;
+  width: 100%;
+  height: 58px;
+  margin-top: 10px;
+  fill: none;
+  stroke-linejoin: round;
+}
+
+.chart path {
+  stroke: #FFFFFF12;
+}
+
+.chart .base {
+  stroke: #FFFFFF33;
+}
+
+/* The picture is as wide as its card, and the lines stay as thin. */
+.chart :is(path, polyline) {
+  vector-effect: non-scaling-stroke;
+}
+
+.chart polyline {
+  stroke: var(--color);
+  stroke-width: 1.7;
+}
+
+.chart polygon {
+  fill: var(--color);
+  fill-opacity: .22;
+}
+
+.chart .power polygon {
+  fill-opacity: .25;
+}
+
+.cap {
+  display: flex;
+  gap: 14px;
+  align-items: center;
+  height: 18px;
+  margin-top: 6px;
+  color: #A8A29E;
+  font-size: 13px;
+  line-height: 18px;
+  white-space: nowrap;
+}
+
+.cap span {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.cap b {
+  width: 9px;
+  height: 9px;
+  border-radius: 2px;
+  background: var(--color);
+}
+
+.cap i {
+  margin-left: auto;
+  font-style: normal;
+}
+
 .more {
   display: flex;
   gap: 8px;
@@ -670,7 +741,8 @@ h2 i {
   color: #A8A29E;
 }
 
-.dim :is(.picture, .icon, .bar),
+.dim :is(.picture, .icon, .bar, .chart),
+.unknown .chart,
 .old .sign {
   opacity: .45;
 }
@@ -778,6 +850,13 @@ h2 i {
     flex-direction: column;
     justify-content: start;
     height: 36px;
+  }
+
+  /* For "no data in the last 5 minutes". */
+  .cap {
+    gap: 8px;
+    font-size: 12px;
+    letter-spacing: -.04em;
   }
 
   .more .bar {
@@ -1044,19 +1123,37 @@ h3 {
 
 /* The bar at the bottom */
 
+/* When a phone lies on its side, the lower edge of the screen is for a swipe to the home screen. */
 .keys {
   display: flex;
   flex: none;
-  gap: 8px;
-  align-items: center;
-  justify-content: end;
+  box-sizing: content-box;
+  gap: 12px;
   height: 34px;
   margin-top: auto;
   background: #222A35;
-  padding: 0 24px;
+  padding: 0 17px env(safe-area-inset-bottom);
 }
 
-.keys.unreachable {
+/* A target as high as the bar. Below it the page ends, so the frame of the focus is inside. */
+.keys button {
+  min-width: 44px;
+  outline-offset: -2px;
+  padding: 0 7px;
+}
+
+.keys button b {
+  color: #FF9A3D;
+}
+
+.keys span {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin: 0 7px 0 auto;
+}
+
+.keys .unreachable {
   color: #F97316;
 }
 
@@ -1139,6 +1236,10 @@ h3 {
 @media (pointer: coarse) {
   .told button {
     height: 44px;
+  }
+
+  .keys {
+    height: 52px;
   }
 }
 
@@ -1235,7 +1336,8 @@ h3 {
   .wide,
   .sub h1,
   .st .s,
-  .keys {
+  .keys span,
+  .keys:not(:has(button)) {
     display: none;
   }
 
@@ -1305,6 +1407,11 @@ h3 {
 
   .stats + .box {
     margin: 0 12px 12px;
+  }
+
+  .keys {
+    height: 52px;
+    padding-inline: 11px;
   }
 }
 
