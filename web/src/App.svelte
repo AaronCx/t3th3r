@@ -1,29 +1,47 @@
 <script lang="ts">
+  import { tick } from 'svelte';
+  import { about, connection } from './about.ts';
   import { freshness, hubNow } from './age.ts';
   import Card from './Card.svelte';
   import { card } from './card.ts';
   import Head from './Head.svelte';
+  import KeyBar from './KeyBar.svelte';
   import { chip } from './link.ts';
+  import { note } from './note.svelte.ts';
+  import Notes from './Notes.svelte';
   import Pairing from './Pairing.svelte';
   import { hub } from './state.svelte.ts';
-  import { CLOSED, UNREADABLE, WAITING } from './words.ts';
+  import { alertLines, totals } from './totals.ts';
+  import Totals from './Totals.svelte';
+  import { CHIPS, CLOSED, UNREADABLE, WAITING } from './words.ts';
 
   // Whether a link with a code is open. Every website can open one, so the page asks the hub for nothing then.
   let hasLink = $state(false);
 
+  const isPairing = $derived(hasLink || hub.link.paired === false);
   const word = $derived(chip(hub.link, hub.time));
   const age = $derived(freshness(hub.link.times, hub.time));
   const now = $derived(hub.link.times ? hubNow(hub.link.times, hub.time) : (hub.all?.now_ms ?? 0));
-  /** Null if the hub is newer than this page and sends something else. The old cards would look live then. */
-  const cards = $derived.by(() => {
+  /** Null before the first answer, and if the hub is newer than this page and sends something else. The old
+   * cards would look live then. */
+  const shown = $derived.by(() => {
+    const { all } = hub;
+    const kind = note.open?.kind;
+    const isKnown = age !== 'gone';
     try {
-      return hub.all?.devices.map((one) => card(one, hub.all!.alerts, now, age !== 'gone'));
+      return all && {
+        cards: all.devices.map((one) => card(one, all, now, isKnown)),
+        totals: totals(all, now, isKnown),
+        alerts: isKnown ? alertLines(all, now) : null,
+        about: !kind || kind === 'alerts' || kind === 'views' || kind === 'hub' ? null : about(kind, all, now, isKnown),
+      };
     } catch {
       return null;
     }
   });
+  const sums = $derived(shown?.totals ?? totals(null, now, false));
   // Four machines look better in two rows of two.
-  const columns = $derived(cards?.length === 4 ? 2 : Math.min(cards?.length ?? 1, 3));
+  const columns = $derived(shown?.cards.length === 4 ? 2 : Math.min(shown?.cards.length ?? 1, 3));
 
   const start = () => hub.send({ kind: 'start' });
 
@@ -46,7 +64,26 @@
     look();
   }
 
+  /** Closes the note and leads to the card of a machine. */
+  async function onshow(device: string) {
+    const from = note.open?.from;
+    note.close();
+    await tick();
+    const place = document.getElementById(`machine-${device}`);
+    if (!place) {
+      from?.focus();
+      return;
+    }
+    // Only for now. Otherwise each click on a card would give it a frame.
+    place.tabIndex = -1;
+    place.addEventListener('blur', () => place.removeAttribute('tabindex'), { once: true });
+    place.focus({ preventScroll: true });
+    place.scrollIntoView({ block: 'nearest' });
+  }
+
   open();
+  // A note goes away with the numbers that it explains.
+  $effect(() => { if (isPairing || !shown) note.close(); });
   $effect(() => {
     const seconds = setInterval(() => hub.send({ kind: 'tick' }), 1_000);
     return () => clearInterval(seconds);
@@ -56,19 +93,20 @@
 <svelte:document onvisibilitychange={look} />
 <svelte:window onhashchange={open} onpageshow={({ persisted }) => { if (persisted) look(); }} />
 
-{#if hasLink || hub.link.paired === false}
+{#if isPairing}
   <Pairing {onpaired} />
 {:else}
-  <Head {word} {now} />
+  <Head {word} {now} spend={sums.spend} isOld={age === 'old'} hasNews={shown !== null} />
   <div class="sub">
     <h1>Fleet</h1>
     {#if word === 'closed'}
       <div class="told"><p>{CLOSED}</p><button onclick={start}>Go on here</button></div>
     {/if}
   </div>
-  {#if !cards}
-    <main class="box"><p>{cards === null ? UNREADABLE : WAITING}</p></main>
-  {:else if cards.length === 0}
+  <Totals totals={sums} isOld={age === 'old'} hasNews={shown !== null} />
+  {#if !shown}
+    <main class="box"><p>{hub.all ? UNREADABLE : WAITING}</p></main>
+  {:else if shown.cards.length === 0}
     <main class="box">
       <h2>No machine yet</h2>
       <p>1. On the computer with the hub, run this command. It prints a code.</p>
@@ -79,7 +117,14 @@
     </main>
   {:else}
     <main class={['cards', `c${columns}`]}>
-      {#each cards as one (one.id)}<Card card={one} isOld={age === 'old'} />{/each}
+      {#each shown.cards as one (one.id)}<Card card={one} isOld={age === 'old'} />{/each}
     </main>
+  {/if}
+  <KeyBar {word} {now} />
+  {#if note.open}
+    <Notes
+      open={note.open} chip={CHIPS[word]} connection={connection(word, hub.all?.now_ms ?? null, now)}
+      about={shown?.about ?? null} alerts={shown?.alerts ?? null} isOld={age === 'old'} {onshow}
+    />
   {/if}
 {/if}

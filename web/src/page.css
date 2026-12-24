@@ -8,7 +8,16 @@ html {
   color-scheme: dark;
 }
 
+/* Nothing behind an open sheet moves. */
+html:has(dialog:modal) {
+  overflow: hidden;
+}
+
 body {
+  display: flex;
+  flex-direction: column;
+  min-height: 100vh;
+  min-height: 100dvh;
   color: #F5F5F4;
   font: 14px/1.4 -apple-system, "SF Pro Text", Inter, "Segoe UI", sans-serif;
   font-variant-numeric: tabular-nums;
@@ -22,6 +31,10 @@ button {
   padding: 0;
   color: inherit;
   font: inherit;
+}
+
+button:enabled {
+  cursor: pointer;
 }
 
 :focus-visible {
@@ -51,10 +64,13 @@ button {
   border-radius: 10px;
 }
 
+/* Its dots come closer if the rest needs the place. */
 .mode {
   display: flex;
-  gap: 9px;
+  flex: 0 1 204px;
+  gap: 4px;
   align-items: center;
+  justify-content: space-between;
   height: 36px;
   border: 1px solid #2F74E080;
   border-radius: 10px;
@@ -70,27 +86,33 @@ button {
   white-space: nowrap;
 }
 
-.mode i {
+.mode i,
+.dot {
+  flex: none;
   width: 10px;
   height: 10px;
   border: 1.6px solid;
   border-radius: 50%;
 }
 
-.mode i:nth-of-type(1) {
+.mode i:nth-of-type(1),
+li:nth-of-type(1) .dot {
   background: currentColor;
   color: #2F74E0;
 }
 
-.mode i:nth-of-type(2) {
+.mode i:nth-of-type(2),
+li:nth-of-type(2) .dot {
   color: #A855F7;
 }
 
-.mode i:nth-of-type(3) {
+.mode i:nth-of-type(3),
+li:nth-of-type(3) .dot {
   color: #D97706;
 }
 
-.mode i:nth-of-type(4) {
+.mode i:nth-of-type(4),
+li:nth-of-type(4) .dot {
   color: #3F9142;
 }
 
@@ -100,8 +122,20 @@ button {
   letter-spacing: .02em;
 }
 
+/* Larger for a finger than for the eye. */
+:is(.mode, .state, .spend) {
+  position: relative;
+}
+
+:is(.mode, .state, .spend)::after {
+  position: absolute;
+  inset: -6px 0;
+  content: "";
+}
+
 .state {
   display: flex;
+  flex: none;
   gap: 7px;
   align-items: center;
   height: 34px;
@@ -122,6 +156,8 @@ button {
 }
 
 .spend {
+  flex: none;
+  height: 34px;
   margin-left: auto;
   color: #A8A29E;
   white-space: nowrap;
@@ -174,12 +210,147 @@ button {
   color: #F97316;
 }
 
+/* The numbers of the whole fleet */
+
+.stats {
+  display: flex;
+  gap: 14px;
+  justify-content: space-between;
+  padding: 16px 28px 15px;
+}
+
+.st {
+  display: flex;
+  flex-direction: column;
+  text-align: left;
+}
+
+/* Wide enough for a finger. */
+.st .l {
+  min-width: 44px;
+}
+
+.big {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: 7.8px;
+  align-items: baseline;
+  font-size: 25px;
+  line-height: 36px;
+  white-space: nowrap;
+}
+
+/* Nothing is wider than its column. */
+.big span {
+  min-width: 0;
+  white-space: normal;
+}
+
+.big small {
+  color: #A8A29E;
+  font-size: 13px;
+  line-height: 18px;
+}
+
+.stats .tight {
+  column-gap: 5px;
+}
+
+.stats .tight small {
+  letter-spacing: -.08em;
+}
+
+.st .s {
+  max-width: 144px;
+  min-height: 18px;
+  margin: 0;
+  text-wrap: balance;
+  white-space: normal;
+}
+
+.st .s span,
+.row > i span {
+  display: inline-block;
+  max-width: 100%;
+}
+
+/* As wide as its label */
+.st.machines .s {
+  max-width: 130px;
+}
+
+/* There are never more than two rows, so several parts break only between them. */
+.st .s span:not(:only-child) {
+  white-space: nowrap;
+}
+
+/* Here the first part is long and stands alone, and the others stand in one row. */
+.st:is(.power, .cost, .energy) .s {
+  max-width: none;
+}
+
+.st:is(.power, .cost, .energy) .s:has(span + span) {
+  white-space: nowrap;
+}
+
+.st:is(.power, .cost, .energy) .s span:first-child:not(:only-child) {
+  display: block;
+}
+
+.st.alerts .s {
+  max-width: 160px;
+}
+
+.st.alerts .s span {
+  display: inline;
+  white-space: normal;
+}
+
+/* "3 more" has its place behind the name. */
+.st .end bdi {
+  max-width: calc(100% - 52px);
+}
+
+/* A name is never longer than its line. */
+.st bdi,
+.name bdi {
+  display: inline-block;
+  overflow: hidden;
+  max-width: 100%;
+  text-overflow: ellipsis;
+  vertical-align: bottom;
+  white-space: nowrap;
+}
+
+.st bdi + i,
+.name i {
+  font-style: normal;
+  white-space: pre;
+}
+
+/* What a phone says instead */
+.p {
+  display: none;
+  color: #A8A29E;
+  font-size: 13px;
+  line-height: 18px;
+}
+
+.some :is(.big, .s) {
+  color: #F97316;
+}
+
+.stats.old :is(.big, .s),
+.spend.old b {
+  color: #A8A29E;
+}
+
 /* The cards */
 
 .cards {
   display: grid;
   gap: 18px;
-  padding: 20px 24px;
+  padding: 0 24px 20px;
 }
 
 .card {
@@ -190,6 +361,13 @@ button {
   border-radius: 14px;
   background: #161A22;
   padding: 16px 20px 14px;
+  scroll-margin: 12px;
+}
+
+/* An alert has led to it. */
+.card:focus {
+  outline: 2px solid #6EA8F5;
+  outline-offset: 2px;
 }
 
 .card.alert {
@@ -321,8 +499,11 @@ h2 i {
 
 .n,
 .n2,
+.big,
 .foot b,
 .more b,
+.row b,
+.keys,
 .cmd {
   font-family: "SF Mono", ui-monospace, "Cascadia Mono", Menlo, Consolas, monospace;
 }
@@ -374,6 +555,19 @@ h2 i {
   font-size: 13px;
   line-height: 18px;
   white-space: nowrap;
+}
+
+/* The cents and what the watts cover. If "est." needs a line of its own, there is no room for the last one. */
+.power {
+  overflow-y: clip;
+}
+
+.m.power .s {
+  line-height: 15px;
+}
+
+.cost + .s {
+  margin-top: 0;
 }
 
 /* The line below the RAM can reach under this one. */
@@ -536,6 +730,10 @@ h2 i {
 }
 
 @container (max-width: 331px) {
+  .s.cost {
+    display: none;
+  }
+
   .ms,
   .ai {
     grid-template-columns: 108px 108px minmax(0, 1fr);
@@ -598,9 +796,274 @@ h2 i {
   }
 }
 
+/* The notes. Under a value, or a sheet from below. */
+
+.note {
+  position: absolute;
+  z-index: 1;
+  inset: auto;
+  overflow: auto;
+  overscroll-behavior: contain;
+  width: 340px;
+  max-width: none;
+  margin: 0;
+  border: 1px solid #FFFFFF33;
+  border-radius: 12px;
+  outline: none;
+  background: #1A1F28;
+  padding: 0;
+  color: #F5F5F4;
+  box-shadow: 0 12px 40px #000B;
+}
+
+.in {
+  padding: 0 16px 14px;
+}
+
+.note header {
+  display: flex;
+  position: sticky;
+  top: 0;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 46px;
+  background: #1A1F28;
+}
+
+h3 {
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.cross {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  margin-right: -13px;
+  color: #A8A29E;
+}
+
+/* The place for a finger is larger than the frame. */
+.cross:focus-visible {
+  outline-offset: -9px;
+  border-radius: 14px;
+}
+
+/* Whole pixels. Between two of them, WebKit leaves out a thin line. */
+.note p {
+  color: #A8A29E;
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.note .big {
+  color: #F5F5F4;
+  font-size: 25px;
+  line-height: 36px;
+}
+
+.note .ok {
+  color: #F5F5F4;
+}
+
+.note ul {
+  list-style: none;
+  padding: 0;
+}
+
+.note :is(.ok, .big) + ul {
+  margin-top: 10px;
+}
+
+.note :is(p, ul) + p:not(.ok),
+.note .cmd {
+  margin-top: 9px;
+}
+
+.row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  column-gap: 10px;
+  border-top: 1px solid #FFFFFF17;
+  padding: 9px 0;
+  font-size: 14px;
+  line-height: 20px;
+}
+
+.name {
+  display: block;
+  overflow: hidden;
+}
+
+.row > .name {
+  display: flex;
+  white-space: nowrap;
+}
+
+.row b {
+  color: var(--color, #F5F5F4);
+  font-weight: 400;
+}
+
+.row > i,
+.row.to > span > i {
+  color: #A8A29E;
+  font-size: 13px;
+  line-height: 18px;
+  font-style: normal;
+}
+
+/* As narrow as in a box. On a wider phone an age that gets longer would add a line. */
+.row > i {
+  grid-column: span 2;
+  max-width: 306px;
+}
+
+.note.old :is(.big, .row b) {
+  color: #A8A29E;
+}
+
+.note .cores {
+  --color: #70B445;
+}
+
+.note .gpu {
+  --color: #C39DEE;
+}
+
+.note .memory {
+  --color: #408DEA;
+}
+
+.note :is(.power, .cost, .energy) {
+  --color: #F9D544;
+}
+
+/* A color stands for a value. */
+.note .none {
+  --color: #F5F5F4;
+}
+
+/* The color of a view */
+.dot {
+  width: 12px;
+  height: 12px;
+}
+
+.row.to:has(.dot) {
+  min-height: 64px;
+}
+
+/* One that leads somewhere */
+.row.to {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  width: 100%;
+  min-height: 60px;
+  padding: 6px 0;
+  text-align: left;
+}
+
+.row.to > span:not(.dot) {
+  flex: 1;
+  min-width: 0;
+}
+
+.row.to > span > i {
+  display: block;
+}
+
+.row.to svg {
+  flex: none;
+}
+
+:is(.cross, .row) path:only-child {
+  fill: none;
+  stroke: #A8A29E;
+  stroke-width: 1.6;
+}
+
+.row:disabled {
+  color: #A8A29E;
+}
+
+.sheet {
+  position: fixed;
+  inset: auto 0 0;
+  width: 100%;
+  max-width: 640px;
+  max-height: 82vh;
+  margin: 0 auto;
+  border-width: 1px 0 0;
+  border-radius: 16px 16px 0 0;
+  box-shadow: 0 -12px 40px #000B;
+}
+
+.sheet::backdrop {
+  background: #0009;
+}
+
+.sheet .in {
+  padding: 0 16px 26px;
+}
+
+.sheet header {
+  min-height: 60px;
+  padding-top: 6px;
+}
+
+.sheet h3 {
+  font-size: 16px;
+}
+
+.sheet .big {
+  font-size: 30px;
+  line-height: 39px;
+}
+
+.sheet .big small {
+  font-size: 15px;
+}
+
+.sheet p {
+  font-size: 14px;
+  line-height: 21px;
+}
+
+.sheet .row {
+  font-size: 15px;
+  line-height: 21px;
+}
+
+.sheet .row:not(.to) {
+  padding: 11px 0;
+}
+
+/* The bar at the bottom */
+
+.keys {
+  display: flex;
+  flex: none;
+  gap: 8px;
+  align-items: center;
+  justify-content: end;
+  height: 34px;
+  margin-top: auto;
+  background: #222A35;
+  padding: 0 24px;
+}
+
+.keys.unreachable {
+  color: #F97316;
+}
+
 /* The page of a browser that is not paired, and everything else in a box */
 
 .pairing {
+  width: 100%;
   max-width: 688px;
   margin: 0 auto;
   padding: 12px;
@@ -645,9 +1108,9 @@ h2 i {
   font-size: 13px;
 }
 
-.sub + .box {
+.stats + .box {
   max-width: 640px;
-  margin: 18px 24px;
+  margin: 0 24px 18px;
 }
 
 .go {
@@ -693,6 +1156,66 @@ h2 i {
   }
 }
 
+@media (min-width: 814px) and (max-width: 1359px) {
+  .stats {
+    display: grid;
+    grid-template-columns: 1fr 1.25fr 1fr 1fr 1fr;
+    gap: 10px 14px;
+  }
+
+  .stats .st .s {
+    max-width: none;
+  }
+
+  .st.alerts {
+    grid-column: span 2;
+  }
+
+  /* The cost can go from one line to two at each event. */
+  .st:nth-child(n + 6) .s {
+    min-height: 36px;
+  }
+}
+
+/* Without the room for two rows of everything, only the missing machine stays. */
+@media (min-width: 814px) and (max-width: 899px) {
+  .st:is(.power, .cost) .s:has(span + span) {
+    display: none;
+  }
+
+  .st:is(.power, .cost) .s:has(span + span) + .p {
+    display: block;
+  }
+}
+
+/* One row. The two that change each second have room for one digit more, so that the others stand still. If the
+   window is too small for all, the lines that may break do so. */
+@media (min-width: 1360px) {
+  .st:is(.power, .cost, .energy) {
+    flex: none;
+  }
+
+  .st .big span {
+    white-space: nowrap;
+  }
+
+  .st.power {
+    min-width: 110px;
+  }
+
+  .st.power .s span:only-child {
+    max-width: 110px;
+  }
+
+  .st.cost {
+    min-width: 124px;
+  }
+
+  .st.cost .s span:only-child {
+    max-width: 124px;
+  }
+}
+
 @media (min-width: 1216px) {
   .c3 {
     grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -708,9 +1231,36 @@ h2 i {
 
   .logo,
   .top strong,
-  .spend,
-  .sub h1 {
+  .top:not(.priced) .spend,
+  .wide,
+  .sub h1,
+  .st .s,
+  .keys {
     display: none;
+  }
+
+  .stats {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 8px 12px;
+    padding: 14px 16px 16px;
+  }
+
+  .st.alerts {
+    order: -1;
+  }
+
+  .st .l {
+    letter-spacing: 0;
+  }
+
+  .stats .big {
+    font-size: 20px;
+    line-height: 28px;
+  }
+
+  .p {
+    display: block;
   }
 
   .state {
@@ -746,26 +1296,45 @@ h2 i {
   .cards {
     grid-template-columns: minmax(0, 1fr);
     gap: 14px;
-    padding: 12px 12px 14px;
+    padding: 0 12px 14px;
   }
 
   .card {
     padding: 16px 16px 14px;
   }
 
-  .sub + .box {
-    margin: 12px;
+  .stats + .box {
+    margin: 0 12px 12px;
+  }
+}
+
+/* The amount has the place of the time. */
+@media (min-width: 390px) and (max-width: 429px) {
+  .priced .at {
+    display: none;
   }
 }
 
 /* "Hub unreachable" needs the place. */
 @media (max-width: 389px) {
+  .stats .big {
+    column-gap: 5px;
+  }
+
+  .stats .big small {
+    letter-spacing: -.08em;
+  }
+
   .top {
     gap: 8px;
   }
 
+  .top .spend {
+    display: none;
+  }
+
   .mode {
-    gap: 7px;
+    flex-basis: 194px;
     padding-right: 8px;
   }
 }
@@ -776,10 +1345,22 @@ h2 i {
   }
 
   .mode {
+    flex: none;
     padding-right: 5px;
+  }
+
+  .st .l {
+    font-size: 12px;
   }
 
   .mode b {
     margin-right: 0;
+  }
+}
+
+/* "est." goes into the next line from 4 digits on. */
+@media (max-width: 349px) {
+  .st.power .big {
+    min-height: 46px;
   }
 }

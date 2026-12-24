@@ -1,23 +1,30 @@
 <script lang="ts">
   import { clock } from './age.ts';
   import Logo from './Logo.svelte';
+  import { DASH } from './numbers.ts';
+  import Opener from './Opener.svelte';
   import Sign from './Sign.svelte';
-  import { CHIPS } from './words.ts';
+  import { CHIPS, SIGNS } from './words.ts';
 
-  let { word, now }: { word: keyof typeof CHIPS; now: number } = $props();
-
-  const SIGNS = {
-    connecting: 'unknown', live: 'online', reconnecting: 'stale', unreachable: 'look', closed: 'paused',
-  } as const;
+  /** `spend` is what today costs, and null without a price. */
+  let { word, now, spend, isOld, hasNews }: {
+    word: keyof typeof CHIPS; now: number; spend: string | null; isOld: boolean; hasNews: boolean;
+  } = $props();
 </script>
 
-<header class="top">
+<!-- On a phone, the amount stands only beside "Live". -->
+<header class={['top', word === 'live' && spend !== null && 'priced']}>
   <span class="logo"><Logo size={20} /></span>
   <!-- The dots are the other views. -->
-  <span class="mode"><b>Fleet Monitor</b><i></i><i></i><i></i><i></i></span>
+  <Opener kind="views" name="mode" label="Fleet Monitor, choose another view">
+    <b>Fleet Monitor</b><i></i><i></i><i></i><i></i>
+  </Opener>
   <strong>T3TH3R</strong>
-  <span class={['state', word]}>
-    <Sign name={SIGNS[word]} /><span>{CHIPS[word]}{#if word === 'live'}<span class="at">{` ${clock(now, now)}`}</span>{/if}</span>
-  </span>
-  <span class="spend"><b>—</b> today</span>
+  <Opener kind="hub" name={['state', word]}>
+    <Sign name={SIGNS[word]} />
+    <span>{CHIPS[word]}{#if word === 'live'}<span class="at">{` ${clock(now, now)}`}</span>{/if}</span>
+  </Opener>
+  <Opener kind="energy" name={['spend', isOld && 'old']} disabled={!hasNews}>
+    <b>{spend ?? DASH}</b>{spend !== null && spend !== DASH ? ' est.' : ''}<span class="wide">{' today'}</span>
+  </Opener>
 </header>

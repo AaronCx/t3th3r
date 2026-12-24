@@ -12,7 +12,7 @@
   const { name, picture, hardware, state, isAlert, isDimmed, fields, foot, more, bottom } = $derived(card);
 </script>
 
-<article class={['card', isAlert && 'alert', (isDimmed || isOld) && 'dim', isOld && 'old']}>
+<article id="machine-{card.id}" class={['card', isAlert && 'alert', (isDimmed || isOld) && 'dim', isOld && 'old']}>
   <header>
     <Picture name={picture} />
     <h2 title={name.text + name.number}><bdi>{name.text}</bdi><i>{name.number}</i></h2>

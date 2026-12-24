@@ -13,7 +13,7 @@ type Metric = Schemas['Metric'];
 // The hub compares its own answer with the same file.
 const file = new URL('../../../crates/hub/tests/fixtures/devices.json', import.meta.url);
 const read = (): Schemas['Devices'] => JSON.parse(readFileSync(file, 'utf8'));
-const { now_ms: NOW, alerts: ALERTS } = read();
+const { now_ms: NOW, alerts: ALERTS, price: PRICE } = read();
 const GB = 2 ** 30;
 
 type Change = (device: Device) => void;
@@ -24,7 +24,8 @@ const copy = (index: number, change: Change): Device => {
 };
 const mac = (change: Change = () => {}): Device => copy(0, change);
 const pc = (change: Change = () => {}): Device => copy(1, change);
-const online = (device: Device, alerts: Alert[] = []): Card => card(device, alerts, NOW, true);
+const online = (device: Device, alerts: Alert[] = [], price = PRICE): Card =>
+  card(device, { alerts, price }, NOW, true);
 
 const field = (one: Card, kind: string): Field => {
   const found = one.fields.find((other) => other.kind === kind);
@@ -41,7 +42,7 @@ const text = ({ value, unit, isEstimated, below }: Field): string =>
 
 const SOON = { text: 'not there yet, needs your model servers', isProblem: false };
 const some = (kind: Field['kind'], label: string, more: Partial<Field>): Field => ({
-  kind, label, value: '—', unit: '', isEstimated: false, bar: null, below: '', tone: 'normal', note: '', ...more,
+  kind, label, value: '—', unit: '', isEstimated: false, bar: null, cost: '', below: '', tone: 'normal', note: '', ...more,
 });
 /** The six fields of a Mac without any reading. */
 const empty: Field[] = [
@@ -57,7 +58,7 @@ const FULL = [{ value: '5.0', unit: 'of 8 GB' }, { value: '65', unit: '°C' }];
 const part = (label: string, value = '', isHigh = false, note = '') => ({ label, value, isHigh, note });
 
 test('every machine of the frozen answer of the hub', () => {
-  const cards = read().devices.map((device) => card(device, ALERTS, NOW, true));
+  const cards = read().devices.map((device) => card(device, { alerts: ALERTS, price: PRICE }, NOW, true));
   const expected: Card[] = [
     {
       id: '00000000000000000000000000000001',
@@ -73,7 +74,7 @@ test('every machine of the frozen answer of the hub', () => {
         some('heat', 'Heat', { value: '51', unit: '°C', below: 'hot', tone: 'high' }),
         some('ram', 'RAM', { value: '30.0', unit: 'of 48 GB', bar: 62.5, below: '62% est., pressure raised' }),
         some('swap', 'Swap', { value: '0', unit: 'GB' }),
-        some('power', 'Power', { value: '18.5', unit: 'W', below: 'whole machine' }),
+        some('power', 'Power', { value: '18.5', unit: 'W', cost: '0.37 ¢/h est.', below: 'whole machine' }),
       ],
       foot: [null, part('Up', '1 d 1 h')],
       more: null,
@@ -93,7 +94,9 @@ test('every machine of the frozen answer of the hub', () => {
         some('heat', 'Heat', { value: '65', unit: '°C', below: 'graphics card' }),
         some('ram', 'RAM', { value: '16.0', unit: 'of 32 GB', bar: (17179869184 * 100) / 34359734272, below: '50%' }),
         some('vram', 'VRAM', { value: '5.0', unit: 'of 8 GB', bar: 62.5, below: '62%' }),
-        some('power', 'Power', { value: '186', unit: 'W', isEstimated: true, below: 'CPU and GPU' }),
+        some('power', 'Power', {
+          value: '186', unit: 'W', isEstimated: true, cost: '3.7 ¢/h est.', below: 'CPU and GPU',
+        }),
       ],
       foot: [part('GPU fan', '1,200 rpm'), part('Up', '2 h 0 min')],
       more: { label: 'GPU', value: '0%', bar: 0, rest: [], isHigh: false },
@@ -219,7 +222,7 @@ test('a machine that never sent anything', () => {
 test('without news from the hub nothing on a card looks alive', () => {
   const alerts = [...ALERTS, { kind: 'offline', device: '00000000000000000000000000000002', since_ms: NOW }];
   for (const device of read().devices) {
-    const one = card(device, alerts, NOW + 3_600_000, false);
+    const one = card(device, { alerts, price: PRICE }, NOW + 3_600_000, false);
     assert.deepEqual(one.state, { sign: 'unknown', word: 'not known' });
     assert.ok(one.fields.every(({ value, tone, below }) => value === '—' && tone === 'missing' && below === ''));
     assert.equal(one.isAlert, false);
@@ -231,7 +234,7 @@ test('without news from the hub nothing on a card looks alive', () => {
     assert.deepEqual(one.hardware, online(device).hardware);
     assert.match(field(one, 'ram').unit, /^of \d\d GB$/);
   }
-  const { more } = card(pc(), [], NOW, false);
+  const { more } = card(pc(), { alerts: [], price: PRICE }, NOW, false);
   assert.deepEqual(more, { label: 'GPU', value: '—', bar: 0, rest: [], isHigh: false });
 });
 
@@ -520,4 +523,15 @@ test('names of machines and chips cannot turn the line around', () => {
   }));
   assert.deepEqual(one.name, { text: 'Desk', number: ' (2)' });
   assert.equal(one.hardware[0], 'Example Chip, 12 CPU cores,');
+});
+
+test('the cents below the watts need a price and watts', () => {
+  const cost = (one: Card): string => field(one, 'power').cost;
+  assert.equal(cost(online(mac(({ power }) => { power!.value = 225; }))), '4.5 ¢/h est.');
+  assert.equal(cost(online(mac(), [], null)), '');
+  assert.equal(cost(online(mac((device) => { device.power = null; }))), '');
+  assert.equal(cost(online(mac((device) => { device.state = 'offline'; }))), '');
+  assert.equal(cost(card(mac(), { alerts: [], price: PRICE }, NOW, false)), '');
+  // A stale card keeps its watts, so it keeps their price too.
+  assert.equal(cost(online(mac((device) => { device.state = 'stale'; }))), '0.37 ¢/h est.');
 });

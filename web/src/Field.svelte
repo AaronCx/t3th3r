@@ -4,7 +4,7 @@
   import Icon from './Icon.svelte';
 
   let { field }: { field: Field } = $props();
-  const { kind, label, value, unit, isEstimated, bar, below, tone } = $derived(field);
+  const { kind, label, value, unit, isEstimated, bar, cost, below, tone } = $derived(field);
 </script>
 
 <div class={['m', kind, tone]}>
@@ -17,5 +17,6 @@
     <span>{value}{#if unit}<small>{` ${unit}`}</small>{/if}</span>{#if isEstimated}<small>est.</small>{/if}
   </div>
   {#if bar !== null}<Bar percent={bar} />{/if}
+  {#if cost}<div class="s cost">{cost}</div>{/if}
   {#if below}<div class="s">{below}</div>{/if}
 </div>

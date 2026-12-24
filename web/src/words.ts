@@ -104,6 +104,13 @@ export const CHIPS = {
   closed: 'Open elsewhere',
 };
 
+/** Its shape. */
+export const SIGNS = {
+  connecting: 'unknown', live: 'online', reconnecting: 'stale', unreachable: 'look', closed: 'paused',
+} as const;
+
+export const NOT_YET = 'Not there yet: needs your model servers';
+export const SILENT = 'Laptops and paused machines make no alert when they are silent.';
 export const WAITING = 'Waiting for the first readings of the hub.';
 export const UNREADABLE = 'This page does not fit the hub any more. Reload it.';
 export const CLOSED = 'This page is open too many times. The hub has ended the oldest one, and that is this one.';

@@ -11,7 +11,11 @@ const GB = 2 ** 30;
 const read = (): Devices => JSON.parse(readFileSync(FILE, 'utf8'));
 
 /** A hub without a machine. */
-export const nobody = (): Devices => ({ ...read(), alerts: [], devices: [] });
+export function nobody(): Devices {
+  const all = read();
+  const totals = Object.fromEntries(Object.keys(all.totals).map((name) => [name, null])) as Devices['totals'];
+  return { ...all, totals, machines: { online: 0, stale: 0, offline: 0, paused: 0 }, alerts: [], devices: [] };
+}
 
 function machine(index: number, name: string, change: (device: Device) => void = () => {}): Device {
   const device = read().devices[index];
@@ -26,7 +30,12 @@ export const desk = (name = 'Desk', change?: (device: Device) => void) => machin
 export const laptop = (name = 'Laptop', change?: (device: Device) => void) => machine(2, name, change);
 export const attic = (name = 'Attic', change?: (device: Device) => void) => machine(3, name, change);
 
-export const fleet = (...devices: Device[]): Devices => ({ ...nobody(), devices });
+/** The sums stay those of the frozen answer. */
+export const fleet = (...devices: Device[]): Devices => ({ ...read(), alerts: [], devices });
+
+/** With other sums. */
+export const sums = (all: Devices, totals: Partial<Devices['totals']>, more: Partial<Devices> = {}): Devices =>
+  ({ ...all, ...more, totals: { ...all.totals, ...totals } });
 
 /** An alert of each of these machines. */
 export const alert = (all: Devices, ...names: string[]): Devices => ({
@@ -98,5 +107,23 @@ export function extremes(): Devices {
     desk('Rack', (device) => { device.state = 'stale'; device.last_seen_ms = device.last_seen_ms! - 59_000; }),
     studio('Unknown', (device) => { device.state = 'future_state'; }),
   );
-  return { ...all, alerts: [{ kind: 'offline', device: 'Garage', since_ms: null }] };
+  const total = (name: keyof Devices['totals'], value: number, machines: number) =>
+    ({ ...all.totals[name]!, value, machines });
+  return sums(all, {
+    // At 20 cents that is 99.9 cents an hour, and $123.45 today.
+    power: total('power', 4_995, 5),
+    energy_today: total('energy_today', 617_250, 9),
+    cpu_cores: total('cpu_cores', 1_024, 5),
+    apple_gpu_cores: total('apple_gpu_cores', 1_240, 2),
+    other_gpus: total('other_gpus', 12, 3),
+    memory: total('memory', 1_008 * GB, 5),
+    vram: total('vram', 896 * GB, 1),
+  }, {
+    machines: { online: 6, stale: 1, paused: 1, offline: 2 },
+    alerts: [
+      { kind: 'memory_pressure', device: `${LONG} (2)`, since_ms: since },
+      { kind: 'offline', device: 'Garage', since_ms: null },
+      ...HOSTILE.map((device) => ({ kind: 'heat', device, since_ms: since })),
+    ],
+  });
 }
