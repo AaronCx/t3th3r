@@ -20,6 +20,19 @@
       ],
       "machines": 2
     },
+    "energy_today": {
+      "value": 521.3,
+      "unit": "watt_hours",
+      "status": "estimated",
+      "age_ms": 31000,
+      "sources": [
+        "macos_smc",
+        "windows_nvml",
+        "windows_pdh"
+      ],
+      "machines": 3,
+      "since_ms": 1800000000000
+    },
     "cpu_cores": {
       "value": 20,
       "unit": "count",
@@ -252,6 +265,18 @@
           "macos_smc"
         ],
         "scope": "machine"
+      },
+      "energy_today": {
+        "value": 51.25,
+        "unit": "watt_hours",
+        "status": "measured",
+        "age_ms": 31000,
+        "sources": [
+          "macos_smc"
+        ],
+        "since_ms": 1800000000000,
+        "covered_ms": 9969000,
+        "scope": "machine"
       }
     },
     {
@@ -451,6 +476,19 @@
           "windows_pdh"
         ],
         "scope": "processor_and_gpus"
+      },
+      "energy_today": {
+        "value": 462.35,
+        "unit": "watt_hours",
+        "status": "estimated",
+        "age_ms": 31000,
+        "sources": [
+          "windows_nvml",
+          "windows_pdh"
+        ],
+        "since_ms": 1800000000000,
+        "covered_ms": 8990000,
+        "scope": "processor_and_gpus"
       }
     },
     {
@@ -529,7 +567,19 @@
         }
       ],
       "main_gpu": "apple",
-      "power": null
+      "power": null,
+      "energy_today": {
+        "value": 7.7,
+        "unit": "watt_hours",
+        "status": "measured",
+        "age_ms": 31000,
+        "sources": [
+          "macos_smc"
+        ],
+        "since_ms": 1800000000000,
+        "covered_ms": 1500000,
+        "scope": "machine"
+      }
     }
   ]
 }

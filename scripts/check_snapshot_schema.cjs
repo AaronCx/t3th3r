@@ -158,6 +158,9 @@ const mistakes = [
   ["a text as a value", (d) => { d.devices[0].metrics.cpu_usage.value = "12.35"; }],
   ["a text as watts", (d) => { d.devices[0].power.value = "18.5"; }],
   ["a text as a sum", (d) => { d.totals.memory.value = "1"; }],
+  ["energy without its time", (d) => { delete d.devices[0].energy_today.covered_ms; }],
+  ["a sum without the energy", (d) => { delete d.totals.energy_today; }],
+  ["a text as energy", (d) => { d.devices[0].energy_today.value = "51.25"; }],
   ["an age as null", (d) => { d.devices[0].metrics.memory_total.age_ms = null; }],
 ];
 const mistakesOfHistory = [

@@ -9,6 +9,7 @@ mod stream;
 
 use crate::database::{delete_old, reader, set_port, shorten_log};
 use crate::fleet::{Fleet, Now, known};
+use crate::history::energy::{Day, Today, add_up};
 use crate::pairing::{Hash, viewers};
 use connection::Line;
 use hyper::server::conn::http1;
@@ -27,7 +28,7 @@ use std::time::{Duration, Instant};
 use stream::Streams;
 use t3th3r_proto::v2::unix_ms;
 use tokio::net::TcpListener;
-use tokio::task::{AbortHandle, spawn_blocking};
+use tokio::task::{AbortHandle, JoinError, spawn_blocking};
 use tokio::time::sleep;
 
 /// Where the hub listens.
@@ -109,6 +110,7 @@ pub async fn serve(
     }
     tokio::spawn(delete_every_hour(hub.clone()));
     tokio::spawn(keep_the_log_short(hub.clone()));
+    tokio::spawn(add_up_every_minute(hub.clone()));
     let mut following = Following {
         port,
         open: HashMap::new(),
@@ -132,7 +134,7 @@ pub async fn serve(
 struct Hub {
     /// One connection for everything else than the history, so there is one call at a time.
     db: Arc<tokio::sync::Mutex<Connection>>,
-    /// Only for `with_history`. A long answer must not hold up the agents and the logins.
+    /// Only for `read`. A long answer must not hold up the agents and the logins.
     history: Arc<tokio::sync::Mutex<Connection>>,
     /// The browsers that wait for the history or read it now. The requests of one wait here for each
     /// other.
@@ -142,7 +144,7 @@ struct Hub {
     streams: Streams,
     /// A caller that takes nothing of its answer for so long loses its connection.
     patience: Duration,
-    /// The time between two events of a stream.
+    /// The time between two events of a stream, and between two looks at the age of the energy.
     step: Duration,
     boot_ms: Box<dyn Fn() -> u64 + Send + Sync>,
     log: Log,
@@ -234,13 +236,44 @@ impl Hub {
             queue
         };
         let turn = queue.lock_owned().await;
-        let mut db = self.history.clone().lock_owned().await;
-        let work = move || {
+        let work = move |db: &mut Connection| {
             // A caller that is gone keeps its place until the end of its read.
             let _turn = turn;
-            work(&mut db)
+            work(db)
         };
-        spawn_blocking(work).await.unwrap()
+        self.read(work).await.unwrap()
+    }
+
+    /// A read with the second connection, in the order in which they ask. It gives an error if there is a
+    /// fault in the work.
+    async fn read<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&mut Connection) -> T + Send + 'static,
+    ) -> Result<T, JoinError> {
+        let mut db = self.history.clone().lock_owned().await;
+        spawn_blocking(move || work(&mut db)).await
+    }
+
+    /// Adds up the energy of today. Each machine is a read of its own, so nobody waits for all of them.
+    async fn add_up(&self, now: Now) {
+        let day = self.read(move |db| Day::of(db, now.unix_ms)).await;
+        let today = if let Ok(Ok(day)) = day {
+            let nodes = self.with_fleet(|fleet| fleet.nodes()).unwrap_or_default();
+            let mut machines = HashMap::new();
+            for node in nodes {
+                let sum = move |db: &mut Connection| add_up(db, node, day);
+                match self.read(sum).await {
+                    Ok(Ok(used)) => machines.extend(used.map(|used| (node, used))),
+                    _ => self.log_failure(),
+                }
+            }
+            let at = now;
+            Some(Today { at, day, machines })
+        } else {
+            self.log_failure();
+            None
+        };
+        self.with_fleet(|fleet| fleet.set_today(today));
     }
 
     /// Waits for the end of an answer, and the next one waits for this.
@@ -275,6 +308,18 @@ async fn delete_every_hour(hub: Arc<Hub>) {
             hub.log_failure();
         }
         sleep(Duration::from_secs(3_600)).await;
+    }
+}
+
+/// It looks every second, so there is a new sum at once after midnight, and also after the computer slept or
+/// somebody has set its clock.
+async fn add_up_every_minute(hub: Arc<Hub>) {
+    loop {
+        let now = hub.now();
+        if hub.with_fleet(|fleet| fleet.needs_sum(now)) == Some(true) {
+            hub.add_up(now).await;
+        }
+        sleep(hub.step).await;
     }
 }
 
@@ -414,7 +459,8 @@ impl Drop for Place {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::database::{in_file, in_memory, open};
+    use crate::database::{TestFile, in_file, in_memory, open};
+    use crate::fleet::real;
     use crate::pairing::{Pairing, new_code, new_viewer_code, pair, pair_viewer, revoke};
     use std::io::{BufRead, BufReader, Read, Write};
     use std::net::{SocketAddr, TcpStream};
@@ -739,6 +785,160 @@ mod tests {
                 // It waits for one read, but this side can see the end of another one late.
                 assert!(done.load(Ordering::SeqCst) <= before + 3);
             });
+        });
+    }
+
+    /// A hub with 3 machines. Each one drew 360 W in the first 100 seconds of a day, which are 9.9 Wh
+    /// without the first second. It also gives the log and a time an hour later. The boot clock of the hub is
+    /// 7 seconds later, as if the sum had waited for others.
+    async fn hub_with_energy() -> (Arc<Hub>, Arc<Mutex<Vec<String>>>, Now, TestFile) {
+        let (db, history, file) = in_file();
+        let day = Day::of(&db, 1_800_000_000_000).unwrap();
+        db.execute_batch(&format!(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 3)
+             INSERT INTO nodes(id, node_id, name) SELECT i, 'id ' || i, 'Machine ' || i FROM n;
+             INSERT INTO credentials(hash, role, node) SELECT randomblob(32), 'machine', id FROM nodes;
+             INSERT INTO series SELECT id, id, 'system_power', '', 'macos_smc', 'watts', 'measured'
+               FROM nodes;
+             WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 9)
+             INSERT INTO buckets SELECT id, 'a', i * 10 + 1, i * 10 + 10, 10, {0} / 1000 + i * 10,
+               {0} + i * 10000, i * 10000, i * 10000 + 9000, i * 10000, i * 10000 + 9000, 1000, 0, 0
+               FROM n, nodes;
+             INSERT INTO p10 SELECT t, node, 10, 3600, 360, 360 FROM buckets;",
+            day.from_ms
+        ))
+        .unwrap();
+        let lines = Arc::new(Mutex::new(Vec::new()));
+        let log = lines.clone();
+        let log = move |line: &str| log.lock().unwrap().push(line.to_string());
+        let mut hub = Hub::new(db, history, || 7_000, log);
+        hub.step = Duration::from_millis(5);
+        let hub = Arc::new(hub);
+        hub.look().await;
+        let now = Now {
+            unix_ms: day.from_ms + 3_600_000,
+            boot_ms: 0,
+        };
+        (hub, lines, now, file)
+    }
+
+    /// The watt-hours of each machine, and how many are in the sum.
+    fn energy(hub: &Hub, now: Now) -> ([Option<f64>; 3], u64) {
+        let later = Now {
+            boot_ms: now.boot_ms + 31_000,
+            ..now
+        };
+        let answer = hub.with_fleet(|fleet| fleet.devices(later)).unwrap();
+        let energy = |number: usize| {
+            let energy = answer.devices[number].energy_today.as_ref()?;
+            // The age counts from the beginning of the sum.
+            assert_eq!((energy.covered_ms, energy.age_ms), (99_000, 31_000));
+            Some(real(energy.value))
+        };
+        let total = answer.totals.energy_today;
+        ([0, 1, 2].map(energy), total.map_or(0, |one| one.machines))
+    }
+
+    fn block_on(work: impl Future<Output = ()>) {
+        let mut runtime = tokio::runtime::Builder::new_current_thread();
+        runtime.enable_all().build().unwrap().block_on(work);
+    }
+
+    #[test]
+    fn a_failed_sum_does_not_stay_and_ends_nothing() {
+        const GOOD: Option<f64> = Some(9.9);
+        block_on(async {
+            let (hub, lines, now, _file) = hub_with_energy().await;
+            let change = async |change: &'static str| {
+                let done = hub.with_db(move |db| db.execute_batch(change)).await;
+                done.unwrap();
+            };
+            assert_eq!(energy(&hub, now), ([None; 3], 0));
+            hub.add_up(now).await;
+            assert_eq!(energy(&hub, now), ([GOOD; 3], 3));
+            assert!(lines.lock().unwrap().is_empty());
+
+            // One machine has a name of its run that nobody can read.
+            change("UPDATE buckets SET run_id = CAST(x'ff' AS TEXT) WHERE node = 2").await;
+            hub.add_up(now).await;
+            assert_eq!(energy(&hub, now), ([GOOD, None, GOOD], 2));
+            assert_eq!(
+                *lines.lock().unwrap(),
+                ["error Could not write to the database."]
+            );
+
+            change("UPDATE buckets SET run_id = 'a'; ALTER TABLE p10 RENAME TO away").await;
+            hub.add_up(now).await;
+            assert_eq!(energy(&hub, now), ([None; 3], 0));
+            change("ALTER TABLE away RENAME TO p10").await;
+            hub.add_up(now).await;
+            assert_eq!(energy(&hub, now), ([GOOD; 3], 3));
+
+            // SQLite knows no day for this time.
+            let never = Now {
+                unix_ms: 1 << 60,
+                ..now
+            };
+            hub.add_up(never).await;
+            assert_eq!(energy(&hub, now), ([None; 3], 0));
+
+            // A fault in the code ends only its own read. This one leaves no text on the screen.
+            let fault = |_: &mut Connection| std::panic::resume_unwind(Box::new(()));
+            assert!(hub.read::<()>(fault).await.is_err());
+            hub.add_up(now).await;
+            assert_eq!(energy(&hub, now), ([GOOD; 3], 3));
+        });
+    }
+
+    /// The clock is the real one, so the invented energy is from another day.
+    #[test]
+    fn the_sum_of_another_day_does_not_stay() {
+        block_on(async {
+            let (hub, _lines, _now, _file) = hub_with_energy().await;
+            let work = tokio::spawn(add_up_every_minute(hub.clone()));
+            // The first sum comes at once. Then it is midnight, twice.
+            for _ in 0..3 {
+                let start = Instant::now();
+                while hub.with_fleet(|fleet| fleet.needs_sum(hub.now())).unwrap() {
+                    assert!(start.elapsed() < Duration::from_secs(20));
+                    sleep(Duration::from_millis(1)).await;
+                }
+                let day = Day {
+                    from_ms: 0,
+                    to_ms: 1,
+                };
+                let (at, machines) = (hub.now(), HashMap::new());
+                let yesterday = Today { at, day, machines };
+                hub.with_fleet(|fleet| fleet.set_today(Some(yesterday)));
+            }
+            work.abort();
+        });
+    }
+
+    #[test]
+    fn the_sum_waits_like_one_more_reader_and_lets_the_others_go_between() {
+        block_on(async {
+            let (hub, _lines, now, _file) = hub_with_energy().await;
+            let first = hub.history.clone().lock_owned().await;
+            let own = hub.clone();
+            let sum = tokio::spawn(async move { own.add_up(now).await });
+            yield_now().await;
+            let own = hub.clone();
+            let ask = async move {
+                let look = own.clone();
+                let read = move |_: &mut Connection| energy(&look, now);
+                own.with_history([1; 32], read).await
+            };
+            let browser = tokio::spawn(ask);
+            yield_now().await;
+            // Storing and the login do not wait for any of them.
+            hub.with_db(|_| ()).await;
+            assert!(!sum.is_finished() && !browser.is_finished());
+            drop(first);
+            // The browser waits for one read of the sum, and not for all machines.
+            assert_eq!(browser.await.unwrap(), ([None; 3], 0));
+            sum.await.unwrap();
+            assert_eq!(energy(&hub, now), ([Some(9.9); 3], 3));
         });
     }
 

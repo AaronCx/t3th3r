@@ -1692,6 +1692,45 @@ fn a_slow_or_silent_caller_is_cut_off() {
     assert_eq!(lines, ["refused reason=too_slow count=1"]);
 }
 
+/// The clock is the real one, so this works at any time of the day.
+#[test]
+fn a_new_hub_adds_up_the_energy_at_once() {
+    let folder = Folder::new("energy");
+    let first = unix_ms() / 10_000 * 10_000 - 100_000;
+    // One machine that draws 360 W, also a minute from now. So there is some time after a midnight that
+    // comes just now.
+    let insert = format!(
+        "INSERT INTO nodes(id, node_id, name) VALUES (1, '{FIRST}', 'First');
+         INSERT INTO credentials(hash, role, node) VALUES (x'00', 'machine', 1);
+         INSERT INTO series VALUES (1, 1, 'processor_power', '', 'windows_pdh', 'watts', 'estimated');
+         WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 16)
+         INSERT INTO buckets SELECT 1, 'a', i * 10 + 1, i * 10 + 10, 10, {first} / 1000 + i * 10,
+           {first} + i * 10000, i * 10000, i * 10000 + 9000, i * 10000, i * 10000 + 9000, 1000, 0, 0 FROM n;
+         INSERT INTO p10 SELECT t, 1, 10, 3600, 360, 360 FROM buckets;"
+    );
+    folder.db().execute_batch(&insert).unwrap();
+    let local = SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0);
+    let hub = Hub::serve(folder, Listen::Only(vec![local]));
+    let viewer = bearer(&hub.viewer("Browser"));
+    let (answer, energy) = eventually(|| {
+        let answer = hub.devices(&viewer).json();
+        let energy = answer["devices"][0]["energy_today"].clone();
+        energy.is_object().then_some((answer, energy))
+    });
+    assert_eq!(answer["devices"][0]["state"], "stale");
+    let [value, covered_ms, since_ms] =
+        ["value", "covered_ms", "since_ms"].map(|name| energy[name].as_f64().unwrap());
+    assert_eq!(value, (covered_ms / 100.0).round() / 100.0);
+    assert!((1.0..=170_000.0).contains(&covered_ms));
+    assert!(since_ms <= answer["now_ms"].as_f64().unwrap());
+    let total = &answer["totals"]["energy_today"];
+    assert_eq!(
+        (&total["value"], &total["machines"]),
+        (&energy["value"], &json!(1))
+    );
+    assert_eq!(total["status"], "estimated");
+}
+
 #[test]
 fn an_address_that_nobody_can_use_ends_the_start() {
     let taken = TcpListener::bind("127.0.0.1:0").unwrap();

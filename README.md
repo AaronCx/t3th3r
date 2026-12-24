@@ -226,13 +226,30 @@ A paired browser can read the names, the hardware, the newest readings and the l
 
 | Address in a paired browser | Answer |
 | --- | --- |
-| `http://127.0.0.1:7433/t3th3r/v1/devices` | All machines with their state and their newest readings, and the sums of those that are online |
+| `http://127.0.0.1:7433/t3th3r/v1/devices` | All machines with their state, their newest readings and [what they used today](#the-energy-of-today), and the sums |
 | `http://127.0.0.1:7433/t3th3r/v1/devices/ID` | One machine, by the `id` in the first answer |
 | `http://127.0.0.1:7433/t3th3r/v1/stream` | The first answer again each second, as a stream of server-sent events |
 
-The first two give JSON. **A page that reads the stream needs about 33 MB an hour with three machines,** by an estimate from a test with invented ones, in which each second brought about 9 KB. That matters on a phone without Wi-Fi. The page at `http://127.0.0.1:7433` does not use the stream yet.
+The first two give JSON. **A page that reads the stream needs about 36 MB an hour with three machines,** by an estimate from a test with invented ones, in which each second brought almost 10 KB. That matters on a phone without Wi-Fi. The page at `http://127.0.0.1:7433` does not use the stream yet.
 
-A machine that has sent nothing for a minute is offline, and then the answer has only its hardware. Other programs will use the same paths without `/t3th3r`, with the token in an `Authorization: Bearer` header, but the hub gives no tokens for them yet. [docs/openapi.json](docs/openapi.json) describes the answers. **They can change in any way until M5,** the step that makes this interface stable.
+A machine that has sent nothing for a minute is offline, and then the answer has only its hardware and its energy of today. Other programs will use the same paths without `/t3th3r`, with the token in an `Authorization: Bearer` header, but the hub gives no tokens for them yet. [docs/openapi.json](docs/openapi.json) describes the answers. **They can change in any way until M5,** the step that makes this interface stable.
+
+#### The energy of today
+
+`energy_today` in the same answers is what a machine has used since midnight, in watt-hours. The one under `totals` is the sum of all machines, **also of those that are offline now.** The other sums are only of those that are online. The hub adds it up again once a minute, and midnight is the one of the computer with the hub.
+
+**The real use is higher, because only what somebody measured is in the number:**
+
+- **Time:** nothing is added while a machine sleeps, while its agent is paused or stopped, and for each hole of more than 5 seconds. `covered_ms` says how much time of the day is in it. If the processor and the graphics cards have different times, it is the shortest one. **A processor or card without any reading since midnight is missing in the number, and `covered_ms` does not show it.** Look at `scope`: it says `processor_and_gpus`, or only `processor` or `gpus` if the other one is missing. If one of several cards is missing, nothing shows it.
+- **Parts:** a PC has only its processor and its NVIDIA cards in it. A Mac is [measured behind its power supply](#apple-silicon-whole-mac-power).
+- **Late steps:** if the hub or the network was away, the agent sends the missing steps later, and the next sum has them.
+
+It is `null`, and never 0, if nobody measured the power of a machine today or if a sum failed. It is also `null` for about a minute after midnight, and for about a minute after the agent of a new machine has started, until a sum finds the first steps.
+
+**In two cases it can be too high,** because some time from before midnight counts for the new day:
+
+- **Requests were late at midnight.** Then it is up to a minute, or more if the hub computer slept.
+- **The clock of the hub computer was fast before midnight,** and somebody has corrected it since. Then it is up to as much as the clock was wrong.
 
 #### Read the history
 
@@ -577,7 +594,7 @@ On Windows, run `py -3.12 -B scripts/capture_m1_accuracy.py --gpu-temperature` s
 
 ## What’s next
 
-M1, the agent for one machine, is finished, and work on M2, a hub with one dashboard for several machines, has started. The agent can already run in the background. It prints snapshot format 2 and can send it to a hub. The types of that format are in `crates/proto`. The hub is in `crates/hub`. It can pair machines, store what they send, and give the newest readings and the history to a paired browser as JSON. Next comes a dashboard that shows them.
+M1, the agent for one machine, is finished, and work on M2, a hub with one dashboard for several machines, has started. The agent can already run in the background. It prints snapshot format 2 and can send it to a hub. The types of that format are in `crates/proto`. The hub is in `crates/hub`. It can pair machines, store what they send, and give the newest readings, the energy of today and the history to a paired browser as JSON. Next comes a dashboard that shows them.
 
 Linux collectors and adapters for oMLX, LM Studio, llama.cpp, Ollama and vLLM follow. Other planned work includes optional local inference routing, vendor API spending and electricity cost estimates where measured power and throughput are available. The standalone agent has no provider or account integration. Planned subscription readings would use documented Claude Code and Codex interfaces. A versioned API for optional consumers is planned for M5.
 

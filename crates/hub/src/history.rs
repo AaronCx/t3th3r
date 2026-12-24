@@ -4,6 +4,7 @@
 //! another source is on another line.
 
 mod breaks;
+pub mod energy;
 mod recent;
 
 use crate::fleet::{Now, POWERS, power_scope, real, rounded, word};
