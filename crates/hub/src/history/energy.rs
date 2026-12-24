@@ -8,7 +8,7 @@ use crate::fleet::{MEASURED, Now, POWERS, power_scope};
 use crate::ingest::MAX_NUMBER;
 use rusqlite::{Connection, params};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use t3th3r_proto::api::Word;
+use t3th3r_proto::api::{Price, Word};
 
 const HOUR_MS: f64 = 3_600_000.0;
 /// No honest machine has as many rows in a day: one for each slot, and one more for each pause and each start
@@ -71,6 +71,8 @@ pub struct Used {
 pub struct Today {
     pub at: Now,
     pub day: Day,
+    /// What electricity costs on this day.
+    pub price: Option<Price>,
     pub machines: HashMap<i64, Used>,
 }
 

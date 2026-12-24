@@ -13,7 +13,8 @@ function says({ title, text, command }: Said, ...expected: string[]) {
 test('what the page says before an answer and without one', () => {
   says(STARTED, 'The hub is running.');
   says(QUESTION, 'Pair this browser with the hub? '
-    + 'It can then read the names, the hardware and the newest readings of all your machines.');
+    + 'It can then read the names, the hardware, the newest readings and the last 7 days of all your machines, '
+    + 'and your price of electricity.');
   says(ANSWERLESS,
     'The hub does not answer. Check that it runs and that Tailscale is on. Then reload this page.');
 });

@@ -23,6 +23,15 @@ pub struct Devices {
     pub hub_version: String,
     pub machines: Machines,
     pub totals: Totals,
+    /// The price of today, by the day of the hub computer. The hub reads it with each sum of the energy, once
+    /// a minute. It is null if no price counts today, until the first sum after a start of the hub, and if the
+    /// hub could not read it.
+    ///
+    /// A cost in cents is the value of `power` or `energy_today` times `cents_per_kwh`, divided by 1,000. For
+    /// `power` that is the cost of an hour. **It is at least that much, also when their `status` is
+    /// `measured`,** because the loss in the power supply is not in it.
+    #[schema(required = true)]
+    pub price: Option<Price>,
     /// What somebody should look at now. They are in the order of `devices`, and at most three are of one
     /// machine: `stale` or `offline`, then `heat`, then `memory_pressure`.
     #[serde(default)]
@@ -30,6 +39,15 @@ pub struct Devices {
     pub alerts: Vec<Alert>,
     /// In the order in which they were paired.
     pub devices: Vec<Device>,
+}
+
+/// What electricity costs, the same for all machines.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct Price {
+    /// US cents for a kilowatt-hour, with at most four decimals.
+    pub cents_per_kwh: f64,
+    /// The date from which it counts, such as `2026-01-01`. It counts for whole days.
+    pub from: String,
 }
 
 /// One thing that somebody should look at. It is here for as long as it lasts.

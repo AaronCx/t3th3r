@@ -11,6 +11,7 @@ use crate::database::{delete_old, reader, set_port, shorten_log};
 use crate::fleet::{Fleet, Now, known};
 use crate::history::energy::{Day, Today, add_up};
 use crate::pairing::{Hash, viewers};
+use crate::price;
 use connection::Line;
 use hyper::server::conn::http1;
 use hyper_util::rt::TokioTimer;
@@ -282,10 +283,20 @@ impl Hub {
         spawn_blocking(move || work(&mut db)).await
     }
 
-    /// Adds up the energy of today. Each machine is a read of its own, so nobody waits for all of them.
+    /// Adds up the energy of today and reads the price of this day. Each machine is a read of its own, so
+    /// nobody waits for all of them.
     async fn add_up(&self, now: Now) {
-        let day = self.read(move |db| Day::of(db, now.unix_ms)).await;
-        let today = if let Ok(Ok(day)) = day {
+        let day = move |db: &mut Connection| {
+            let day = Day::of(db, now.unix_ms);
+            day.map(|day| (day, price::on(db, day)))
+        };
+        let day = self.read(day).await;
+        let today = if let Ok(Ok((day, price))) = day {
+            // The energy is good also without it.
+            let price = price.unwrap_or_else(|_| {
+                self.log_failure();
+                None
+            });
             let nodes = self.with_fleet(|fleet| fleet.nodes()).unwrap_or_default();
             let mut machines = HashMap::new();
             for node in nodes {
@@ -295,8 +306,12 @@ impl Hub {
                     _ => self.log_failure(),
                 }
             }
-            let at = now;
-            Some(Today { at, day, machines })
+            Some(Today {
+                at: now,
+                day,
+                price,
+                machines,
+            })
         } else {
             self.log_failure();
             None
@@ -926,6 +941,49 @@ mod tests {
         });
     }
 
+    #[test]
+    fn a_new_price_comes_with_the_next_sum_and_a_broken_one_takes_only_itself_away() {
+        block_on(async {
+            let (hub, lines, now, _file) = hub_with_energy().await;
+            let cents = |hub: &Hub| {
+                let price = hub.with_fleet(|fleet| fleet.devices(now)).unwrap().price;
+                price.map(|price| price.cents_per_kwh)
+            };
+            hub.add_up(now).await;
+            assert_eq!(cents(&hub), None);
+            for (dollars, expected) in [("0.20", 20.0), ("0.25", 25.0)] {
+                let set = move |db: &mut Connection| {
+                    let day = Day::of(db, now.unix_ms).unwrap();
+                    price::set(db, dollars, Some("2026-01-01"), day).unwrap()
+                };
+                assert!(hub.with_db(set).await);
+                hub.add_up(now).await;
+                assert_eq!(cents(&hub), Some(expected));
+            }
+            assert!(lines.lock().unwrap().is_empty());
+
+            // Somebody changes the row by hand, and the second value is not even a text. Only the last one is a
+            // problem of the hub.
+            for (change, expected, logged) in [
+                ("UPDATE settings SET value = '0'", None, 0),
+                ("UPDATE settings SET value = CAST(x'ff' AS TEXT)", None, 0),
+                ("UPDATE settings SET value = '0.25'", Some(25.0), 0),
+                ("ALTER TABLE settings RENAME TO away", None, 1),
+            ] {
+                let changed = hub.with_db(move |db| db.execute_batch(change)).await;
+                assert_eq!(changed, Ok(()));
+                hub.add_up(now).await;
+                assert_eq!(cents(&hub), expected, "{change}");
+                assert_eq!(energy(&hub, now), ([Some(9.9); 3], 3), "{change}");
+                assert_eq!(lines.lock().unwrap().len(), logged, "{change}");
+            }
+            assert_eq!(
+                *lines.lock().unwrap(),
+                ["error Could not write to the database."]
+            );
+        });
+    }
+
     /// A hub with one desktop, which has not sent anything yet, and its boot clock.
     async fn hub_with_desktop() -> (Arc<Hub>, Arc<AtomicU64>) {
         let db = in_memory();
@@ -1044,7 +1102,12 @@ mod tests {
                     to_ms: 1,
                 };
                 let (at, machines) = (hub.now(), HashMap::new());
-                let yesterday = Today { at, day, machines };
+                let yesterday = Today {
+                    at,
+                    day,
+                    price: None,
+                    machines,
+                };
                 hub.with_fleet(|fleet| fleet.set_today(Some(yesterday)));
             }
             work.abort();

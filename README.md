@@ -178,9 +178,11 @@ The hub is the same program in another role. It runs on one computer and keeps t
 | `t3th3r agent pair URL CODE` | Runs on the machine that you want to add. See [Pair a machine](#pair-a-machine). |
 | `t3th3r hub pair --viewer [NAME]` | Prints a link for one browser, with a code of the same kind. See [Pair a browser](#pair-a-browser). |
 | `t3th3r hub revoke NAME` | The machine can no longer send, or the browser can no longer read. The history of a machine stays. Put a name with spaces in quotation marks. |
+| `t3th3r hub price 0.20 [--from 2026-01-01]` | Sets your price of electricity in dollars, from this date on or from today on. See [What it costs](#what-it-costs). |
+| `t3th3r hub price` | Prints all prices and says which one counts today |
 | `t3th3r hub uninstall` | Stops the hub and deletes its job and its program |
 
-`hub pair` and `hub revoke` also work while the hub is running.
+`hub pair`, `hub revoke` and `hub price` also work while the hub is running.
 
 To see that the hub runs, open `http://127.0.0.1:7433` on the same computer. The page says whether this browser is paired, and nothing else yet.
 
@@ -209,7 +211,7 @@ Both computers need this program. If they are not the same computer, both also n
 
 ### Pair a browser
 
-A paired browser can read the names, the hardware, the newest readings and the last 7 days of all your machines. It cannot change anything.
+A paired browser can read the names, the hardware, the newest readings and the last 7 days of all your machines, and your [price of electricity](#what-it-costs). It cannot change anything.
 
 1. On the computer with the hub, run `t3th3r hub pair --viewer`. You can add a name, for example `t3th3r hub pair --viewer "My phone"`. The command prints a link for each address of the hub:
 
@@ -232,7 +234,7 @@ A paired browser can read the names, the hardware, the newest readings and the l
 
 | Address in a paired browser | Answer |
 | --- | --- |
-| `http://127.0.0.1:7433/t3th3r/v1/devices` | All machines with their state, their newest readings and [what they used today](#the-energy-of-today), and the sums |
+| `http://127.0.0.1:7433/t3th3r/v1/devices` | All machines with their state, their newest readings and [what they used today](#the-energy-of-today), the sums, and [the price of electricity](#what-it-costs) |
 | `http://127.0.0.1:7433/t3th3r/v1/devices/ID` | One machine, by the `id` in the first answer |
 | `http://127.0.0.1:7433/t3th3r/v1/stream` | The first answer again each second, as a stream of server-sent events |
 
@@ -284,6 +286,33 @@ It is `null`, and never 0, if nobody measured the power of a machine today or if
 - **Requests were late at midnight.** Then it is up to a minute, or more if the hub computer slept.
 - **The clock of the hub computer was fast before midnight,** and somebody has corrected it since. Then it is up to as much as the clock was wrong.
 
+#### What it costs
+
+The hub knows your price of electricity only if you type it. Run this on the computer with the hub, with the price of a kilowatt-hour in US dollars:
+
+```
+$ t3th3r hub price 0.25 --from 2027-01-01
+From 2026-01-01: 20 cents per kWh (counts today)
+From 2027-01-01: 25 cents per kWh
+The hub uses it within a minute. Every paired browser can read it.
+```
+
+- **A price counts from its date until the next one,** always for whole days of the computer with the hub. Without `--from` it counts from today on. The date can be in the future, for example if you know when your tariff changes.
+- **To correct a price,** type the right one for the same date. You cannot take a price away.
+- **There is one price for all machines and all hours of the day.** For a laptop that you charge somewhere else it is wrong.
+- **Your shell can keep the command in its history,** and the price with it. On a Mac, other accounts can also see it in the list of processes while the command runs.
+
+`price` in the first and the third answer is the one of today, in US cents: `{"cents_per_kwh": 20.0, "from": "2026-01-01"}`. It is `null` if no price counts today, and until the first sum of the energy after a start of the hub. **If `price` is still missing after a minute, install the hub again.** The installed hub is a copy of the program, and an older one ignores the price without a word. On Windows, stop the hub instead and start the new program with `t3th3r hub run`.
+
+The hub computes no cost. In cents it is the value of `power` or `energy_today` times `cents_per_kwh`, divided by 1,000. At 20 cents, 100 W cost 2 cents an hour, and 500 Wh cost 10 cents.
+
+**The real cost is higher.** These parts are missing in the number:
+
+- **On a PC:** everything except the processor and the NVIDIA cards, so the mainboard, the memory, the disks, the fans, a card of another maker and the loss in the power supply. The processor is missing too if Windows does not offer [its counters](#processor-power-on-windows). Nobody has measured yet how much all that is.
+- **On a Mac:** the loss in its power supply. Without a reading for [the whole Mac](#apple-silicon-whole-mac-power) only the chip is in it.
+- **Everything else on your bill:** monitors, the router and other devices, fixed monthly fees, and taxes that are not in the price that you typed.
+- **Time without a measurement:** while a machine sleeps, while its agent is paused or stopped, and each hole.
+
 #### Read the history
 
 The same browser can read the past of one machine at `http://127.0.0.1:7433/t3th3r/v1/history`. The question comes after a `?`. This one asks for 24 hours of the CPU usage and the watts:
@@ -332,7 +361,7 @@ The hub listens on port 7433 of two addresses: `127.0.0.1`, and the address of t
 
 - **On the same computer** every program and every account can open the page. **Over Tailscale** every device can, if the rules of your network allow it. The page itself has no data.
 - **To store something, a machine needs a token, and so does a browser to read something.** Each gets one for a code from `hub pair`, a browser as a cookie. A machine cannot read with its token, and a browser cannot store anything. The token works only from the address that the device had when it paired. The database holds only the SHA-256 of a code or a token.
-- **A paired browser sees all machines,** also their last 7 days.
+- **A paired browser sees all machines,** also their last 7 days, and your price of electricity.
 - **Use only the address with numbers.** The hub refuses requests for a machine name or through `tailscale serve`. On the same computer `localhost:7433` works too.
 - **The hub has no encryption of its own.** Tailscale encrypts everything between two machines.
 - **An agent cannot check who answers on port 7433, and a browser cannot either.** While the hub is not running, another account on the same computer could take the port. It would get the tokens, the cookies and the newest readings, and it could make the agents drop the steps that still wait. So run the hub only on a computer whose accounts you trust.
@@ -352,9 +381,9 @@ The hub listens on port 7433 of two addresses: `127.0.0.1`, and the address of t
 | Log | `~/Library/Logs/T3TH3R/hub.log` | `%LOCALAPPDATA%\T3TH3R\logs\hub.log` |
 | Job | `~/Library/LaunchAgents/t3th3r.hub.plist` | None |
 
-In the data folder, `hub.db`, `hub.db-wal` and `hub.db-shm` together are the database. The empty file `hub.lock` makes sure that only one hub uses it. **The database holds the names of your machines and of the paired browsers, the Tailscale addresses of both, and the hardware and the readings of the machines, so keep it private.** On a Mac only your account can open these files.
+In the data folder, `hub.db`, `hub.db-wal` and `hub.db-shm` together are the database. The empty file `hub.lock` makes sure that only one hub uses it. **The database holds the names of your machines and of the paired browsers, the Tailscale addresses of both, the hardware and the readings of the machines, and your price of electricity, so keep it private.** On a Mac only your account can open these files.
 
-The log has the same size and times as [the log of the agent](#the-log). It holds when the hub started, its version and process number, its port, whether it found Tailscale, pairings, errors, and how many requests, buckets or series it refused and why. It holds no names, addresses, codes, tokens or readings.
+The log has the same size and times as [the log of the agent](#the-log). It holds when the hub started, its version and process number, its port, whether it found Tailscale, pairings, errors, and how many requests, buckets or series it refused and why. It holds no names, addresses, codes, tokens, readings or prices.
 
 ### Limits of the hub
 
@@ -657,9 +686,9 @@ On Windows, run `py -3.12 -B scripts/capture_m1_accuracy.py --gpu-temperature` s
 
 ## What’s next
 
-M1, the agent for one machine, is finished, and work on M2, a hub with one dashboard for several machines, has started. The agent can already run in the background. It prints snapshot format 2 and can send it to a hub. The types of that format are in `crates/proto`. The hub is in `crates/hub`. It can pair machines, store what they send, and give the newest readings, alerts, the energy of today and the history to a paired browser as JSON. Next comes a dashboard that shows them.
+M1, the agent for one machine, is finished, and work on M2, a hub with one dashboard for several machines, has started. The agent can already run in the background. It prints snapshot format 2 and can send it to a hub. The types of that format are in `crates/proto`. The hub is in `crates/hub`. It can pair machines, store what they send, and give the newest readings, alerts, the energy of today, the price of electricity and the history to a paired browser as JSON. Next comes a dashboard that shows them.
 
-Linux collectors and adapters for oMLX, LM Studio, llama.cpp, Ollama and vLLM follow. Other planned work includes optional local inference routing, vendor API spending and electricity cost estimates where measured power and throughput are available. The standalone agent has no provider or account integration. Planned subscription readings would use documented Claude Code and Codex interfaces. A versioned API for optional consumers is planned for M5.
+Linux collectors and adapters for oMLX, LM Studio, llama.cpp, Ollama and vLLM follow. Other planned work includes optional local inference routing, vendor API spending and estimates of the electricity cost per million tokens where measured power and throughput are available. The standalone agent has no provider or account integration. Planned subscription readings would use documented Claude Code and Codex interfaces. A versioned API for optional consumers is planned for M5.
 
 ## Prior art
 

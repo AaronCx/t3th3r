@@ -233,6 +233,7 @@ export interface components {
              * @description The clock of the hub.
              */
             now_ms: number;
+            price: components["schemas"]["Price"] | null;
             totals: components["schemas"]["Totals"];
         };
         /**
@@ -412,6 +413,16 @@ export interface components {
             unit: string;
             /** Format: double */
             value: number;
+        };
+        /** @description What electricity costs, the same for all machines. */
+        Price: {
+            /**
+             * Format: double
+             * @description US cents for a kilowatt-hour, with at most four decimals.
+             */
+            cents_per_kwh: number;
+            /** @description The date from which it counts, such as `2026-01-01`. It counts for whole days. */
+            from: string;
         };
         /** @description Every other answer. */
         Problem: {

@@ -7,7 +7,8 @@ const HOW = 'Run this command on the computer with the hub. It prints a link. Op
 const COMMAND = 't3th3r hub pair --viewer';
 const BUTTON = 'Pair this browser';
 const QUESTION = 'Pair this browser with the hub? '
-  + 'It can then read the names, the hardware and the newest readings of all your machines.';
+  + 'It can then read the names, the hardware, the newest readings and the last 7 days of all your machines, '
+  + 'and your price of electricity.';
 const PAIRED = 'This browser is paired. The dashboard comes next.';
 const ANSWERLESS = 'The hub does not answer. Check that it runs and that Tailscale is on. Then reload this page.';
 

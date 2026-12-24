@@ -81,6 +81,10 @@
       "machines": 2
     }
   },
+  "price": {
+    "cents_per_kwh": 20.0,
+    "from": "2026-01-01"
+  },
   "alerts": [
     {
       "kind": "heat",
