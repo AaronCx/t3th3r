@@ -68,6 +68,8 @@ test('every machine of the frozen answer of the hub', () => {
       state: { sign: 'online', word: 'online' },
       isAlert: true,
       isDimmed: false,
+      seen: 1800009999400,
+      hasGpu: true,
       fields: [
         some('cpu', 'CPU', { value: '12%', bar: 12.35 }),
         some('gpu', 'GPU', { value: '100%', bar: 100, note: 'time active, not load' }),
@@ -88,6 +90,8 @@ test('every machine of the frozen answer of the hub', () => {
       state: { sign: 'online', word: 'online' },
       isAlert: false,
       isDimmed: false,
+      seen: 1800009999200,
+      hasGpu: true,
       fields: [
         some('cpu', 'CPU', { value: '93%', bar: 93.46, tone: 'high' }),
         some('gpu', 'GPU', { value: '98%', bar: 98.7 }),
@@ -110,6 +114,8 @@ test('every machine of the frozen answer of the hub', () => {
       state: { sign: 'offline', word: 'offline' },
       isAlert: false,
       isDimmed: false,
+      seen: 1800006800000,
+      hasGpu: true,
       fields: empty,
       foot: [part('Last seen', clock(1800006800000, NOW)), part('Laptops may sleep, no alert')],
       more: null,
@@ -123,6 +129,8 @@ test('every machine of the frozen answer of the hub', () => {
       state: { sign: 'paused', word: 'paused' },
       isAlert: false,
       isDimmed: false,
+      seen: 1800009400000,
+      hasGpu: true,
       fields: empty,
       foot: [part('Paused since', clock(1800009400000, NOW)), part('No alert in a pause')],
       more: null,
@@ -131,6 +139,16 @@ test('every machine of the frozen answer of the hub', () => {
   ];
   assert.equal(cards.length, expected.length);
   cards.forEach((one, index) => assert.deepEqual(one, expected[index]));
+});
+
+test('only a machine that has measured no GPU has no line for one', () => {
+  const count = (change: Partial<Metric>) => online(pc((device) => {
+    device.gpus = [];
+    device.metrics.gpu_count = { ...device.metrics.gpu_count!, ...change };
+  })).hasGpu;
+  assert.equal(count({ value: 0 }), false);
+  assert.equal(count({ value: undefined, status: 'unavailable', reason: 'read_failed' }), true);
+  assert.equal(online(pc((device) => { device.metrics = {}; device.gpus = []; })).hasGpu, true);
 });
 
 test('a silent machine says whether that is normal', () => {

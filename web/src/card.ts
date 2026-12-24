@@ -66,6 +66,10 @@ export interface Card {
   /** The frame is orange. */
   isAlert: boolean;
   isDimmed: boolean;
+  /** When the hub has heard it last. */
+  seen: number | null;
+  /** False only if the machine says so. */
+  hasGpu: boolean;
   fields: Field[];
   foot: [Part | null, Part | null];
   more: MoreGpus | null;
@@ -103,6 +107,8 @@ export function card(device: Device, { alerts, price }: Hub, now: number, isKnow
     state: isKnown ? state(device, isWaiting, now) : { sign: 'unknown', word: 'not known' },
     isAlert: own.length > 0,
     isDimmed: isKnown && device.state === 'stale',
+    seen: device.last_seen_ms,
+    hasGpu: valueOf(device.metrics, 'gpu_count') !== 0,
     fields: fields(device, price, isSilent),
     foot: isSilent ? silentFoot(device, own, now, isKnown) : foot(device),
     more: moreGpus(device, isSilent),

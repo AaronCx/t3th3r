@@ -1,8 +1,9 @@
 import type { Locator, Page } from '@playwright/test';
 import { alert, attic, desk, type Devices, extremes, fleet, laptop, nobody, studio, sums } from './answers.ts';
 import { expect, test } from './fake.ts';
-import { cardOf, cards, chip, LINE, misplaced, note, part, resize, seconds, show, showWithClock, style, total, WIDTHS }
-  from './look.ts';
+import {
+  cardOf, cards, chip, edges, LINE, misplaced, note, part, resize, seconds, show, showWithClock, style, total, WIDTHS,
+} from './look.ts';
 
 const KINDS = ['machines', 'cores', 'gpu', 'memory', 'power', 'cost', 'energy', 'streams', 'alerts'];
 const three = () => fleet(studio(), desk(), laptop());
@@ -296,24 +297,29 @@ test('a line below a total has at most two rows, and a row of nine keeps its hei
   }
 });
 
-test('a desktop has a bar with the connection at the bottom, and no key yet', async ({ page, hub }) => {
+test('a desktop has a bar at the bottom, with its keys and the connection', async ({ page, hub }) => {
   await resize(page, 1360);
   await showWithClock(page, hub, fleet(desk()));
   const bar = page.locator('.keys');
-  await expect(bar).toHaveText(/^Live \d\d:\d\d$/, LINE);
-  await expect(bar.getByRole('button')).toHaveCount(0);
+  const word = bar.locator('span');
+  await expect(bar).toHaveText(/^c Chart\s+Live \d\d:\d\d$/, LINE);
+  await expect(bar.getByRole('button')).toHaveCount(1);
   const place = (await bar.boundingBox())!;
-  expect(place.y + place.height).toBe(860);
-  expect(place.width).toBe(1360);
+  const height = await page.evaluate(() => (matchMedia('(pointer: coarse)').matches ? 52 : 34));
+  expect([place.y + place.height, place.height, place.width]).toEqual([860, height, 1360]);
+  expect((await edges(bar.locator('b'))).left).toBeCloseTo(24, 0);
+  expect((await edges(word)).right).toBeCloseTo(1336, 0);
+  // The head of a phone has the word.
   await resize(page, 813);
-  await expect(bar).toBeHidden();
+  await expect(word).toBeHidden();
   await resize(page, 814);
   hub.answers = [null];
   await seconds(page, 5);
-  await expect(bar).toHaveText('Reconnecting');
+  await expect(word).toHaveText('Reconnecting');
   await seconds(page, 55);
-  await expect(bar).toHaveText('Hub unreachable');
-  expect(await style(bar, 'color')).toBe('rgb(249, 115, 22)');
+  await expect(word).toHaveText('Hub unreachable');
+  expect(await style(word, 'color')).toBe('rgb(249, 115, 22)');
+  expect(await style(bar.getByRole('button'), 'color')).toBe('rgb(245, 245, 244)');
 });
 
 test('an answer that the page cannot read leaves no old total and no open note', async ({ page, hub }) => {

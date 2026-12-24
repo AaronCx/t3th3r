@@ -1,9 +1,15 @@
 // The connection to the hub and what came through it. `link.ts` says what has to be open, and this opens
 // it and ends it.
+import { hubNow } from './age.ts';
 import type { components } from './api.d.ts';
+import { addHistory, asked, due, follow, QUESTION, refused, type Fleet, type Lines } from './lines.ts';
 import { newLink, step, type Event } from './link.ts';
 
-type Devices = components['schemas']['Devices'];
+type Schemas = components['schemas'];
+type Devices = Schemas['Devices'];
+
+/** After that the next machine gets its turn. */
+const ANSWER_MS = 10_000;
 
 class Hub {
   /** The own clock when something happened last. */
@@ -11,25 +17,85 @@ class Hub {
   link = $state.raw(newLink(this.time));
   /** The newest answer or event. */
   all: Devices | null = $state.raw(null);
+  /** The graphs. */
+  lines: Fleet = $state.raw(new Map());
   /** Ends the open question or stream. */
   #end = new AbortController();
+  /** Ends the open question for a history. There is never more than one, because the hub lets them wait for
+   * each other. */
+  #question: AbortController | null = null;
 
   /** Takes everything that happens, and what came with it. */
   send(event: Event, all?: Devices) {
-    const { start, phase } = this.link;
+    const { start, phase, clears } = this.link;
     this.time = Date.now();
     this.link = step(this.link, event, this.time);
     const isNew = this.link.start !== start;
     if (isNew) {
       this.#end.abort();
       this.#end = new AbortController();
-    } else if (all && 'start' in event && event.start === start) {
+      this.#question?.abort();
+      this.#question = null;
+    }
+    // A clock was set, so the old points have wrong times.
+    if (this.link.clears !== clears) this.lines = new Map();
+    if (!isNew && all && 'start' in event && event.start === start) {
       this.all = all;
+      this.#follow(all, event.kind === 'event' && phase !== 'live');
     }
     if (isNew || this.link.phase !== phase) {
       if (this.link.phase === 'ask') this.#ask();
       if (this.link.phase === 'open') this.#listen();
     }
+    this.#past();
+  }
+
+  #follow(all: Devices, isFirst: boolean) {
+    try {
+      this.lines = follow(this.lines, all, isFirst);
+    } catch {
+      // The hub is newer than this page. The page says so, and the connection goes on.
+      this.lines = new Map();
+    }
+  }
+
+  /** Asks for the history of the next machine that needs it. */
+  async #past() {
+    const { phase, times } = this.link;
+    const id = phase === 'live' && times && !this.#question ? due(this.lines, hubNow(times, this.time)) : null;
+    if (id === null) return;
+    const question = new AbortController();
+    this.#question = question;
+    this.#change(id, asked);
+    const limit = setTimeout(() => question.abort(), ANSWER_MS);
+    let past: Schemas['History'] | undefined;
+    let isRefused = false;
+    try {
+      const address = `/t3th3r/v1/history?device=${encodeURIComponent(id)}&${QUESTION}`;
+      const answer = await fetch(address, { signal: question.signal });
+      isRefused = answer.status === 400;
+      if (answer.status === 200) past = await answer.json();
+    } catch {
+      // The line stays as it is.
+    }
+    clearTimeout(limit);
+    // Another connection has begun, and it asks for itself.
+    if (this.#question !== question) return;
+    this.#question = null;
+    if (isRefused) this.#change(id, refused);
+    const main = this.all?.devices.find((device) => device.id === id)?.main_gpu ?? null;
+    try {
+      if (past) this.#change(id, (lines) => addHistory(lines, past, main));
+    } catch {
+      // It is no history.
+    }
+    this.#past();
+  }
+
+  /** The machine can be gone meanwhile. */
+  #change(id: string, change: (lines: Lines) => Lines) {
+    const lines = this.lines.get(id);
+    if (lines) this.lines = new Map(this.lines).set(id, change(lines));
   }
 
   async #ask() {
