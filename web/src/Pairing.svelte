@@ -1,7 +1,11 @@
 <script lang="ts">
-  import { ANSWERLESS, answered, QUESTION, type Said, STARTED } from './words.ts';
+  import Logo from './Logo.svelte';
+  import { ANSWERLESS, answered, QUESTION, type Said } from './words.ts';
 
-  let said: Said = $state.raw(STARTED);
+  /** `onpaired` also comes after a wrong code, if this browser was paired already. */
+  let { onpaired }: { onpaired: () => void } = $props();
+
+  let said: Said = $state.raw(QUESTION);
   // Whether the page asks before it uses the code of a link.
   let asks = $state(false);
   // Goes up when another link is opened in this tab. A late answer for the last one is then old.
@@ -27,30 +31,26 @@
     const own = starts;
     // A second click would be a wrong guess.
     asks = false;
-    let next: Said;
+    let next: Said | null;
     try {
-      const paired = code ? await send(code) : null;
+      const paired = await send(code);
       // Also after a wrong code, because this browser can be paired already.
       const { status } = await fetch('/t3th3r/v1/devices');
-      next = answered(paired, status);
+      next = status === 200 ? null : answered(paired, status);
     } catch {
       next = ANSWERLESS;
     }
-    if (own === starts) {
-      said = next;
-    }
+    if (own !== starts) return;
+    if (next) said = next;
+    else onpaired();
   }
 
   // Every website can open this page with a wrong code, again and again, and five of them cancel all
   // codes. So the page uses a code only after a click.
   function start() {
     starts += 1;
-    if (location.hash.length > 1) {
-      said = QUESTION;
-      asks = true;
-    } else {
-      look('');
-    }
+    asks = location.hash.length > 1;
+    said = asks ? QUESTION : answered(null, 401);
   }
 
   start();
@@ -58,19 +58,13 @@
 
 <svelte:window onhashchange={start} />
 
-<header class="brand">
-  <svg width="26" height="26" viewBox="0 0 20 20" fill="none" stroke="#3B82F6" stroke-width="1.6" aria-hidden="true">
-    <circle cx="10" cy="4.5" r="2.5" />
-    <circle cx="4" cy="15" r="2.5" />
-    <circle cx="16" cy="15" r="2.5" />
-    <path d="M8.7 6.7 5.2 12.8M11.3 6.7l3.5 6.1M6.5 15h7" />
-  </svg>
-  T3TH3R
-</header>
-<main class="box">
-  <h1>{said.title}</h1>
-  {#if said.text}<p>{said.text}</p>{/if}
-  <!-- Without an ID, because a link of any website could put the focus on it. The space bar is then a click. -->
-  {#if asks}<button class="go" onclick={() => look(location.hash.slice(1))}>Pair this browser</button>{/if}
-  {#if said.command}<code class="cmd">{said.command}</code>{/if}
-</main>
+<div class="pairing">
+  <header class="brand"><Logo size={26} />T3TH3R</header>
+  <main class="box">
+    <h1>{said.title}</h1>
+    {#if said.text}<p>{said.text}</p>{/if}
+    <!-- Without an ID, because a link of any website could put the focus on it. The space bar is then a click. -->
+    {#if asks}<button class="go" onclick={() => look(location.hash.slice(1))}>Pair this browser</button>{/if}
+    {#if said.command}<code class="cmd">{said.command}</code>{/if}
+  </main>
+</div>

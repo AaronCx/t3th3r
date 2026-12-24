@@ -1,4 +1,114 @@
-/** What the page says. The first sentence is large. */
+// The words of the page for the words of the hub. New ones can come at any time. One that the page does not
+// know is shown as it came.
+
+type Words = Record<string, string>;
+
+// Without `hasOwn`, "constructor" would be a word too.
+const say = (words: Words, word: string): string => (Object.hasOwn(words, word) ? words[word]! : word);
+
+/** Those that say something, in one line. */
+export const list = (parts: string[]): string => parts.filter(Boolean).join(', ');
+
+export const heatWord = (level: number): string => ['normal', 'warm', 'hot', 'very hot'][level] ?? `level ${level}`;
+
+/** Nothing for a normal one. */
+export const pressureWord = (level: number): string =>
+  ['', 'pressure raised', 'pressure high'][level] ?? `pressure level ${level}`;
+
+/** What stands before and behind the name of the machine. */
+export function alertWords(kind: string): [string, string] {
+  switch (kind) {
+    case 'offline':
+      return ['', ' is offline'];
+    case 'heat':
+      return ['', ' is hot'];
+    case 'memory_pressure':
+      return ['Memory tight on ', ''];
+    case 'stale':
+      return ['', ' does not answer'];
+    default:
+      return [`${kind}: `, ''];
+  }
+}
+
+const REASONS: Words = {
+  no_window: 'in a moment',
+  not_present: 'none here',
+  no_driver: 'no driver',
+  access_denied: 'not allowed',
+  incomplete: 'incomplete',
+  out_of_range: 'wrong value',
+  read_failed: 'read failed',
+  system_default: 'default',
+};
+
+/** Why there is no value. Without a reason the machine does not send this metric at all. */
+export const reasonWord = (reason: string | undefined): string =>
+  reason === undefined ? 'not measured' : say(REASONS, reason);
+
+const BREAKS: Words = {
+  restarted: 'restarted',
+  stopped: 'agent stopped',
+  paused: 'paused',
+  asleep: 'slept',
+  missing: 'no data',
+  no_data: 'nothing newer yet',
+};
+
+export const breakWord = (kind: string): string => say(BREAKS, kind);
+
+/** What the watts contain. `gpus` is how many GPUs are in them. */
+export function scopeWord(scope: string, gpus: number): string {
+  const gpu = gpus > 1 ? 'GPUs' : 'GPU';
+  const scopes: Words = {
+    machine: 'whole machine',
+    chip: 'chip only',
+    processor_and_gpus: `CPU and ${gpu}`,
+    processor: 'CPU only',
+    gpus: `${gpu} only`,
+  };
+  return say(scopes, scope);
+}
+
+const SOURCES: Words = {
+  macos_ioreport: 'Apple chip counters',
+  macos_smc: 'Mac hardware controller',
+  windows_nvml: 'NVIDIA driver',
+  windows_d3dkmt: 'Windows graphics driver',
+  windows_pdh: 'Windows counters',
+};
+
+export function sourceWord(source: string): string {
+  if (Object.hasOwn(SOURCES, source)) {
+    return SOURCES[source]!;
+  }
+  if (/^(mach|macos)_/.test(source)) {
+    return 'macOS';
+  }
+  return source.startsWith('windows_') ? 'Windows' : source;
+}
+
+const PROBLEMS: Words = {
+  unsupported_version: 'Its agent does not fit this hub. Install the same build on both, the hub first.',
+  wrong_clock: 'Clock wrong by over a minute. The readings are right.',
+};
+
+export const problemWord = (problem: string): string => say(PROBLEMS, problem);
+
+/** What the chip says about the connection. */
+export const CHIPS = {
+  connecting: 'Connecting',
+  live: 'Live',
+  reconnecting: 'Reconnecting',
+  unreachable: 'Hub unreachable',
+  closed: 'Open elsewhere',
+};
+
+export const WAITING = 'Waiting for the first readings of the hub.';
+export const UNREADABLE = 'This page does not fit the hub any more. Reload it.';
+export const CLOSED = 'This page is open too many times. The hub has ended the oldest one, and that is this one.';
+
+/** What the pairing page says. The first sentence is large. */
 export interface Said {
   title: string;
   text?: string;
@@ -10,7 +120,6 @@ const NEW_CODE = {
   command: 't3th3r hub pair --viewer',
 };
 
-export const STARTED: Said = { title: 'The hub is running.' };
 export const QUESTION: Said = {
   title: 'Pair this browser with the hub?',
   text: 'It can then read the names, the hardware, the newest readings and the last 7 days of all your machines, '
@@ -21,12 +130,9 @@ export const ANSWERLESS: Said = {
   text: 'Check that it runs and that Tailscale is on. Then reload this page.',
 };
 
-/** The status of the answer to the code, or null without a code, and of the one to the question for
- * the machines. */
+/** Why the page shows no machines: the status of the answer to the code, or null without a code, and of the
+ * one to the question for the machines. */
 export function answered(code: number | null, seen: number): Said {
-  if (seen === 200) {
-    return { title: 'This browser is paired.', text: 'The dashboard comes next.' };
-  }
   if (seen !== 401) {
     return { title: `The hub reported an error (${seen}).`, text: 'Reload this page to try again.' };
   }
