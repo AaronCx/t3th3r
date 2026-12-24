@@ -311,7 +311,11 @@ impl Client {
         let length = lengths.next().map_or(0, |length| length.parse().unwrap());
         let mut body = vec![0; length];
         self.stream.read_exact(&mut body).unwrap();
-        let body = String::from_utf8(body).unwrap();
+        let body = if head.iter().any(|line| line == "content-type: image/png") {
+            String::from_utf8_lossy(&body).into_owned()
+        } else {
+            String::from_utf8(body).unwrap()
+        };
         Some(Reply { status, head, body })
     }
 
@@ -1004,17 +1008,19 @@ fn the_page_holds_no_data_and_loads_only_from_the_hub() {
     hub.token(FIRST, "First");
     for host in ["HOST", "localhost:PORT"] {
         for (path, kind) in [
-            ("/", "text/html"),
-            ("/page.js", "text/javascript"),
-            ("/page.css", "text/css"),
+            ("/", "text/html; charset=utf-8"),
+            ("/page.js", "text/javascript; charset=utf-8"),
+            ("/page.css", "text/css; charset=utf-8"),
+            ("/icon.png", "image/png"),
         ] {
             let reply = hub.ask(&format!("GET {path}\nHost: {host}"), b"");
             assert_eq!(reply.status, 200);
             for header in [
-                &*format!("content-type: {kind}; charset=utf-8"),
+                &*format!("content-type: {kind}"),
                 "content-security-policy: default-src 'none'; script-src 'self'; \
                  style-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; \
-                 form-action 'none'; frame-ancestors 'none'",
+                 form-action 'none'; frame-ancestors 'none'; require-trusted-types-for 'script'; \
+                 trusted-types svelte-trusted-html",
                 "x-content-type-options: nosniff",
                 "cross-origin-resource-policy: same-origin",
                 "referrer-policy: no-referrer",
@@ -1032,8 +1038,16 @@ fn the_page_holds_no_data_and_loads_only_from_the_hub() {
     for inline in ["<style", "style=", "<script>"] {
         assert!(!page.contains(inline), "{inline}");
     }
+    assert!(page.contains("\"/icon.png\""));
+    let icon = hub.ask("GET /icon.png\nHost: HOST", b"").body;
+    assert!(icon.starts_with("\u{fffd}PNG"));
+    // The number changes with the files, so an open page can notice a new hub.
     for file in ["/page.js", "/page.css"] {
-        assert!(page.contains(&format!("\"{file}\"")), "{file}");
+        let (_, rest) = page.split_once(&format!("\"{file}?v=")).expect(file);
+        let (number, _) = rest.split_once('"').unwrap();
+        assert_eq!(number.len(), 12);
+        let reply = hub.ask(&format!("GET {file}?v={number}\nHost: HOST"), b"");
+        assert_eq!(reply.status, 200);
     }
 }
 

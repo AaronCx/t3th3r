@@ -594,20 +594,28 @@ The WDDM power field is in tenths of a percent, so the agent does not use it. AM
 
 The [CI workflow](.github/workflows/ci.yml) builds and tests on macOS, Windows and Linux. At the [initial M1 merge](https://github.com/AaronCx/t3th3r/pull/1), [all three native jobs and the blocked-source check passed](https://github.com/AaronCx/t3th3r/actions/runs/50682419380). With physical adapter checks enabled, the [Windows capacity build](https://github.com/AaronCx/t3th3r/actions/runs/50709293185) passed native tests and reported GPU utilization, dedicated use and capacity as unavailable on the hosted runner. The [GPU residency build](https://github.com/AaronCx/t3th3r/actions/runs/50716916987) passed its native checks with residency unavailable on the hosted Mac. The [GPU power build](https://github.com/AaronCx/t3th3r/actions/runs/50719443235) also passed, with GPU power unavailable on the hosted Mac. Counter availability varies by hardware, driver and permissions.
 
-For local verification, use a C compiler, Python 3.12 or later and Node.js 22 or later with npm. The full sequence below uses a POSIX shell. Build once to populate the Rust dependency cache before using `--offline`. The npm command installs the locked schema validator dependencies with lifecycle scripts disabled.
+For local verification, use a C compiler, Python 3.12 or later and Node.js 22.18 or later with npm. The full sequence below uses a POSIX shell. Build once to populate the Rust dependency cache before using `--offline`. `npm ci` installs the locked packages with lifecycle scripts disabled. The browser tests need their own copies of two browsers, about 500 MB. After `npm ci`, get them once with `npm exec --prefix web -- playwright install --only-shell chromium webkit`.
 
 ```sh
 npm ci --prefix scripts --ignore-scripts --no-audit --no-fund
+npm ci --prefix web --ignore-scripts --no-audit --no-fund
+npm run build --prefix web
+npm test --prefix web
+npm run check --prefix web
+npm run browser --prefix web
 cargo fmt --all -- --check
 cargo build --offline --locked --workspace -j 1
 cargo clippy --offline --locked --workspace --all-targets -j 1 -- -D warnings
 cargo test --offline --locked --workspace -j 1 -- --test-threads=1
 python3 -B -m unittest discover -s scripts
 python3 -B scripts/check_blocked_sources.py
+python3 -B scripts/check_npm_licenses.py
 node scripts/check_snapshot_schema.cjs
 ```
 
-The Python tests cover the observer and offline comparison tools using synthetic captures, the check of the background agent using invented logs, and the check of a run of 24 hours using invented databases. The blocked-source check reads every file Git tracks, and every new file it does not ignore, and looks for known private-backend, stored-credential, browser-session and terminal-scraping references. It leaves out only itself and its own test. The schema check validates a native snapshot, two example snapshots and the synthetic captures, and it makes sure that the schema refuses broken ones. It also checks the example answer of the hub against [docs/openapi.json](docs/openapi.json), and it runs `check_page.cjs`, which tries the script of the hub’s page with an invented browser. It runs the debug binary, so build first. On the hosted Mac it also requires measured CPU usage, physical RAM and swap, and a reading for RAM used. Windows CI also checks the declarations of Windows calls against the installed x64 Windows SDK, runs WDDM enumeration, checks the reason on a PC without energy meters and [checks live PDH timestamps](docs/m1-accuracy.md#windows-pdh-timestamps) against the CLI process lifetime. That timing test requires measured CPU usage and checks GPU readings when available. Enumeration can succeed without exposing an eligible GPU.
+The Python tests cover the observer and offline comparison tools using synthetic captures, the check of the background agent using invented logs, and the check of a run of 24 hours using invented databases. The blocked-source check reads every file Git tracks, and every new file it does not ignore, and looks for known private-backend, stored-credential, browser-session and terminal-scraping references. It leaves out only itself and its own test. The schema check validates a native snapshot, two example snapshots and the synthetic captures, and it makes sure that the schema refuses broken ones. It also checks the example answer of the hub against [docs/openapi.json](docs/openapi.json). It runs the debug binary, so build first. On the hosted Mac it also requires measured CPU usage, physical RAM and swap, and a reading for RAM used. Windows CI also checks the declarations of Windows calls against the installed x64 Windows SDK, runs WDDM enumeration, checks the reason on a PC without energy meters and [checks live PDH timestamps](docs/m1-accuracy.md#windows-pdh-timestamps) against the CLI process lifetime. That timing test requires measured CPU usage and checks GPU readings when available. Enumeration can succeed without exposing an eligible GPU.
+
+**The source of the hub’s page is in `web/`,** built with Svelte. `npm run build` writes `page.html`, `page.js` and `page.css` into `crates/hub/src/server`, and `web/src/api.d.ts` from [docs/openapi.json](docs/openapi.json). These files are in Git, so `cargo build` needs no Node. After a change in `web/` or in `docs/openapi.json`, build the page first, because the tests and the hub use these files, and commit them too. CI builds them again on all three systems and compares them. The browser tests try the page in WebKit, also in the size of a phone, and in Chromium. A small server gives them invented answers, so they need neither a hub nor a network. In CI they run on macOS.
 
 On macOS and Windows, CI also installs the real background agent, replaces it, kills it, waits for its return and removes it. On the Mac it also installs the hub, opens its page, checks that it listens only on `127.0.0.1`, and removes it. This test is ignored by default. Another test runs a real hub and a real agent on the same computer and kills the hub in the middle of requests. Afterwards no sample may be missing in the database or count twice. On Windows, CI checks that the program asks for no console window and that `agent install` refuses an administrator.
 
@@ -617,7 +625,7 @@ A Rust test compares `docs/openapi.json` with the code. After a change of the in
 UPDATE_OPENAPI=1 cargo test --offline --locked -p t3th3r-hub --lib openapi
 ```
 
-CI also checks the license and the source of every Rust dependency against [deny.toml](deny.toml).
+CI also checks the license and the source of every Rust dependency against [deny.toml](deny.toml), and `check_npm_licenses.py` does the same for every npm package in the lock files. It also compares the licenses there with those of the installed packages. Those are only tools for the build and the tests. The page itself has code of two of them, Svelte and its helper `esm-env`. Both have the MIT license, and `page.js` begins with the two texts.
 
 ## M1 accuracy
 

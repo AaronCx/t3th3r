@@ -1,0 +1,65 @@
+// The three files that the build wrote for the hub. CI also builds them again and compares.
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { gzipSync } from 'node:zlib';
+import { build, normalizePath } from 'vite';
+import config from '../../vite.config.js';
+
+const read = (path: string) => readFileSync(new URL(path, import.meta.url));
+const [html, script, style] = ['html', 'js', 'css'].map((kind) =>
+  read(`../../../crates/hub/src/server/page.${kind}`));
+
+test('the page stays small', () => {
+  const sizes = [html, script, style].map((file) => gzipSync(file, { level: 9 }).length);
+  const total = sizes.reduce((sum, size) => sum + size);
+  assert.ok(total <= 60_000, `${total} bytes after gzip`);
+});
+
+test('the script begins with the whole licenses of the packages in it', () => {
+  const [licenses] = script.toString().split('*/', 1);
+  for (const file of ['svelte/LICENSE.md', 'esm-env/LICENSE']) {
+    assert.ok(licenses.includes(read(`../../node_modules/${file}`).toString()), file);
+  }
+});
+
+test('the page names the two files with the number of their content', () => {
+  const number = createHash('sha256').update(script).update(style).digest('hex').slice(0, 12);
+  const names = html.toString().match(/\/page\.[^"]+/g);
+  assert.deepEqual(names, [`/page.js?v=${number}`, `/page.css?v=${number}`]);
+});
+
+// Each package in the page needs its license text at the top of the script.
+for (const [folder, importer, line] of [
+  ['node_modules/invented', 'main.ts', "import 'invented/a.js';"],
+  ['node_modules/svelte/node_modules/invented', 'main.ts', "import 'invented/a.js';"],
+  ['node_modules/invented', 'main.ts', "import 'invented/a.css';"],
+  ['node_modules/invented', 'page.css', "@import 'invented/a.css';"],
+]) {
+  test(`the build stops at a new package: ${folder}, ${line}`, async (t) => {
+    const place = mkdtempSync(join(tmpdir(), 'page-'));
+    t.after(() => { rmSync(place, { recursive: true }); });
+    const invented = join(place, folder);
+    mkdirSync(invented, { recursive: true });
+    writeFileSync(join(invented, 'a.js'), 'globalThis.invented = 1;');
+    writeFileSync(join(invented, 'a.css'), 'b { color: red }');
+    const uses = {
+      name: 'uses',
+      enforce: 'pre' as const,
+      transform: (code: string, id: string) => (id.endsWith(`/src/${importer}`) ? `${line}\n${code}` : null),
+    };
+    await assert.rejects(build({
+      ...config,
+      configFile: false,
+      root: fileURLToPath(new URL('../..', import.meta.url)),
+      logLevel: 'silent',
+      resolve: { alias: { invented: normalizePath(invented) } },
+      plugins: [uses, ...config.plugins],
+      build: { ...config.build, write: false },
+    }), /invented is new in the page/);
+  });
+}

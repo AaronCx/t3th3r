@@ -45,10 +45,12 @@ const JSON: &str = "application/json";
 /// The rules of the cookie. It lives for 400 days, which is the longest time that a browser allows.
 const COOKIE_RULES: &str = "Path=/t3th3r; HttpOnly; SameSite=Strict; Max-Age=34560000";
 
-/// Nothing inside of the page itself works, neither a script nor a style.
+/// Nothing inside of the page itself works, neither a script nor a style. Only Svelte can turn text
+/// into HTML. The last word is the name that it gives to its own policy.
 const PAGE_POLICY: &str = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; \
                            connect-src 'self'; base-uri 'none'; form-action 'none'; \
-                           frame-ancestors 'none'";
+                           frame-ancestors 'none'; require-trusted-types-for 'script'; \
+                           trusted-types svelte-trusted-html";
 
 /// An answer with an error. The text is also the reason in the log.
 #[derive(Clone, Copy, PartialEq)]
@@ -122,13 +124,16 @@ pub fn routes(caller: Caller) -> Router {
         .route("/v1/history", get(history))
         .route("/v1/stream", get(stream))
         .route("/v1/pair/viewer", post(pair_browser));
-    let html = async || file("text/html", include_str!("page.html"));
-    let script = async || file("text/javascript", include_str!("page.js"));
-    let style = async || file("text/css", include_str!("page.css"));
+    // The folder web has the sources of these three.
+    let html = async || file("text/html; charset=utf-8", include_str!("page.html"));
+    let script = async || file("text/javascript; charset=utf-8", include_str!("page.js"));
+    let style = async || file("text/css; charset=utf-8", include_str!("page.css"));
+    let icon = async || file("image/png", include_bytes!("icon.png"));
     Router::new()
         .route("/", get(html))
         .route("/page.js", get(script))
         .route("/page.css", get(style))
+        .route("/icon.png", get(icon))
         .route("/v1/pair", post(pair_machine))
         .route("/v1/ingest", post(ingest))
         .merge(for_viewers.clone())
@@ -204,13 +209,13 @@ fn check_site(headers: &HeaderMap) -> Result<(), Refusal> {
 }
 
 /// The page or a part of it.
-fn file(kind: &str, text: &'static str) -> impl IntoResponse + use<> {
+fn file(kind: &'static str, content: impl IntoResponse) -> impl IntoResponse {
     let headers = [
-        (CONTENT_TYPE, format!("{kind}; charset=utf-8")),
-        (CONTENT_SECURITY_POLICY, PAGE_POLICY.into()),
-        (REFERRER_POLICY, "no-referrer".into()),
+        (CONTENT_TYPE, kind),
+        (CONTENT_SECURITY_POLICY, PAGE_POLICY),
+        (REFERRER_POLICY, "no-referrer"),
     ];
-    (headers, text)
+    (headers, content)
 }
 
 async fn pair_machine(State(caller): State<Caller>, request: Request) -> Result<Response, Refusal> {
