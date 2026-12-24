@@ -40,6 +40,23 @@ fn skip_discovery_without_shared_sampling_prerequisites() {
     assert_eq!(calls.get(), 1);
 }
 
+#[test]
+#[allow(deprecated)] // The clock of the reads.
+fn the_times_of_a_read_are_before_and_after_it() {
+    let now = || unsafe { libc::mach_absolute_time() };
+    let next = || {
+        let start = now();
+        while now() == start {}
+    };
+    let (during, read) = timed(|| {
+        next();
+        let during = now();
+        next();
+        during
+    });
+    assert!(read.begin < during && during < read.end);
+}
+
 fn fixture(duplicate: bool) -> Object {
     let channel = "<dict><key>name</key><string>GPUPH</string>\
                    <key>group</key><string>GPU Stats</string>\

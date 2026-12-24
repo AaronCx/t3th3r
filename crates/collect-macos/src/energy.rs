@@ -101,17 +101,21 @@ impl ChipEnergy {
         raw: &[[u8; ELEMENT_BYTES]; 4],
         channels: [[u64; 2]; 4],
         timebase: Timebase,
-        observed: u64,
-    ) -> Option<Self> {
+        read: Span,
+    ) -> Result<Self, Reason> {
         let mut layouts = [[0; 22]; 4];
         let mut nanojoules = [0; 4];
         for n in 0..4 {
-            (layouts[n], nanojoules[n]) = total(&raw[n], channels[n])?;
+            let total = total(&raw[n], channels[n]);
+            (layouts[n], nanojoules[n]) = total.ok_or(Reason::READ_FAILED)?;
         }
-        Some(Self {
+        // Without a time of their own they can be from any moment of the read. If it took long, the
+        // time between two reads is not the time that the energy covers.
+        timebase.fresh(read, read.begin)?;
+        Ok(Self {
             layouts,
             timebase,
-            observed,
+            observed: read.end,
             nanojoules,
         })
     }
@@ -172,6 +176,12 @@ mod tests {
         }
     }
 
+    /// None is a failure and never just a late read.
+    fn failed<T>(decoded: Result<T, Reason>) -> Option<T> {
+        let check = |reason| assert_eq!(reason, Reason::READ_FAILED);
+        decoded.map_err(check).ok()
+    }
+
     fn reading(time: u64, value: u64) -> GpuEnergy {
         let raw = element(time, value);
         GpuEnergy::decode(&raw, NANOJOULES, CHANNEL, CLOCK, at(time)).unwrap()
@@ -204,10 +214,29 @@ mod tests {
     }
 
     #[test]
+    fn a_counter_can_be_updated_during_the_read() {
+        let read = Span {
+            begin: SECOND,
+            end: 2 * SECOND,
+        };
+        let raw = element(2 * SECOND, 2_000_000_000);
+        let last = GpuEnergy::decode(&raw, NANOJOULES, CHANNEL, CLOCK, read);
+        let watts = reading(SECOND, 0).watts(&last.ok().unwrap());
+        // The window ends with the read, not with its begin.
+        assert_eq!(watts, Ok((2.0, Duration::from_secs(1))));
+    }
+
+    #[test]
     fn rejects_unpublished_late_and_out_of_range_intervals() {
         let read = |time, observed| {
             let raw = element(time, 0);
-            GpuEnergy::decode(&raw, NANOJOULES, CHANNEL, CLOCK, at(observed)).ok()
+            failed(GpuEnergy::decode(
+                &raw,
+                NANOJOULES,
+                CHANNEL,
+                CLOCK,
+                at(observed),
+            ))
         };
         assert!(read(0, 0).is_none());
         assert!(read(SECOND + 1, SECOND).is_none());
@@ -230,11 +259,19 @@ mod tests {
     #[test]
     fn rejects_wrong_scale_shape_sentinels_or_identity() {
         let good = element(SECOND, 5);
-        let parse =
-            |raw: &[u8]| GpuEnergy::decode(raw, NANOJOULES, CHANNEL, CLOCK, at(SECOND)).ok();
+        let parse = |raw: &[u8]| {
+            failed(GpuEnergy::decode(
+                raw,
+                NANOJOULES,
+                CHANNEL,
+                CLOCK,
+                at(SECOND),
+            ))
+        };
         assert!(parse(&good).is_some());
         for unit in [0, (3 << 56) | (124 << 32), NANOJOULES + 1] {
-            assert!(GpuEnergy::decode(&good, unit, CHANNEL, CLOCK, at(SECOND)).is_err());
+            let other = GpuEnergy::decode(&good, unit, CHANNEL, CLOCK, at(SECOND));
+            assert!(failed(other).is_none());
         }
         for size in 1..=ELEMENT_BYTES {
             assert!(parse(&good[..ELEMENT_BYTES - size]).is_none());
@@ -273,7 +310,8 @@ mod tests {
     }
 
     fn chip(observed: u64, totals: [u64; 4]) -> ChipEnergy {
-        ChipEnergy::decode(&chip_elements(totals), CHIP, CLOCK, observed).unwrap()
+        let decoded = ChipEnergy::decode(&chip_elements(totals), CHIP, CLOCK, at(observed));
+        failed(decoded).unwrap()
     }
 
     // One second in which the counters gain these milliwatt seconds.
@@ -389,7 +427,7 @@ mod tests {
             let refused = first.watts(&chip(2 * SECOND, reset), 0.0).err();
             assert_eq!(refused, Some(Reason::READ_FAILED));
 
-            let decode = |raw: &_| ChipEnergy::decode(raw, CHIP, CLOCK, SECOND);
+            let decode = |raw: &_| failed(ChipEnergy::decode(raw, CHIP, CLOCK, at(SECOND)));
             let good = chip_elements([5; 4]);
             assert!(decode(&good).is_some());
             for offset in [0, 8, 16, 17, 20, 22, 40, 63] {
@@ -404,11 +442,26 @@ mod tests {
     }
 
     #[test]
+    fn a_read_of_the_chip_counters_that_took_long_gives_no_value() {
+        let raw = chip_elements([5_000_000_000, 0, 0, 9_000_000_000]);
+        let decode = |ticks| {
+            let end = 2 * SECOND;
+            let begin = end - ticks;
+            ChipEnergy::decode(&raw, CHIP, CLOCK, Span { begin, end })
+        };
+        // 20 ms. The window ends with the read, not with its begin.
+        let last = failed(decode(480_000)).unwrap();
+        let (power, elapsed) = chip(SECOND, [0; 4]).watts(&last, 0.0).ok().unwrap();
+        assert_eq!((power.package, elapsed), (9.0, Duration::from_secs(1)));
+        assert_eq!(decode(480_001).err(), Some(Reason::NO_WINDOW));
+    }
+
+    #[test]
     fn chip_counters_of_two_drivers_never_give_a_number() {
         let first = chip(SECOND, [0; 4]);
         let raw = chip_elements([6_000_000_000, 0, 0, 9_000_000_000]);
         let watts = |raw: &_, channels, clock| {
-            let last = ChipEnergy::decode(raw, channels, clock, 2 * SECOND).unwrap();
+            let last = failed(ChipEnergy::decode(raw, channels, clock, at(2 * SECOND))).unwrap();
             first.watts(&last, 0.0).map(|(power, _)| power.package)
         };
         assert_eq!(watts(&raw, CHIP, CLOCK), Ok(9.0));

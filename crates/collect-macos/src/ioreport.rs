@@ -339,13 +339,12 @@ impl IoReport {
         })
     }
 
-    #[allow(deprecated)]
     fn sample(&self, group: &Group) -> Option<(Owned, Span)> {
-        let begin = unsafe { libc::mach_absolute_time() };
+        let (subscription, channels) = (group.subscription.0, group.channels.0);
         // SAFETY: The live subscription and its actual channels form a pair.
-        let sample = unsafe { (self.samples)(group.subscription.0, group.channels.0, ptr::null()) };
-        let end = unsafe { libc::mach_absolute_time() };
-        (!sample.is_null()).then(|| (Owned(sample), Span { begin, end }))
+        let (sample, read) =
+            timed(|| unsafe { (self.samples)(subscription, channels, ptr::null()) });
+        (!sample.is_null()).then(|| (Owned(sample), read))
     }
 
     // SAFETY: The channel must belong to a sample held by the caller.
@@ -365,11 +364,20 @@ impl IoReport {
     }
 }
 
+/// Runs a read and takes the time right before and right after it.
+#[allow(deprecated)] // libc recommends mach2 for Darwin clock interfaces.
+fn timed<T>(read: impl FnOnce() -> T) -> (T, Span) {
+    let begin = unsafe { libc::mach_absolute_time() };
+    let value = read();
+    let end = unsafe { libc::mach_absolute_time() };
+    (value, Span { begin, end })
+}
+
 /// None if a counter is missing.
 pub(crate) trait ReportSource {
     fn residency(&self) -> Option<Result<Frame, Reason>>;
     fn gpu_energy(&self) -> Option<Result<GpuEnergy, Reason>>;
-    fn chip_energy(&self) -> Option<ChipEnergy>;
+    fn chip_energy(&self) -> Option<Result<ChipEnergy, Reason>>;
 }
 
 impl ReportSource for IoReport {
@@ -411,7 +419,7 @@ impl ReportSource for IoReport {
         }
     }
 
-    fn chip_energy(&self) -> Option<ChipEnergy> {
+    fn chip_energy(&self) -> Option<Result<ChipEnergy, Reason>> {
         let chip = self.chip.as_ref()?;
         let (sample, read) = self.sample(&chip.group)?;
         let channels = chip.counters.find(&self.info, &sample)?;
@@ -421,6 +429,6 @@ impl ReportSource for IoReport {
             *raw = unsafe { self.data(channel)? };
         }
         let ids = chip.counters.ids.map(|id| [chip.counters.driver, id]);
-        ChipEnergy::decode(&raw, ids, self.timebase, read.end)
+        Some(ChipEnergy::decode(&raw, ids, self.timebase, read))
     }
 }

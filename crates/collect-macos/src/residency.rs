@@ -204,6 +204,7 @@ mod tests {
         }
     }
 
+    /// None is a failure and never just a late read.
     fn read(raw: &[u8], unit: u64, observed: u64, names: &[&str]) -> Option<Frame> {
         let frame = Frame::decode(raw, unit, NS, at(observed), |i, expected| {
             if i < 3 {
@@ -212,7 +213,8 @@ mod tests {
                 expected == format!("P{i}")
             }
         });
-        frame.ok()
+        let failed = |reason| assert_eq!(reason, Reason::READ_FAILED);
+        frame.map_err(failed).ok()
     }
 
     fn frame(time: u64, counts: &[u64]) -> Frame {
@@ -278,12 +280,10 @@ mod tests {
             let mut extra = valid.clone();
             extra.resize(valid.len() + size, 0);
             for raw in [short, extra.as_slice()] {
-                assert!(
-                    Frame::decode(raw, TICKS_24_MHZ, NS, at(SECOND), |_, _| {
-                        panic!("a malformed length must be rejected before querying a state name")
-                    })
-                    .is_err()
-                );
+                let frame = Frame::decode(raw, TICKS_24_MHZ, NS, at(SECOND), |_, _| {
+                    panic!("a malformed length must be rejected before querying a state name")
+                });
+                assert_eq!(frame.err(), Some(Reason::READ_FAILED));
             }
         }
     }
@@ -325,6 +325,19 @@ mod tests {
             bad[index] = byte;
             assert!(parse(&bad).is_none());
         }
+    }
+
+    #[test]
+    fn a_state_can_be_updated_during_the_read() {
+        let raw = elements(2 * SECOND, &[24_000_000, 0, 0]);
+        let read = Span {
+            begin: SECOND,
+            end: 2 * SECOND,
+        };
+        let end = Frame::decode(&raw, TICKS_24_MHZ, NS, read, |_, _| true);
+        let percent = frame(SECOND, &[0; 3]).percent(&end.ok().unwrap());
+        // The window ends with the read, not with its begin.
+        assert_eq!(percent, Ok((0.0, Duration::from_secs(1))));
     }
 
     #[test]
