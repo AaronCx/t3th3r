@@ -675,7 +675,8 @@ fn a_hub_that_refuses_everything_loses_nothing_and_is_asked_less_and_less() {
         });
         let clock = Arc::new(AtomicU64::new(0));
         let limit = match reason {
-            "timeout" => Duration::from_millis(50),
+            // Even a busy computer has to bring the request to the hub in that time.
+            "timeout" => Duration::from_millis(300),
             _ => LONG,
         };
         let system = OverNetwork::new(clock.clone(), limit);

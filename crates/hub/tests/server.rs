@@ -7,6 +7,7 @@ use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, SocketAddrV4, TcpListener, TcpStream};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 use std::sync::{Arc, Barrier, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -1199,10 +1200,12 @@ fn a_stream_brings_the_whole_state_each_second() {
     let hub = Hub::start("stream");
     let of_machine = hub.token(FIRST, "First\u{2028}line");
     let token = hub.viewer("Browser");
+    let with_a_state = AtomicUsize::new(0);
     thread::scope(|scope| {
         for path in BOTH {
             for way in [cookie(&token), bearer(&token)] {
                 let (hub, of_machine, token) = (&hub, &of_machine, &token);
+                let with_a_state = &with_a_state;
                 scope.spawn(move || {
                     let mut client = hub.connect();
                     let start = Instant::now();
@@ -1235,7 +1238,8 @@ fn a_stream_brings_the_whole_state_each_second() {
                         let took = start.elapsed().as_millis();
                         let expected = second * 1_000..second * 1_000 + 900;
                         assert!(expected.contains(&took), "{second} {took}");
-                        if second == 0 && way.starts_with("Cookie") && path == "/v1" {
+                        // Only when each of the four has the state from before the sample.
+                        if second == 0 && with_a_state.fetch_add(1, SeqCst) == 3 {
                             assert_eq!(hub.ingest(of_machine, EXAMPLE).status, 200);
                         }
                     }
