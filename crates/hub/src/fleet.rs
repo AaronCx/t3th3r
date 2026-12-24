@@ -189,7 +189,7 @@ impl Fleet {
         let mut machines = self.machines.iter();
         let machine = machines.find(|one| one.known.id == question.device)?;
         let newest = machine.newest.as_ref();
-        let recent = Some(&machine.recent).filter(|_| question.has_seconds());
+        let recent = question.has_seconds().then_some(&machine.recent);
         let way = machine.way.as_ref().filter(|_| question.has_seconds());
         Some(Latest {
             node: machine.known.node,

@@ -578,7 +578,7 @@ impl Cuts {
     fn new(holes: &[Hole], slots: BTreeMap<i64, Slot>, question: &Question) -> Self {
         let mut middles: Vec<_> = holes.iter().map(Hole::middle).collect();
         middles.sort();
-        let slots = Some(slots).filter(|_| !question.has_seconds());
+        let slots = (!question.has_seconds()).then_some(slots);
         Self { middles, slots }
     }
 
