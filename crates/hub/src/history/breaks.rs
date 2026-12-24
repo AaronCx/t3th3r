@@ -1,5 +1,6 @@
 //! When nobody measured a machine, and why, as far as its own clocks prove it.
 
+use super::recent::SHORTEST_STEP_MS;
 use rusqlite::{Connection, params};
 
 /// Shorter is no hole. It is also the longest normal step between two samples.
@@ -10,6 +11,13 @@ const SLEEP_MS: i64 = 1_000;
 const STARTED_MS: i64 = 60_000;
 /// No request is on its way for longer, so no row can be that late.
 const LATE_MS: i64 = 60_000;
+/// No honest row stands for more: the 10 seconds of its slot and the step before it.
+const LONGEST_ROW_MS: i64 = 15_000;
+
+/// The rows of a machine from this time on, and those of the newest time before it. One of them can be the
+/// one before the first row.
+const SINCE: &str = "node = ?1 AND first_ms >= coalesce(
+  (SELECT max(first_ms) FROM buckets WHERE node = ?1 AND first_ms < ?2), ?2)";
 
 /// A row of `buckets`: up to 10 seconds with samples.
 pub struct Row {
@@ -68,12 +76,10 @@ pub fn walk(
     began_ms: Option<i64>,
     mut look: impl FnMut(Option<&Row>, &Row),
 ) -> rusqlite::Result<()> {
-    let mut runs = db.prepare(
+    let mut runs = db.prepare(&format!(
         "SELECT run_id, min(first_seq) FROM buckets INDEXED BY buckets_by_time
-         WHERE node = ?1 AND first_ms >= coalesce(
-           (SELECT max(first_ms) FROM buckets WHERE node = ?1 AND first_ms < ?2), ?2)
-         GROUP BY run_id ORDER BY min(first_ms)",
-    )?;
+         WHERE {SINCE} GROUP BY run_id ORDER BY min(first_ms)"
+    ))?;
     // By the key of the table, which is the fastest way.
     let mut rows = db.prepare(
         "SELECT first_seq, last_seq, t, first_ms, first_boot_ms, last_boot_ms, first_awake_ms,
@@ -118,6 +124,21 @@ pub fn walk(
         }
     }
     Ok(())
+}
+
+/// Whether `walk` would find more than so many rows before `to_ms`. This needs no sorting.
+pub fn has_more_rows(
+    db: &Connection,
+    node: i64,
+    from_ms: i64,
+    to_ms: i64,
+    limit: usize,
+) -> rusqlite::Result<bool> {
+    let mut query = db.prepare(&format!(
+        "SELECT 1 FROM buckets INDEXED BY buckets_by_time
+         WHERE {SINCE} AND first_ms < ?3 LIMIT 1 OFFSET ?4"
+    ))?;
+    query.exists(params![node, from_ms - LATE_MS, to_ms, limit as i64])
 }
 
 /// A time without a sample, by the clock of the hub.
@@ -181,6 +202,31 @@ pub fn holes(before: Option<&Row>, row: &Row, samples: &[i64]) -> impl Iterator<
     let step = step.map_or(0, |before| row.first_awake - before.last_awake - row.paused);
     let holes = between.into_iter().chain(inside(row, step, samples));
     holes.filter(|hole| hole.length() > HOLE_MS)
+}
+
+/// How long the samples of this row stand for, after this moment. Each one stands for the time awake since
+/// the one before it, but not for a pause or a hole. If there is no row directly before this one, its first
+/// sample stands for no time.
+pub fn covered(before: Option<&Row>, row: &Row, from_ms: i64) -> i64 {
+    let before = before.filter(|before| before.run == row.run);
+    let before = before.filter(|before| before.last_seq + 1 == row.first_seq);
+    let step = before.map_or(0, |before| row.first_awake - before.last_awake - row.paused);
+    let step = if step > HOLE_MS { 0 } else { step.max(0) };
+
+    let mut inside = row.last_awake - row.first_awake;
+    // The longest step can be the one from the row before. The row does not say it, so it counts as a hole
+    // in here if the other samples leave room for one.
+    let room = inside - (row.n() - 2) * SHORTEST_STEP_MS as i64;
+    for longest in [row.max_step, row.max_wake_step] {
+        let hole = longest.min(room);
+        if hole > HOLE_MS {
+            inside -= hole;
+        }
+    }
+    let covered = (step + inside.max(0)).min(LONGEST_ROW_MS);
+    // Nobody knows on which side of this moment a hole is. So all of the time before it was measured.
+    let too_early = from_ms - (row.first_ms - step);
+    (covered - too_early.max(0)).max(0)
 }
 
 fn between(before: &Row, row: &Row) -> Option<Hole> {

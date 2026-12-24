@@ -42,6 +42,16 @@
               "null"
             ]
           },
+          "energy_today": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Energy"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "facts": {
             "$ref": "#/components/schemas/Facts"
           },
@@ -109,7 +119,7 @@
             "type": "array"
           },
           "state": {
-            "description": "`online`: the newest sample is less than 5 seconds old. `stale`: less than 60 seconds, or the\nhub itself has run for less than that. `offline`: everything else, and then only the hardware\nis here.",
+            "description": "`online`: the newest sample is less than 5 seconds old. `stale`: less than 60 seconds, or the\nhub itself has run for less than that. `offline`: everything else, and then only the hardware\nand `energy_today` are here.",
             "type": "string"
           }
         },
@@ -125,7 +135,8 @@
           "metrics",
           "gpus",
           "main_gpu",
-          "power"
+          "power",
+          "energy_today"
         ],
         "type": "object"
       },
@@ -161,6 +172,62 @@
           "machines",
           "totals",
           "devices"
+        ],
+        "type": "object"
+      },
+      "Energy": {
+        "description": "What a machine has used since midnight, as far as somebody measured it. The hub adds it up again once a\nminute.\n\n**It is a lower bound.** Time without a sample is not in it, and neither are the parts of the machine that\nnobody measures. It has one scope for the whole day, as in `Power`: the largest one that had a value\ntoday. The processor and each GPU count for themselves, so one goes on\nwhile another one has no value. If two steps are in the same 10 seconds, for example because somebody has\nset the clock of the hub computer back, this has the least that they can have used.\n\nIt is null if nobody measured any watts today, after a sum that failed, and if the machine has sent more\nsteps than an agent has in a day. It is also null for about a minute after midnight, and for about a minute\nafter the agent of a new machine has started, until a sum finds its first steps.\n\nThe hub knows the time of a step of 10 seconds only from the request that brought it. If requests were\nlate at midnight, up to a minute from before it can be in here, or more if the hub computer slept. If the\nclock of that computer was fast before midnight and somebody has corrected it, as much time as it was\nwrong can be in here.",
+        "properties": {
+          "age_ms": {
+            "description": "The time since the hub added it up.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "covered_ms": {
+            "description": "How much of the time since then is in the value. A sleep, a pause and every other time without a\nsample is not. If the processor and the GPUs have different times, this is the shortest one. A\nprocessor or GPU that had no value at all since midnight is missing in the value, and this does not\nshow it.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "scope": {
+            "description": "What the value contains, as in `Power`. `processor` on a machine with a GPU means that the GPU is\nmissing. If only one of several GPUs is missing, nothing here shows it.",
+            "type": "string"
+          },
+          "since_ms": {
+            "description": "The last midnight in the time zone of the hub computer.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "sources": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "status": {
+            "description": "`measured` only for the whole machine, as in `Power`.",
+            "type": "string"
+          },
+          "unit": {
+            "description": "Always `watt_hours`.",
+            "type": "string"
+          },
+          "value": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "value",
+          "unit",
+          "status",
+          "age_ms",
+          "sources",
+          "since_ms",
+          "covered_ms",
+          "scope"
         ],
         "type": "object"
       },
@@ -539,6 +606,12 @@
             "minimum": 0,
             "type": "integer"
           },
+          "since_ms": {
+            "description": "Only for `energy_today`: see `since_ms` of `Energy`.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
           "sources": {
             "items": {
               "type": "string"
@@ -550,7 +623,7 @@
             "type": "string"
           },
           "unit": {
-            "description": "See `unit` of `Metric`.",
+            "description": "See `unit` of `Metric`. The one of `energy_today` is `watt_hours`.",
             "type": "string"
           },
           "value": {
@@ -568,7 +641,7 @@
         "type": "object"
       },
       "Totals": {
-        "description": "Sums over the machines that are online. Without such a machine a sum is null, and never 0.",
+        "description": "Sums over the machines that are online, and `energy_today` over all of them. Without a machine to add\nup a sum is null, and never 0.",
         "properties": {
           "apple_gpu_cores": {
             "oneOf": [
@@ -585,6 +658,17 @@
               {
                 "$ref": "#/components/schemas/Total",
                 "description": "Physical cores."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "energy_today": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Total",
+                "description": "The sum of `energy_today` of the machines, also of those that are off now. It has no `covered_ms`,\nbecause each machine has its own."
               },
               {
                 "type": "null"
@@ -637,6 +721,7 @@
         },
         "required": [
           "power",
+          "energy_today",
           "cpu_cores",
           "apple_gpu_cores",
           "other_gpus",

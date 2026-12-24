@@ -1,5 +1,8 @@
 //! What a chart shows of the past. All clocks and all machines here are invented.
 
+#[path = "history/energy.rs"]
+mod energy;
+
 use rusqlite::{Connection, params};
 use serde_json::{Value as Json, json};
 use std::collections::{BTreeMap, BTreeSet};

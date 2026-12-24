@@ -43,12 +43,17 @@ pub struct Machines {
     pub paused: u64,
 }
 
-/// Sums over the machines that are online. Without such a machine a sum is null, and never 0.
+/// Sums over the machines that are online, and `energy_today` over all of them. Without a machine to add
+/// up a sum is null, and never 0.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
 pub struct Totals {
     /// The sum of `power` of the machines. Their scopes can differ.
     #[schema(required = true)]
     pub power: Option<Total>,
+    /// The sum of `energy_today` of the machines, also of those that are off now. It has no `covered_ms`,
+    /// because each machine has its own.
+    #[schema(required = true)]
+    pub energy_today: Option<Total>,
     /// Physical cores.
     #[schema(required = true)]
     pub cpu_cores: Option<Total>,
@@ -68,7 +73,7 @@ pub struct Totals {
 pub struct Total {
     #[schema(value_type = f64)]
     pub value: Value,
-    /// See `unit` of `Metric`.
+    /// See `unit` of `Metric`. The one of `energy_today` is `watt_hours`.
     pub unit: Cow<'static, str>,
     /// `estimated` if one part is, otherwise `measured`.
     pub status: Cow<'static, str>,
@@ -79,6 +84,10 @@ pub struct Total {
     pub sources: Vec<Cow<'static, str>>,
     /// How many machines are in the sum.
     pub machines: u64,
+    /// Only for `energy_today`: see `since_ms` of `Energy`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub since_ms: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
@@ -88,7 +97,7 @@ pub struct Device {
     pub name: String,
     /// `online`: the newest sample is less than 5 seconds old. `stale`: less than 60 seconds, or the
     /// hub itself has run for less than that. `offline`: everything else, and then only the hardware
-    /// is here.
+    /// and `energy_today` are here.
     pub state: Cow<'static, str>,
     /// The time of the newest sample by the clock of the hub.
     #[schema(required = true)]
@@ -111,6 +120,8 @@ pub struct Device {
     pub main_gpu: Option<String>,
     #[schema(required = true)]
     pub power: Option<Power>,
+    #[schema(required = true)]
+    pub energy_today: Option<Energy>,
 }
 
 /// What the machine is. A fact is null when nobody knows it.
@@ -186,6 +197,46 @@ pub struct Power {
     pub age_ms: u64,
     pub sources: Vec<Cow<'static, str>>,
     /// What the watts contain: `machine`, `chip`, `processor_and_gpus`, `processor` or `gpus`.
+    pub scope: Cow<'static, str>,
+}
+
+/// What a machine has used since midnight, as far as somebody measured it. The hub adds it up again once a
+/// minute.
+///
+/// **It is a lower bound.** Time without a sample is not in it, and neither are the parts of the machine that
+/// nobody measures. It has one scope for the whole day, as in `Power`: the largest one that had a value
+/// today. The processor and each GPU count for themselves, so one goes on
+/// while another one has no value. If two steps are in the same 10 seconds, for example because somebody has
+/// set the clock of the hub computer back, this has the least that they can have used.
+///
+/// It is null if nobody measured any watts today, after a sum that failed, and if the machine has sent more
+/// steps than an agent has in a day. It is also null for about a minute after midnight, and for about a minute
+/// after the agent of a new machine has started, until a sum finds its first steps.
+///
+/// The hub knows the time of a step of 10 seconds only from the request that brought it. If requests were
+/// late at midnight, up to a minute from before it can be in here, or more if the hub computer slept. If the
+/// clock of that computer was fast before midnight and somebody has corrected it, as much time as it was
+/// wrong can be in here.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct Energy {
+    #[schema(value_type = f64)]
+    pub value: Value,
+    /// Always `watt_hours`.
+    pub unit: Cow<'static, str>,
+    /// `measured` only for the whole machine, as in `Power`.
+    pub status: Cow<'static, str>,
+    /// The time since the hub added it up.
+    pub age_ms: u64,
+    pub sources: Vec<Cow<'static, str>>,
+    /// The last midnight in the time zone of the hub computer.
+    pub since_ms: u64,
+    /// How much of the time since then is in the value. A sleep, a pause and every other time without a
+    /// sample is not. If the processor and the GPUs have different times, this is the shortest one. A
+    /// processor or GPU that had no value at all since midnight is missing in the value, and this does not
+    /// show it.
+    pub covered_ms: u64,
+    /// What the value contains, as in `Power`. `processor` on a machine with a GPU means that the GPU is
+    /// missing. If only one of several GPUs is missing, nothing here shows it.
     pub scope: Cow<'static, str>,
 }
 

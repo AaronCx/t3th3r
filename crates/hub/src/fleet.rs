@@ -1,6 +1,7 @@
 //! What the hub knows about each machine right now, and its last 5 minutes. The readings are only in
 //! memory, and the hardware is also in the database. No function here reads a clock.
 
+use crate::history::energy::Today;
 use crate::history::{Key as SeriesKey, Latest, Question, Recent};
 use crate::ingest::{MAX_NUMBER, MAX_SERIES};
 use rusqlite::{Connection, params};
@@ -11,7 +12,7 @@ use std::fmt::Display;
 use std::iter::once;
 use std::mem;
 use t3th3r_proto::api::{
-    Device, Devices, Fact, Facts, Gpu, Machines, Metric, Power, Total, Totals, Value, Word,
+    Device, Devices, Energy, Fact, Facts, Gpu, Machines, Metric, Power, Total, Totals, Value, Word,
 };
 use t3th3r_proto::v2::{
     self, DeviceFacts, Entry, Ingest, MAX_WHOLE, Reason, Status, Unit, WITHOUT_HISTORY,
@@ -30,6 +31,8 @@ const WINDOW_MS: u64 = 300_000;
 const MAX_LATE_MS: u64 = 60_000;
 /// The database gets the hardware of a machine once in this time at most.
 const WRITE_MS: u64 = 60_000;
+/// The time between two sums of the energy.
+const SUM_MS: u64 = 60_000;
 /// A clock that is wrong by more is a problem.
 const MAX_WRONG_MS: u64 = 60_000;
 // A machine can send any text, and everybody gets the answer again each second. With these limits and
@@ -44,8 +47,10 @@ const MAX_WORD: usize = 32;
 const ONLINE: &str = "online";
 const STALE: &str = "stale";
 const OFFLINE: &str = "offline";
-const MEASURED: &str = "measured";
+pub(crate) const MEASURED: &str = "measured";
 const ESTIMATED: &str = "estimated";
+/// No snapshot has this unit.
+const WATT_HOURS: &str = "watt_hours";
 
 /// Both clocks of the hub at one moment.
 #[derive(Clone, Copy, Debug)]
@@ -125,6 +130,8 @@ pub struct Fleet {
     awake: Now,
     looked: Now,
     machines: Vec<Machine>,
+    /// None until the first sum, and after one that failed.
+    today: Option<Today>,
 }
 
 impl Fleet {
@@ -133,6 +140,7 @@ impl Fleet {
             awake: now,
             looked: now,
             machines: Vec::new(),
+            today: None,
         }
     }
 
@@ -180,6 +188,22 @@ impl Fleet {
         }
     }
 
+    /// Whether it is time for another sum of the energy.
+    pub fn needs_sum(&self, now: Now) -> bool {
+        let is_good = |today: &Today| today.day.has(now.unix_ms) && now.since(today.at) < SUM_MS;
+        !self.today.as_ref().is_some_and(is_good)
+    }
+
+    /// The rows of all machines in the database.
+    pub fn nodes(&self) -> Vec<i64> {
+        self.machines.iter().map(|one| one.known.node).collect()
+    }
+
+    /// Takes the newest sum of the energy.
+    pub fn set_today(&mut self, today: Option<Today>) {
+        self.today = today;
+    }
+
     fn machine(&mut self, node: i64) -> Option<&mut Machine> {
         self.machines.iter_mut().find(|one| one.known.node == node)
     }
@@ -201,11 +225,28 @@ impl Fleet {
         })
     }
 
+    /// None after midnight until the next sum. The one of yesterday must not look like today's.
+    fn energy_today(&self, machine: &Machine, now: Now) -> Option<Energy> {
+        let today = self.today.as_ref();
+        let today = today.filter(|today| today.day.has(now.unix_ms))?;
+        let used = today.machines.get(&machine.known.node)?;
+        Some(Energy {
+            value: rounded(Value::Real(used.watt_hours)),
+            unit: WATT_HOURS.into(),
+            status: status(used.is_estimated),
+            age_ms: now.since(today.at),
+            sources: used.sources.iter().cloned().collect(),
+            since_ms: today.day.from_ms,
+            covered_ms: used.covered_ms,
+            scope: used.scope.into(),
+        })
+    }
+
     /// The answer for everybody who may read.
     pub fn devices(&self, now: Now) -> Devices {
         let is_new = now.since(self.awake) < PATIENCE_MS;
-        let devices = self.machines.iter().map(|one| one.device(now, is_new));
-        let devices: Vec<_> = devices.collect();
+        let device = |one: &Machine| one.device(now, is_new, self.energy_today(one, now));
+        let devices: Vec<_> = self.machines.iter().map(device).collect();
         let count = |state| devices.iter().filter(|one| one.state == state).count() as u64;
         Devices {
             now_ms: now.unix_ms,
@@ -418,7 +459,7 @@ impl Machine {
         Some(facts)
     }
 
-    fn device(&self, now: Now, hub_is_new: bool) -> Device {
+    fn device(&self, now: Now, hub_is_new: bool, energy_today: Option<Energy>) -> Device {
         let state = match self.newest.as_ref().map(|newest| newest.age.at(now)) {
             Some(..CURRENT_MS) => ONLINE,
             Some(..PATIENCE_MS) => STALE,
@@ -476,6 +517,7 @@ impl Machine {
             gpus,
             main_gpu,
             power: live.and_then(|newest| newest.power(now)),
+            energy_today,
         }
     }
 }
@@ -730,6 +772,7 @@ fn totals(devices: &[Device]) -> Totals {
     };
     Totals {
         power: total(devices, Unit::Watts, power),
+        energy_today: total_energy(devices),
         cpu_cores: total(devices, Unit::Count, of("cpu_physical_cores")),
         apple_gpu_cores: total(devices, Unit::Count, of_gpus("cores")),
         other_gpus: total(devices, Unit::Count, other_gpus),
@@ -746,16 +789,38 @@ fn total<P: IntoIterator<Item = Sum>>(
 ) -> Option<Total> {
     let online = devices.iter().filter(|device| device.state == ONLINE);
     let sums = online.filter_map(|device| parts(device).into_iter().reduce(Sum::plus));
+    total_of(sums, word(unit))
+}
+
+/// Also of the machines that are off now, because they have used it.
+fn total_energy(devices: &[Device]) -> Option<Total> {
+    let all = devices.iter().filter_map(|one| one.energy_today.as_ref());
+    let since_ms = all.clone().next()?.since_ms;
+    let sums = all.map(|energy| Sum {
+        value: energy.value,
+        is_estimated: energy.status != MEASURED,
+        age_ms: Some(energy.age_ms),
+        sources: energy.sources.iter().cloned().collect(),
+    });
+    Some(Total {
+        since_ms: Some(since_ms),
+        ..total_of(sums, WATT_HOURS.into())?
+    })
+}
+
+/// `sums` has one for each machine.
+fn total_of(sums: impl Iterator<Item = Sum>, unit: Word) -> Option<Total> {
     let sums: Vec<_> = sums.collect();
     let machines = sums.len() as u64;
     let sum = sums.into_iter().reduce(Sum::plus)?;
     Some(Total {
         value: sum.value,
-        unit: word(unit),
+        unit,
         status: status(sum.is_estimated),
         age_ms: sum.age_ms,
         sources: sum.sources.into_iter().collect(),
         machines,
+        since_ms: None,
     })
 }
 

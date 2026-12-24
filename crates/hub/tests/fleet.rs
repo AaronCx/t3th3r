@@ -3,6 +3,7 @@
 use rusqlite::{Connection, params};
 use serde_json::{Value as Json, json};
 use t3th3r_hub::fleet::{Fleet, Known, Now, known, write_facts};
+use t3th3r_hub::history::energy::{Day, Today, Used};
 use t3th3r_hub::ingest::store;
 use t3th3r_proto::api::{Device, Devices, Metric as Shown, Total, Value};
 use t3th3r_proto::v2::{
@@ -890,6 +891,18 @@ fn one_machine_adds_64_kb_to_the_answer_at_most() {
         let mut hub = Hub::new(2);
         hub.send(2, mac_at(101_000));
         machine.iter().for_each(|live| hub.send(1, (*live).clone()));
+        if !machine.is_empty() {
+            // A sum has 32 sources at most, and the hub has cut them.
+            let sources = (0..32).map(|number| format!("{number:04}{}", "x".repeat(28)).into());
+            let used = Used {
+                watt_hours: -1.2345678901234567e299,
+                covered_ms: MAX_WHOLE,
+                scope: "processor_and_gpus",
+                is_estimated: true,
+                sources: sources.collect(),
+            };
+            hub.0.set_today(sum_at(102_000, [(1, used)]));
+        }
         let answer = hub.0.devices(at(102_000));
         serde_json::to_string(&answer).unwrap().len()
     };
@@ -1175,7 +1188,7 @@ fn the_sums_are_those_of_the_machines_that_are_on() {
     let empty = hub.0.devices(at(100_000)).totals;
     let all =
         |totals: &Json| -> Vec<Json> { totals.as_object().unwrap().values().cloned().collect() };
-    assert_eq!(all(&json!(empty)), vec![Json::Null; 6]);
+    assert_eq!(all(&json!(empty)), vec![Json::Null; 7]);
 
     // One Mac with 18.5 W, 12 cores and 48 GB of memory.
     hub.send(2, mac_at(100_000));
@@ -1187,6 +1200,7 @@ fn the_sums_are_those_of_the_machines_that_are_on() {
         age_ms,
         sources: vec![source.to_string().into()],
         machines: 1,
+        since_ms: None,
     };
     let sysctl = "macos_sysctl";
     assert_eq!(
@@ -1243,6 +1257,154 @@ fn the_sums_are_those_of_the_machines_that_are_on() {
     let answer = hub.0.devices(at(200_000));
     assert_eq!(answer.machines.online, 2);
     assert_eq!(answer.totals, hub_with_one_mac().totals);
+}
+
+/// So much energy since the start of the hub, which is a midnight here.
+fn used(watt_hours: f64, covered_ms: u64, sources: &[&'static str]) -> Used {
+    let is_mac = sources == ["macos_smc"];
+    Used {
+        watt_hours,
+        covered_ms,
+        scope: if is_mac {
+            "machine"
+        } else {
+            "processor_and_gpus"
+        },
+        is_estimated: !is_mac,
+        sources: sources.iter().map(|source| (*source).into()).collect(),
+    }
+}
+
+fn sum_at<const N: usize>(ms: u64, machines: [(i64, Used); N]) -> Option<Today> {
+    Some(Today {
+        at: at(ms),
+        day: Day {
+            from_ms: START,
+            to_ms: START + 24 * HOUR,
+        },
+        machines: machines.into(),
+    })
+}
+
+#[test]
+fn the_energy_of_all_machines_is_there_also_while_they_are_off() {
+    let mut hub = Hub::new(3);
+    hub.send(1, mac_at(HOUR));
+    // The second one was here only before midnight, and nobody measured its watts since then.
+    let pc = used(1_200.004, 7_000_000, &["windows_nvml", "windows_pdh"]);
+    let mac = used(30.006, 3_000_000, &["macos_smc"]);
+    let machines = [(1, mac.clone()), (3, pc.clone())];
+    hub.0.set_today(sum_at(HOUR, machines.clone()));
+    let answer = json!(hub.0.devices(at(HOUR + 31_000)));
+    let is = |state: &str, energy: Json, number: usize| {
+        let device = &answer["devices"][number];
+        assert_eq!(
+            (&device["state"], &device["energy_today"]),
+            (&json!(state), &energy)
+        );
+    };
+    let mac_shown = json!({"value": 30.01, "unit": "watt_hours", "status": "measured",
+        "age_ms": 31_000, "sources": ["macos_smc"], "since_ms": START, "covered_ms": 3_000_000,
+        "scope": "machine"});
+    is("stale", mac_shown, 0);
+    is("offline", Json::Null, 1);
+    let pc_shown = json!({"value": 1200.0, "unit": "watt_hours", "status": "estimated",
+        "age_ms": 31_000, "sources": ["windows_nvml", "windows_pdh"], "since_ms": START,
+        "covered_ms": 7_000_000, "scope": "processor_and_gpus"});
+    is("offline", pc_shown, 2);
+    // The sum of what the machines show.
+    let total = json!({"value": 1230.01, "unit": "watt_hours", "status": "estimated",
+        "age_ms": 31_000, "sources": ["macos_smc", "windows_nvml", "windows_pdh"],
+        "machines": 2, "since_ms": START});
+    assert_eq!(answer["totals"]["energy_today"], total);
+    assert_eq!(answer["totals"]["power"], Json::Null);
+
+    // A revoked machine is not in the answer and not in the sum. After another pairing it is the same one.
+    hub.0.look(at(HOUR), vec![machine(1), machine(2)]);
+    let totals = hub.0.devices(at(HOUR)).totals;
+    let total = totals.energy_today.unwrap();
+    assert_eq!((real(total.value), total.machines), (30.01, 1));
+    assert_eq!(&*total.status, "measured");
+    hub.0.look(at(HOUR), (1..=3).map(machine).collect());
+    let total = hub.0.devices(at(HOUR)).totals.energy_today.unwrap();
+    assert_eq!(total.machines, 2);
+
+    // The next sum failed for one machine, and then for all.
+    let [mac, _] = machines;
+    hub.0.set_today(sum_at(HOUR + 60_000, [mac]));
+    let devices = hub.0.devices(at(HOUR + 60_000));
+    assert_eq!(devices.devices[2].energy_today, None);
+    assert_eq!(devices.totals.energy_today.unwrap().machines, 1);
+    hub.0.set_today(None);
+    let devices = hub.0.devices(at(HOUR + 60_000));
+    assert_eq!(devices.totals.energy_today, None);
+    assert_eq!(devices.devices[0].energy_today, None);
+}
+
+#[test]
+fn the_energy_of_yesterday_is_never_the_one_of_today() {
+    let mut hub = Hub::new(1);
+    let is_there = |hub: &Hub, now: Now| {
+        let answer = hub.0.devices(now);
+        let is_there = answer.totals.energy_today.is_some();
+        assert_eq!(answer.devices[0].energy_today.is_some(), is_there);
+        is_there
+    };
+    assert!(hub.0.needs_sum(at(0)));
+    let midnight = 24 * HOUR;
+    hub.0
+        .set_today(sum_at(midnight - 5, [(1, used(1.0, 1, &["macos_smc"]))]));
+    assert!(is_there(&hub, at(midnight - 1)) && !hub.0.needs_sum(at(midnight - 1)));
+    // Nothing until the next sum, however long that needs.
+    for later in [0, 1, 1_000, 24 * HOUR] {
+        let now = at(midnight + later);
+        assert!(!is_there(&hub, now) && hub.0.needs_sum(now), "{later}");
+    }
+    // Somebody sets the clock of the hub back to the day before.
+    let mut now = at(0);
+    assert!(is_there(&hub, now));
+    now.unix_ms -= 1;
+    assert!(!is_there(&hub, now) && hub.0.needs_sum(now));
+
+    // A sum is due every minute, by the clock that nobody can set.
+    hub.0.set_today(sum_at(HOUR, []));
+    for (ms, set, is_due) in [
+        (59_999, 0, false),
+        (60_000, 0, true),
+        (59_999, HOUR, false),
+        (60_000, HOUR, true),
+    ] {
+        let mut now = at(HOUR + ms);
+        now.unix_ms += set;
+        assert_eq!(hub.0.needs_sum(now), is_due, "{ms} {set}");
+    }
+}
+
+/// A program from before the energy, with the fields that it knew.
+#[test]
+fn an_older_reader_and_an_older_hub_still_work() {
+    let mut old: Json = serde_json::from_str(FROZEN).unwrap();
+    let new = old.clone();
+    old["totals"]
+        .as_object_mut()
+        .unwrap()
+        .remove("energy_today");
+    for device in old["devices"].as_array_mut().unwrap() {
+        device
+            .as_object_mut()
+            .unwrap()
+            .remove("energy_today")
+            .unwrap();
+    }
+    // The new fields are the only difference, and a reader ignores what it does not know.
+    assert_ne!(old, new);
+    let read: Devices = serde_json::from_value(old).unwrap();
+    assert_eq!(read.totals.energy_today, None);
+    assert!(read.devices.iter().all(|one| one.energy_today.is_none()));
+    assert_eq!(
+        read.totals.power,
+        serde_json::from_value(new["totals"]["power"].clone()).unwrap()
+    );
 }
 
 fn hub_with_one_mac() -> Devices {
@@ -1491,6 +1653,11 @@ fn the_frozen_answer_is_exactly_what_the_hub_says() {
     let mut request = request(newest);
     request.sent_at_unix_ms -= 120_000;
     hub.0.take(2, at(9_999_200), &request);
+    let pc = used(462.345, 8_990_000, &["windows_nvml", "windows_pdh"]);
+    let laptop = used(7.7, 1_500_000, &["macos_smc"]);
+    let mac = used(51.25, 9_969_000, &["macos_smc"]);
+    let machines = [(1, mac), (2, pc), (3, laptop)];
+    hub.0.set_today(sum_at(9_969_000, machines));
     let mut answer = hub.0.devices(at(10_000_000));
     // Another version of the hub does not change the file.
     assert_eq!(answer.hub_version, env!("CARGO_PKG_VERSION"));

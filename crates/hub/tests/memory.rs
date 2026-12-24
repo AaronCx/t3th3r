@@ -4,10 +4,12 @@
 use serde_json::json;
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::fs::{self, File};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 use std::sync::{Mutex, PoisonError};
-use t3th3r_hub::database::open_and_migrate;
+use t3th3r_hub::database::{Connection, open_and_migrate};
 use t3th3r_hub::fleet::{Fleet, Known, Now};
+use t3th3r_hub::history::energy::{Day, add_up};
 use t3th3r_hub::history::{Question, read};
 use t3th3r_proto::v2::{Gpu, Ingest};
 
@@ -116,6 +118,63 @@ fn the_last_5_minutes_of_a_machine_need_little_memory() {
     }
 }
 
+/// A database with one machine, and its folder.
+fn database() -> (Connection, PathBuf) {
+    let name = format!("t3th3r memory {}", std::process::id());
+    let folder = std::env::temp_dir().join(name);
+    fs::create_dir_all(&folder).unwrap();
+    File::create(folder.join("hub.db")).unwrap();
+    let db = open_and_migrate(&folder.join("hub.db")).unwrap();
+    let add = "INSERT INTO nodes(id, node_id, name) VALUES (1, '1', 'Example PC')";
+    db.execute_batch(add).unwrap();
+    (db, folder)
+}
+
+/// Every row is a run of its own with the longest name, and many are in the same slot. The machine has as
+/// many rows and cards as the hub takes for one sum.
+#[test]
+fn the_energy_of_hostile_rows_needs_little_memory() {
+    const ROWS: usize = 20_000;
+    let _alone = ONE_TEST.lock().unwrap_or_else(PoisonError::into_inner);
+    let (mut db, folder) = database();
+    db.execute_batch(&format!(
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < {ROWS})
+         INSERT INTO buckets SELECT 1, replace(printf('%064d', i), '0', char(128512)), 1, 9, 9,
+           1800003600 + i % 300 * 240, 1800003600000 + i % 300 * 240000, i, i + 8000, i, i + 8000, 1000, 0, 0 FROM n;
+         WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 32)
+         INSERT INTO series SELECT i, 1, 'board_power', i, 'a', 'watts', 'measured' FROM n;
+         INSERT INTO p10 SELECT t, series.id, sum(n), sum(n) * 100, 100, 100 FROM buckets, series
+           GROUP BY t, series.id;"
+    ))
+    .unwrap();
+    let day = Day {
+        from_ms: 1_800_000_000_000,
+        to_ms: 1_800_086_400_000,
+    };
+    let before = NOW.load(SeqCst);
+    MOST.store(before, SeqCst);
+    let used = add_up(&mut db, 1, day).unwrap().unwrap();
+    let most = MOST.load(SeqCst) - before;
+    // With one more nobody sorts them, because that needs time and a file on the disk each minute.
+    let more = "INSERT INTO buckets SELECT 1, 'more', 1, 9, 9, t, first_ms, 1, 1, 1, 1, 0, 0, 0
+                FROM buckets LIMIT 1";
+    db.execute_batch(more).unwrap();
+    assert_eq!(add_up(&mut db, 1, day).unwrap(), None);
+    // The minute before midnight is read too, and the newest time before it. The next day does not count.
+    for (ms, is_too_much) in [(-30_000, true), (-86_400_000, true), (86_400_000, false)] {
+        let first_ms = day.from_ms as i64 + ms;
+        let change = "UPDATE buckets SET first_ms = ?1 WHERE run_id = 'more'";
+        db.execute(change, [first_ms]).unwrap();
+        let used = add_up(&mut db, 1, day).unwrap();
+        assert_eq!(used.is_none(), is_too_much, "{ms}");
+    }
+    drop(db);
+    let _ = fs::remove_dir_all(&folder);
+    println!("{most} bytes for {ROWS} rows");
+    assert_eq!(used.covered_ms, 8_000 * ROWS as u64);
+    assert!(most < 500_000, "{most} bytes");
+}
+
 /// The rows go back and forth between the beginning and the end of the 5 minutes, and between the samples in
 /// memory is always a hole. So each hole between two rows has the same 60 holes in it.
 #[test]
@@ -124,15 +183,10 @@ fn an_answer_about_hostile_rows_needs_little_memory() {
     const END: u64 = 305_061;
     let _alone = ONE_TEST.lock().unwrap_or_else(PoisonError::into_inner);
     let fleet = fleet(61, 5_001, |_, _| ());
-    let name = format!("t3th3r memory {}", std::process::id());
-    let folder = std::env::temp_dir().join(name);
-    fs::create_dir_all(&folder).unwrap();
-    File::create(folder.join("hub.db")).unwrap();
-    let mut db = open_and_migrate(&folder.join("hub.db")).unwrap();
+    let (mut db, folder) = database();
     let boot = format!("{END} - i % 2 * 299000");
     db.execute_batch(&format!(
-        "INSERT INTO nodes(id, node_id, name) VALUES (1, '1', 'Example PC');
-         WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < {ROWS})
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < {ROWS})
          INSERT INTO buckets SELECT 1, 'a', 2 * i, 2 * i, 1, (1800000000000 + {boot}) / 10000 * 10,
            1800000000000 + {boot}, {boot}, {boot}, {boot}, {boot}, 0, 0, 0 FROM n;"
     ))
