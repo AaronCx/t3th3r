@@ -18,6 +18,8 @@ use t3th3r_hub::database::{open, open_and_migrate};
 const EXAMPLE: &str = include_str!("../../proto/tests/fixtures/ingest-v2.json");
 const LOCAL: &str = "127.0.0.1:0";
 const NOT_YET: &str = "The hub has not run yet. Start it first.";
+/// Whether the agent of this system lists programs.
+const LISTS_PROGRAMS: bool = cfg!(all(target_os = "macos", target_arch = "aarch64"));
 
 /// Goes away at the end, also after a failure.
 struct Home(PathBuf);
@@ -439,6 +441,12 @@ fn devices(port: u16, token: &str) -> Value {
     serde_json::from_str(&devices).unwrap()
 }
 
+fn has(bytes: &[u8], word: &str) -> bool {
+    bytes
+        .windows(word.len())
+        .any(|part| part == word.as_bytes())
+}
+
 /// The names of programs are private. They are only in the memory of the hub and in the answers for browsers
 /// that are paired.
 #[test]
@@ -487,7 +495,6 @@ fn the_names_of_programs_are_in_no_file() {
     assert!(shows_it(port));
 
     // Every byte that the hub leaves behind, after a kill and after its next start.
-    let has = |bytes: &[u8], word: &str| bytes.windows(word.len()).any(|w| w == word.as_bytes());
     let search = |output: &str| {
         let folder = home.data("hub.db").parent().unwrap().to_path_buf();
         let log = home.log_file("hub");
@@ -525,6 +532,118 @@ fn the_names_of_programs_are_in_no_file() {
     assert!(with == without && with.contains("Example CPU"));
     hub.kill();
     search("second");
+}
+
+/// Set only for the program that the next test starts.
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+const BUSY: &str = "T3TH3R_TEST_BUSY";
+
+/// No test by itself. The next one starts a copy of this program with only this one. It keeps more than a
+/// fifth of the processors busy until its input ends, so at most four other programs can use more.
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+fn busy_program() {
+    if std::env::var_os(BUSY).is_none() {
+        return;
+    }
+    for _ in 0..=thread::available_parallelism().unwrap().get() / 4 {
+        thread::spawn(|| {
+            loop {
+                std::hint::black_box((0..100_000_u64).fold(0, |sum, n| sum ^ n));
+            }
+        });
+    }
+    let _ = std::io::stdin().read(&mut [0]);
+}
+
+/// The same with the real agent, which finds a real program. The messages here never show a name, because
+/// the lists have programs of this computer.
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+fn the_real_agent_leaves_no_name_of_a_program_in_a_file() {
+    const WORD: &str = "Markerword";
+    const FOLDER: &str = "Markerfolder";
+    let home = Home::new("real programs");
+    let mut hub = home.start("hub output", LOCAL);
+    let port = home.port(1);
+    let url = format!("http://127.0.0.1:{port}");
+    let (exit, ..) = said(&mut home.command_of("agent", &["pair", &url, &home.code(port, true)]));
+    assert_eq!(exit, 0);
+    let (_, text, _) = home.say(&["pair", "--viewer"]);
+    let (_, viewer) = show(port, text.split(' ').nth(1).unwrap());
+
+    // It is not in the home folder, so it is no part of the search.
+    let other = Home::new("marker");
+    let program = other.0.join(FOLDER).join(WORD);
+    fs::create_dir(program.parent().unwrap()).unwrap();
+    fs::copy(std::env::current_exe().unwrap(), &program).unwrap();
+    let mut command = Command::new(&program);
+    command.args(["--exact", "busy_program"]).env(BUSY, "");
+    command.stdin(Stdio::piped());
+    let mut busy = other.spawn("output", command);
+    let mut agent = home.spawn("agent output", home.command_of("agent", &["run"]));
+
+    let answer = || {
+        let (status, answer) = ask(port, "GET /v1/devices", &viewer, "");
+        assert_eq!(status, 200);
+        assert!(!has(answer.as_bytes(), FOLDER));
+        let value: Value = serde_json::from_str(&answer).unwrap();
+        (value["devices"][0].clone(), has(answer.as_bytes(), WORD))
+    };
+    let shows_it = || {
+        let (machine, has_word) = answer();
+        let mut rows = machine["programs"]["by_cpu"]
+            .as_array()
+            .into_iter()
+            .flatten();
+        (rows.any(|row| row["name"] == WORD) && has_word).then_some(())
+    };
+    let shows_none = |is_there: &dyn Fn(&Value) -> bool| {
+        eventually(|| {
+            let (machine, has_word) = answer();
+            is_there(&machine).then(|| assert!(!has_word))
+        })
+    };
+    let (switch, pause) = (home.data("agent.no-programs"), home.data("agent.pause"));
+    eventually(shows_it);
+    fs::write(&switch, "").unwrap();
+    shows_none(&|machine| machine["programs"]["reason"] == "switched_off");
+    fs::remove_file(&switch).unwrap();
+    eventually(shows_it);
+    fs::write(&pause, "").unwrap();
+    shows_none(&|machine| machine["state"] == "paused" && machine["programs"].is_null());
+    fs::remove_file(&pause).unwrap();
+    eventually(shows_it);
+
+    // The pause has closed a bucket, so the database has readings of this agent too.
+    agent.kill();
+    hub.kill();
+    busy.kill();
+    let mut folders = vec![home.0.clone()];
+    let mut found = Vec::new();
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(folder).unwrap() {
+            let entry = entry.unwrap();
+            if entry.file_type().unwrap().is_dir() {
+                folders.push(entry.path());
+                continue;
+            }
+            let (name, bytes) = (entry.file_name(), fs::read(entry.path()).unwrap());
+            assert!(!has(&bytes, WORD) && !has(&bytes, FOLDER), "{name:?}");
+            if has(&bytes, "memory_used") || has(&bytes, "started version=") {
+                found.push(name);
+            }
+        }
+    }
+    // The search finds what is really there.
+    for file in ["hub.log", "agent.log"] {
+        assert!(found.iter().any(|name| name == file), "{file}");
+    }
+    assert!(
+        found
+            .iter()
+            .any(|name| name == "hub.db" || name == "hub.db-wal")
+    );
 }
 
 /// The code says it and not the machine, so each pairing decides anew.
@@ -1015,13 +1134,14 @@ fn an_agent_and_a_hub_that_is_killed_lose_nothing_and_store_nothing_twice() {
         let machine = &answer["devices"][0];
         let metrics = machine["metrics"].as_object().unwrap();
         assert!(metrics.contains_key("memory_total") && !metrics.contains_key("memory_used"));
-        assert!(machine["power"].is_null());
+        assert!(machine["power"].is_null() && machine["programs"].is_null());
         let seen = machine["last_seen_ms"].as_u64().unwrap();
         assert!(seen <= answer["now_ms"].as_u64().unwrap());
         assert_eq!(answer["alerts"], json!([]));
         assert_eq!(answer["machines"]["offline"], 0);
     };
     let online = wait_for(port, "online");
+    assert!(online["devices"][0]["programs"].is_object() == LISTS_PROGRAMS);
     fs::write(home.data("agent.pause"), "").unwrap();
     let paused = wait_for(port, "paused");
     has_no_values(&paused);

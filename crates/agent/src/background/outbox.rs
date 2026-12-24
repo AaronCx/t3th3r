@@ -16,7 +16,7 @@ pub struct Outbox {
 
 #[derive(Default)]
 struct State {
-    /// The newest sample.
+    /// The newest sample. In a pause it has no programs.
     live: Option<Arc<Snapshot>>,
     /// Whether the machine is in a pause, so that no newer sample comes.
     is_paused: bool,
@@ -41,6 +41,9 @@ impl Outbox {
         state.is_paused = live.is_none();
         if let Some(live) = live {
             state.live = Some(live.into());
+        } else if let Some(last) = &mut state.live {
+            // A pause can last for days, and the names of the programs say what somebody did before it.
+            Arc::make_mut(last).programs = None;
         }
         if let Some(closed) = closed.filter(|_| state.paired) {
             state.bytes += closed.size();
@@ -121,6 +124,7 @@ mod tests {
     use std::sync::mpsc;
     use std::thread;
     use std::time::Duration;
+    use t3th3r_proto::v2::{Programs, Reason, Source};
 
     /// Buckets of one sample each.
     fn bucket(machine: &mut Machine) -> Option<Closed> {
@@ -165,6 +169,32 @@ mod tests {
         }
         outbox.forget(7);
         assert_eq!((outbox.waiting(), outbox.take_dropped()), (0, 0));
+    }
+
+    #[test]
+    fn a_pause_takes_only_the_programs_out_of_the_last_sample() {
+        let outbox = Outbox::default();
+        let mut machine = Machine::new();
+        machine.0.programs = Some(Programs::Unavailable {
+            source: Source::MACOS_LIBPROC,
+            attempted_at_unix_ms: 1,
+            reason: Reason::NO_WINDOW,
+        });
+        let sample = machine.next().clone();
+        outbox.put(Some(Box::new(sample.clone())), None);
+        // A request can be on its way when the pause begins.
+        let (on_its_way, ..) = outbox.look(0);
+        for _ in 0..2 {
+            outbox.put(None, None);
+            let expected = Snapshot {
+                programs: None,
+                ..sample.clone()
+            };
+            assert!(*outbox.look(0).0 == expected);
+        }
+        assert!(*on_its_way == sample);
+        outbox.put(Some(Box::new(sample.clone())), None);
+        assert!(*outbox.look(0).0 == sample);
     }
 
     #[test]

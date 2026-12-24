@@ -10,7 +10,7 @@ const COMMAND = 't3th3r hub pair --viewer';
 const BUTTON = 'Pair this browser';
 const QUESTION = 'Pair this browser with the hub? '
   + 'It can then read the names, the hardware, the newest readings and the last 7 days of all your machines, '
-  + 'and your price of electricity.';
+  + 'the names of the programs that use the most there, and your price of electricity.';
 const ANSWERLESS = 'The hub does not answer. Check that it runs and that Tailscale is on. Then reload this page.';
 
 /** The whole text of the page, with the button. */

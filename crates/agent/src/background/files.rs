@@ -7,13 +7,15 @@ use std::path::{Path, PathBuf};
 /// Every name contains the role, so that one role can be replaced or removed without the other.
 pub struct Files {
     pub program: PathBuf,
-    /// The folder of the next five.
+    /// The folder of the next six.
     pub data: PathBuf,
     pub lock: PathBuf,
     /// Only the hub has one.
     pub database: PathBuf,
     /// The agent takes no samples while this file exists.
     pub pause: PathBuf,
+    /// The agent lists no programs while this file exists.
+    pub no_programs: PathBuf,
     /// Only a paired agent has this and the next one. This is the ID that the hub knows it by.
     pub node: PathBuf,
     /// Where the hub is, and the token for it.
@@ -48,6 +50,7 @@ impl Files {
             lock: data.join(format!("{role}.lock")),
             database: data.join(format!("{role}.db")),
             pause: data.join(format!("{role}.pause")),
+            no_programs: data.join(format!("{role}.no-programs")),
             node: data.join(format!("{role}.node")),
             token: data.join(format!("{role}.token")),
             log: logs.join(format!("{role}.log")),
@@ -211,6 +214,7 @@ pub mod tests {
                 &files.lock,
                 &files.database,
                 &files.pause,
+                &files.no_programs,
                 &files.node,
                 &files.token,
                 &files.log,
@@ -225,6 +229,7 @@ pub mod tests {
                         "T3TH3R/ROLE.lock",
                         "T3TH3R/ROLE.db",
                         "T3TH3R/ROLE.pause",
+                        "T3TH3R/ROLE.no-programs",
                         "T3TH3R/ROLE.node",
                         "T3TH3R/ROLE.token",
                         "T3TH3R/logs/ROLE.log",
@@ -240,6 +245,7 @@ pub mod tests {
                         "Library/Application Support/T3TH3R/ROLE.lock",
                         "Library/Application Support/T3TH3R/ROLE.db",
                         "Library/Application Support/T3TH3R/ROLE.pause",
+                        "Library/Application Support/T3TH3R/ROLE.no-programs",
                         "Library/Application Support/T3TH3R/ROLE.node",
                         "Library/Application Support/T3TH3R/ROLE.token",
                         "Library/Logs/T3TH3R/ROLE.log",

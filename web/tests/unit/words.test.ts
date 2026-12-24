@@ -85,7 +85,7 @@ function says({ title, text, command }: words.Said, ...expected: string[]) {
 test('what the pairing page says before an answer and without one', () => {
   says(QUESTION, 'Pair this browser with the hub? '
     + 'It can then read the names, the hardware, the newest readings and the last 7 days of all your machines, '
-    + 'and your price of electricity.');
+    + 'the names of the programs that use the most there, and your price of electricity.');
   says(ANSWERLESS,
     'The hub does not answer. Check that it runs and that Tailscale is on. Then reload this page.');
 });
