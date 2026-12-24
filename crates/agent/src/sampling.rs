@@ -99,6 +99,7 @@ pub fn run<C: Collector>(
             device: sample.device,
             metrics: sample.metrics,
             gpus: sample.gpus,
+            programs: None,
         })))?;
     }
     Ok(())

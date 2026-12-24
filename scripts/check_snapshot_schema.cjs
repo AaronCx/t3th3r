@@ -65,6 +65,11 @@ const [macos, windows] = ["macos", "windows"].map((platform) => {
   return example;
 });
 
+const path = join(root, "crates", "proto", "tests", "fixtures", "programs-v2.json");
+const [listed, notListed] = JSON.parse(readFileSync(path, "utf8"));
+assert.ok(validate(listed), "example with a list of programs does not conform to schema");
+assert.ok(validate(notListed), "example without a list of programs does not conform to schema");
+
 for (const example of [macos, windows]) {
   const { platform } = example;
   const path = join(root, "tests", "fixtures", "m1-accuracy", `${platform}-synthetic.json`);
@@ -101,6 +106,11 @@ const accepted = [
   ["an unknown reason", macos, (s) => { s.metrics.gpu_wired_limit.reason = "future"; }],
   ["an unknown form factor", macos, (s) => { s.device.form_factor.value = "future"; }],
   ["no metrics and no GPU", windows, (s) => { s.metrics = {}; s.gpus = []; }],
+  ["an unknown source of the programs", listed, (s) => { s.programs.source = "future"; }],
+  ["an unknown scope of the programs", listed, (s) => { s.programs.scope = "future"; }],
+  ["an unknown reason for no programs", notListed, (s) => { s.programs.reason = "future"; }],
+  ["an unknown field of a program", listed, (s) => { s.programs.by_cpu[0].future = 1; }],
+  ["an empty list of programs", listed, (s) => { s.programs.by_cpu = []; }],
 ];
 const rejected = [
   ["another version", macos, (s) => { s.version = 3; }],
@@ -116,6 +126,17 @@ const rejected = [
   ["a window start as null", macos, (s) => { s.metrics.uptime.window_start_unix_ms = null; }],
   ["65 GPUs", macos, (s) => { s.gpus = Array(65).fill(s.gpus[0]); }],
   ["a missing device fact", windows, (s) => { delete s.device.model; }],
+  ["programs as null", macos, (s) => { s.programs = null; }],
+  ["an unknown status of the programs", listed, (s) => { s.programs.status = "future"; }],
+  ["programs without a status", listed, (s) => { delete s.programs.status; }],
+  ["programs without a scope", listed, (s) => { delete s.programs.scope; }],
+  ["programs without a window", listed, (s) => { delete s.programs.window_start_unix_ms; }],
+  ["programs without the list by memory", listed, (s) => { delete s.programs.by_memory; }],
+  ["no programs without a reason", notListed, (s) => { delete s.programs.reason; }],
+  ["six programs", listed, (s) => { s.programs.by_cpu = Array(6).fill(s.programs.by_cpu[0]); }],
+  ["a program without a name", listed, (s) => { delete s.programs.by_cpu[0].name; }],
+  ["the CPU usage of a program as null", listed, (s) => { s.programs.by_cpu[0].cpu_percent = null; }],
+  ["the memory of a program as a text", listed, (s) => { s.programs.by_memory[0].memory_bytes = "1"; }],
 ];
 for (const [controls, expected] of [[accepted, true], [rejected, false]]) {
   for (const [label, example, mutate] of controls) {
@@ -125,7 +146,7 @@ for (const [controls, expected] of [[accepted, true], [rejected, false]]) {
   }
 }
 
-process.stdout.write("Snapshot schema validated native JSON, 2 examples, synthetic accuracy samples, "
+process.stdout.write("Snapshot schema validated native JSON, 4 examples, synthetic accuracy samples, "
   + `${accepted.length} additions and ${rejected.length} negative controls.\n`);
 
 // The hub gives exactly the frozen answers, and Rust tests make sure of that.
@@ -165,6 +186,16 @@ const mistakes = [
   ["an alert without a time", (d) => { delete d.alerts[0].since_ms; }],
   ["an alert with a text", (d) => { d.alerts[0].text = "Example"; }],
   ["an age as null", (d) => { d.devices[0].metrics.memory_total.age_ms = null; }],
+  ["a machine without programs", (d) => { delete d.devices[2].programs; }],
+  ["programs without an age", (d) => { delete d.devices[0].programs.age_ms; }],
+  ["programs without the list by memory", (d) => { delete d.devices[1].programs.by_memory; }],
+  ["a reason as null", (d) => { d.devices[0].programs.reason = null; }],
+  ["a scope as null", (d) => { d.devices[1].programs.scope = null; }],
+  ["a window as null", (d) => { d.devices[1].programs.window_ms = null; }],
+  ["a program with its path", (d) => { d.devices[0].programs.by_cpu[0].path = "/Example"; }],
+  ["a program without a name", (d) => { delete d.devices[0].programs.by_cpu[0].name; }],
+  ["a text as the memory of a program", (d) => { d.devices[0].programs.by_cpu[0].memory_bytes = "1"; }],
+  ["six programs", (d) => { d.devices[0].programs.by_cpu = Array(6).fill(d.devices[0].programs.by_cpu[0]); }],
 ];
 const mistakesOfHistory = [
   ["a field that is not in the file", (h) => { h.future = 1; }],

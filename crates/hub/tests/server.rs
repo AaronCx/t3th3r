@@ -848,6 +848,102 @@ fn the_answer_tells_what_was_wrong_with_the_buckets() {
     );
 }
 
+/// The snapshot and all buckets of the same request are more important than the list.
+#[test]
+fn a_bad_list_of_programs_costs_only_the_list() {
+    let hub = Hub::start("programs");
+    let token = hub.token(FIRST, "First");
+    let viewer = hub.viewer("Browser");
+    let good = r#"{"name": "good", "cpu_percent": 1.5, "memory_bytes": 1}"#;
+    let list = |rows: &str| {
+        format!(
+            r#"{{"status": "measured", "source": "a", "scope": "b", "window_start_unix_ms": 1,
+                "observed_at_unix_ms": 2, "by_cpu": [{rows}], "by_memory": [{good}]}}"#
+        )
+    };
+    let numbers = ["-1", "1e300", "1e999", "101", "null", "\"NaN\"", "[]"];
+    let row = |cpu: &str| format!(r#"{{"name": "bad", "cpu_percent": {cpu}, "memory_bytes": 1}}"#);
+    let mut rows: Vec<_> = numbers.iter().map(|cpu| row(cpu)).collect();
+    rows.extend([
+        r#"["bad", 1.5, 1]"#.into(),
+        r#"{"name": "bad", "cpu_percent": 1.5}"#.into(),
+        good.replace("1.5", "2.5"),
+        "7".into(),
+    ]);
+    let with_good = |bad: &String| (list(&format!("{good}, {bad}")), true);
+    let mut lists: Vec<_> = rows.iter().map(with_good).collect();
+    let eleven: Vec<_> = (0..11)
+        .map(|n| row("1").replace("bad", &n.to_string()))
+        .collect();
+    lists.push((list(&eleven.join(",")), true));
+    let parts = [
+        "null",
+        "7",
+        "true",
+        "\"text\"",
+        "[]",
+        "[1, 2]",
+        "{}",
+        r#"{"status": 1}"#,
+    ];
+    lists.extend(parts.map(|part| (part.into(), false)));
+    lists.push((list(good).replace("measured", "future"), false));
+    lists.push((list(good).replace("\"scope\"", "\"other\""), false));
+    lists.push((list(good).replace(": 2,", ": 9007199254740992,"), false));
+
+    let (send, read) = (
+        with_token(&token),
+        format!("GET /v1/devices\nHost: HOST\n{}", bearer(&viewer)),
+    );
+    // One connection for everything.
+    let mut client = hub.connect();
+    let mut stored = 0;
+    for (run, (list, is_there)) in (2..).zip(&lists) {
+        // In each request the clock of the machine is 100 s further. So none is late, however slow this
+        // computer is, and the list never goes away because of that.
+        let version = format!("0.{run}.0");
+        let body = run_number(run)
+            .replace("5663", &(5_663 + run * 100).to_string())
+            .replace("0.1.0", &version)
+            .replace(
+                "\"gpus\": []",
+                &format!("\"gpus\": [], \"programs\": {list}"),
+            );
+        assert!(body.contains(list));
+        client.send(&send, body.as_bytes());
+        let reply = client.reply().unwrap();
+        assert_eq!(
+            (reply.status, &*reply.body),
+            (200, r#"{"rejected":0}"#),
+            "{list}"
+        );
+        stored += 6;
+        let count = hub.rows("SELECT count(*) FROM buckets");
+        assert_eq!(count, [stored.to_string()], "{list}");
+        client.send(&read, b"");
+        let answer = client.reply().unwrap().json();
+        let device = &answer["devices"][0];
+        assert_eq!(device["agent_version"], version, "{list}");
+        let programs = &device["programs"];
+        assert_eq!(programs.is_object(), *is_there, "{list}");
+        if *is_there {
+            let names = |list: &str| -> Vec<_> {
+                let rows = programs[list].as_array().unwrap().iter();
+                rows.map(|row| row["name"].as_str().unwrap()).collect()
+            };
+            let by_cpu = names("by_cpu");
+            assert!(
+                by_cpu == ["good"] || by_cpu == ["0", "1", "2", "3", "4"],
+                "{list}"
+            );
+            assert_eq!(names("by_memory"), ["good"]);
+        }
+    }
+    // Nothing of it is worth a line.
+    let lines = hub.lines();
+    assert_eq!(lines[2..], ["paired", "viewer_paired"]);
+}
+
 #[test]
 fn an_error_of_the_database_stores_nothing() {
     let hub = Hub::start("error");

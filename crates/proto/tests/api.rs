@@ -62,6 +62,29 @@ fn an_answer_without_alerts_can_be_read() {
     assert_eq!(read(&older).devices, read(&example()).devices);
 }
 
+/// A hub from before the list of programs does not have this field.
+#[test]
+fn an_answer_without_programs_can_be_read() {
+    let mut older = example();
+    for device in older["devices"].as_array_mut().unwrap() {
+        let device = device.as_object_mut().unwrap();
+        device.remove("programs").unwrap();
+    }
+    let mut expected = read(&example());
+    let mut lists = expected.devices.iter_mut().map(|one| one.programs.take());
+    assert!(lists.next().unwrap().is_some());
+    lists.for_each(drop);
+    assert_eq!(read(&older), expected);
+}
+
+/// The names must not get into a log.
+#[test]
+fn no_debug_text_has_the_name_of_a_program() {
+    let text = format!("{0:?} {0:#?}", read(&example()));
+    assert!(DEVICES.contains("model-server") && text.contains("10522669875"));
+    assert!(!text.contains("model-server") && !text.contains("Example Browser"));
+}
+
 /// A program from before the alerts, with the fields that it knew. It meets a word for the state that no hub
 /// has sent before.
 #[test]
@@ -91,7 +114,7 @@ fn a_reader_from_before_the_alerts_understands_the_answer() {
 #[test]
 fn a_reader_accepts_new_words() {
     let mut newer = example();
-    let words: [(&str, &[&str]); 9] = [
+    let words: [(&str, &[&str]); 11] = [
         ("/alerts/0", &["kind"]),
         ("/totals/power", &["status", "unit"]),
         ("/totals/power/sources", &["0"]),
@@ -104,6 +127,8 @@ fn a_reader_accepts_new_words() {
         ("/devices/0/metrics/gpu_wired_limit", &["reason"]),
         ("/devices/0/power", &["scope"]),
         ("/devices/1/problems", &["0"]),
+        ("/devices/0/programs", &["status", "source", "scope"]),
+        ("/devices/1/programs", &["reason"]),
     ];
     for (place, fields) in words {
         for field in fields {

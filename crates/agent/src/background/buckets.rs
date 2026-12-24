@@ -250,6 +250,7 @@ pub mod tests {
                     ..Metrics::default()
                 },
                 gpus: Vec::new(),
+                programs: None,
             })
         }
 

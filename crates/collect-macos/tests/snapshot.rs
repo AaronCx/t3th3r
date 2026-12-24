@@ -24,6 +24,7 @@ fn sample(collector: &mut MacosCollector, seq: u64) -> Snapshot {
         device: collected.device,
         metrics: collected.metrics,
         gpus: collected.gpus,
+        programs: None,
     }
 }
 

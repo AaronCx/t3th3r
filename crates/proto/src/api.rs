@@ -7,6 +7,7 @@
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::collections::BTreeMap;
+use std::fmt;
 use utoipa::openapi::schema::{Array, ArrayBuilder};
 use utoipa::{PartialSchema, ToSchema};
 
@@ -152,6 +153,10 @@ pub struct Device {
     pub power: Option<Power>,
     #[schema(required = true)]
     pub energy_today: Option<Energy>,
+    /// It is null while the machine is offline or paused, and if it sends no list that the hub can read, such
+    /// as an older agent.
+    #[schema(required = true)]
+    pub programs: Option<Programs>,
 }
 
 /// What the machine is. A fact is null when nobody knows it.
@@ -268,6 +273,58 @@ pub struct Energy {
     /// What the value contains, as in `Power`. `processor` on a machine with a GPU means that the GPU is
     /// missing. If only one of several GPUs is missing, nothing here shows it.
     pub scope: Cow<'static, str>,
+}
+
+/// The programs of a machine that use the most, or the reason why there is no list. The names can tell
+/// something about the person who uses the machine.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct Programs {
+    /// `measured` has the two lists. `unavailable` has a reason.
+    pub status: Cow<'static, str>,
+    /// `no_window`, `read_failed`, or `switched_off` if somebody does not want to send the list.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub reason: Option<Cow<'static, str>>,
+    /// `macos_libproc` or `windows_process_list`.
+    pub source: Cow<'static, str>,
+    /// Whose programs can be in the lists: `account` for those of the account that runs the agent, `machine`
+    /// for all of them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub scope: Option<Cow<'static, str>>,
+    /// How old the lists are at `now_ms`, or the last try. They can be older than the other readings.
+    pub age_ms: u64,
+    /// The CPU usage is the average of so much time.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub window_ms: Option<u64>,
+    /// The programs with the highest CPU usage, 5 at most, in the order of the agent.
+    #[schema(max_items = 5)]
+    pub by_cpu: Vec<Program>,
+    /// The programs with the most memory, 5 at most, in the order of the agent.
+    #[schema(max_items = 5)]
+    pub by_memory: Vec<Program>,
+}
+
+/// All processes with one name.
+// Its own `Debug` leaves the name out, so that it cannot get into a log.
+#[derive(Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct Program {
+    /// It has 1 to 64 characters, without control characters and without those that Unicode calls invisible.
+    /// Spaces between others and the signs that join two letters in some languages stay.
+    pub name: String,
+    /// 100 means that all processors of the machine are full.
+    pub cpu_percent: f64,
+    pub memory_bytes: u64,
+}
+
+impl fmt::Debug for Program {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.debug_struct("Program")
+            .field("cpu_percent", &self.cpu_percent)
+            .field("memory_bytes", &self.memory_bytes)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Bytes, counts and levels are whole numbers. The others have at most two decimals. utoipa takes this

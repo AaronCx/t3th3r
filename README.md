@@ -243,7 +243,7 @@ Each machine has a `state`:
 - **`offline`:** it has been silent for a minute, and the hub had enough time to [hear it](#the-alerts).
 - **`paused`:** somebody has [paused its agent](#pause).
 
-A machine that is offline or paused has only its hardware, the time of its last sample and its energy of today in the answer. Other programs will use the same paths without `/t3th3r`, with the token in an `Authorization: Bearer` header, but the hub gives no tokens for them yet. [docs/openapi.json](docs/openapi.json) describes the answers. **They can change in any way until M5,** the step that makes this interface stable.
+A machine that is offline or paused has only its hardware, the time of its last sample and its energy of today in the answer. The field `programs` is for the programs of a machine that use the most CPU and memory. **It is always `null` so far,** because no agent sends them yet. Other programs will use the same paths without `/t3th3r`, with the token in an `Authorization: Bearer` header, but the hub gives no tokens for them yet. [docs/openapi.json](docs/openapi.json) describes the answers. **They can change in any way until M5,** the step that makes this interface stable.
 
 #### The alerts
 

@@ -302,6 +302,7 @@ fn known_open_texts_keep_their_text() {
         (Reason::OUT_OF_RANGE, "out_of_range"),
         (Reason::READ_FAILED, "read_failed"),
         (Reason::SYSTEM_DEFAULT, "system_default"),
+        (Reason::SWITCHED_OFF, "switched_off"),
     ] {
         assert_eq!(json!(reason), text);
     }

@@ -146,6 +146,17 @@
             },
             "type": "array"
           },
+          "programs": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Programs",
+                "description": "It is null while the machine is offline or paused, and if it sends no list that the hub can read, such\nas an older agent."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "state": {
             "description": "`paused`: somebody has paused the agent, and it said so less than 5 seconds ago. `online`: the newest\nsample is less than 5 seconds old. `stale`: less than 60 seconds, or the hub could not hear the\nmachine for that long, because the hub itself was away or has just paired it. `offline`: everything\nelse. A machine that is paused or offline has only its hardware and `energy_today` here. That is also\nso for one that became silent in a pause.",
             "type": "string"
@@ -164,7 +175,8 @@
           "gpus",
           "main_gpu",
           "power",
-          "energy_today"
+          "energy_today",
+          "programs"
         ],
         "type": "object"
       },
@@ -564,6 +576,88 @@
         },
         "required": [
           "error"
+        ],
+        "type": "object"
+      },
+      "Program": {
+        "description": "All processes with one name.",
+        "properties": {
+          "cpu_percent": {
+            "description": "100 means that all processors of the machine are full.",
+            "format": "double",
+            "type": "number"
+          },
+          "memory_bytes": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "name": {
+            "description": "It has 1 to 64 characters, without control characters and without those that Unicode calls invisible.\nSpaces between others and the signs that join two letters in some languages stay.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "cpu_percent",
+          "memory_bytes"
+        ],
+        "type": "object"
+      },
+      "Programs": {
+        "description": "The programs of a machine that use the most, or the reason why there is no list. The names can tell\nsomething about the person who uses the machine.",
+        "properties": {
+          "age_ms": {
+            "description": "How old the lists are at `now_ms`, or the last try. They can be older than the other readings.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "by_cpu": {
+            "description": "The programs with the highest CPU usage, 5 at most, in the order of the agent.",
+            "items": {
+              "$ref": "#/components/schemas/Program"
+            },
+            "maxItems": 5,
+            "type": "array"
+          },
+          "by_memory": {
+            "description": "The programs with the most memory, 5 at most, in the order of the agent.",
+            "items": {
+              "$ref": "#/components/schemas/Program"
+            },
+            "maxItems": 5,
+            "type": "array"
+          },
+          "reason": {
+            "description": "`no_window`, `read_failed`, or `switched_off` if somebody does not want to send the list.",
+            "type": "string"
+          },
+          "scope": {
+            "description": "Whose programs can be in the lists: `account` for those of the account that runs the agent, `machine`\nfor all of them.",
+            "type": "string"
+          },
+          "source": {
+            "description": "`macos_libproc` or `windows_process_list`.",
+            "type": "string"
+          },
+          "status": {
+            "description": "`measured` has the two lists. `unavailable` has a reason.",
+            "type": "string"
+          },
+          "window_ms": {
+            "description": "The CPU usage is the average of so much time.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "status",
+          "source",
+          "age_ms",
+          "by_cpu",
+          "by_memory"
         ],
         "type": "object"
       },
