@@ -1,6 +1,6 @@
 # T3TH3R
 
-T3TH3R is an [MIT-licensed](LICENSE), local-first fleet monitor for people running models on their own machines. **The current build is a read-only Rust agent for one machine.** It prints hardware readings as JSON on macOS and Windows. It can also [run in the background](#run-it-in-the-background) all the time. If you [pair it with a hub](#pair-a-machine), it sends its readings there, and [the hub](#the-hub) stores the history of several machines. [A paired browser](#pair-a-browser) can read the newest readings and the last 7 days as JSON, but **there is no page that shows them yet.** An agent without a hub uses no network, and no agent needs elevated privileges.
+T3TH3R is an [MIT-licensed](LICENSE), local-first fleet monitor for people running models on their own machines. **The current build is a read-only Rust agent for one machine.** It prints hardware readings as JSON on macOS and Windows. It can also [run in the background](#run-it-in-the-background) all the time. If you [pair it with a hub](#pair-a-machine), it sends its readings there, and [the hub](#the-hub) stores the history of several machines. [A paired browser](#pair-a-browser) shows [the newest readings of all machines](#the-page) live. **The rest of the dashboard is not there yet.** An agent without a hub uses no network, and no agent needs elevated privileges.
 
 | Reading | macOS | Windows |
 | --- | --- | --- |
@@ -15,11 +15,11 @@ T3TH3R is an [MIT-licensed](LICENSE), local-first fleet monitor for people runni
 
 On Linux the agent runs and prints a snapshot, but there are no readings in it yet.
 
-Linux metrics, inference-server adapters, the fleet dashboard and optional local routing are planned. In the [M1 accuracy check](#m1-accuracy) the averages were within 5% of Activity Monitor and Task Manager, or within half of the last digit shown. Single CPU and GPU readings were not always.
+Linux metrics, inference-server adapters, the rest of the fleet dashboard and optional local routing are planned. In the [M1 accuracy check](#m1-accuracy) the averages were within 5% of Activity Monitor and Task Manager, or within half of the last digit shown. Single CPU and GPU readings were not always.
 
 ## Goals
 
-The plan is one dashboard that shows every machine you own, the models each one is serving and how much of your AI subscriptions you have used. **Most of this is planned.** Only the hardware readings in the table above, the background agent and a hub without a dashboard exist today.
+The plan is one dashboard that shows every machine you own, the models each one is serving and how much of your AI subscriptions you have used. **Most of this is planned.** Only the hardware readings in the table above, the background agent and a hub with [a first page](#the-page) exist today.
 
 1. One install per machine, with no required setup on a local or Tailscale network. *Planned.*
 2. Support for any inference server through adapters. *Planned.*
@@ -62,7 +62,7 @@ With `--once` and `--count` the agent stores and sends nothing. The background a
 
 `agent install` sets up the agent on a Mac or a Windows PC, so that it runs all the time. It starts when you sign in. If it ends, the system starts it again, within about 10 seconds on a Mac and within about a minute on Windows.
 
-**There is no dashboard for its readings yet.** The background agent takes one sample each second. After you [pair it with a hub](#pair-a-machine), it sends the samples there, and the hub stores them. Without a hub it holds only the newest sample and the sums of the last 10 seconds in memory, writes no reading to the disk and sends nothing.
+The background agent takes one sample each second. After you [pair it with a hub](#pair-a-machine), it sends the samples there. The hub stores them and shows them on [its page](#the-page). Without a hub it holds only the newest sample and the sums of the last 10 seconds in memory, writes no reading to the disk and sends nothing.
 
 ### Install and uninstall
 
@@ -167,7 +167,7 @@ The exit code is 0 for a pass, 1 for a value outside its limit, and 2 if the scr
 
 ## The hub
 
-The hub is the same program in another role. It runs on one computer and keeps the history of all your machines in one database. **There is no dashboard yet.** [A paired browser](#pair-a-browser) can read the newest readings of all machines and [their last 7 days](#read-the-history) as JSON. The interface between the agent and the hub is version 1 and can still change, so use the same build on all machines.
+The hub is the same program in another role. It runs on one computer and keeps the history of all your machines in one database. [Its page](#the-page) shows the newest readings of all machines in a paired browser. The browser can also read [their last 7 days](#read-the-history), but only as JSON. The interface between the agent and the hub is version 1 and can still change, so use the same build on all machines.
 
 | Command | What it does |
 | --- | --- |
@@ -184,7 +184,7 @@ The hub is the same program in another role. It runs on one computer and keeps t
 
 `hub pair`, `hub revoke` and `hub price` also work while the hub is running.
 
-To see that the hub runs, open `http://127.0.0.1:7433` on the same computer. The page says whether this browser is paired, and nothing else yet.
+To see that the hub runs, open `http://127.0.0.1:7433` on the same computer. If this browser is not paired, the page says so. [After you pair it](#pair-a-browser), it shows [your machines](#the-page).
 
 ### Pair a machine
 
@@ -222,13 +222,28 @@ A paired browser can read the names, the hardware, the newest readings and the l
    A browser counts for one of the two addresses only. Use the one that you want to keep.
    ```
 
-2. Open the link that fits in the browser that you want to pair. Another device needs Tailscale, signed in to the same network. Then click `Pair this browser`. If everything went well, the page says `This browser is paired. The dashboard comes next.`
+2. Open the link that fits in the browser that you want to pair. Another device needs Tailscale, signed in to the same network. Then click `Pair this browser`. If everything went well, [your machines](#the-page) appear.
 
 - **The name** is the one that you gave, or `Browser`. If a machine or another browser already has it, the new one becomes `NAME (2)`. If you pair the same browser again at the same address, the new entry replaces the old one.
 - **The browser keeps a cookie for 400 days.** Each new [stream](#read-the-newest-state) starts the 400 days again. The cookie works only at the address of the link and only from the address that the device had when it paired. If one of them changes, or if you delete the cookies of the browser, pair it again.
 - **To take it away,** run `t3th3r hub revoke NAME`. If you do not know the name, use any other word. The command then lists all machines and browsers. **One browser can have more than one entry:** one for each address at which you paired it, and an old one from before you deleted its cookies. Then revoke them all. A stream that is open ends within 10 seconds.
-- **If the page stays empty or reports error 431,** other programs on the computer with the hub have set too many cookies. Delete the cookies of this address in the browser and pair it again.
+- **If the page stays empty, reports error 431, or says `Hub unreachable` although the hub runs,** other programs on the computer with the hub can have set too many cookies. Delete the cookies of this address in the browser and pair it again.
 - **Open the page only while Tailscale is on.** [Nobody can check who answers](#what-can-reach-it) at that address.
+
+#### The page
+
+The page shows one card for each machine, with its newest readings, and gets new ones each second:
+
+- **The machine:** a picture of its kind, its name, its processor, cores and memory, and whether it is online.
+- **Six fields:** CPU, GPU, heat, RAM, VRAM on a PC or swap on a Mac, and watts. Below them are the speed of the fan and the uptime. A machine with more than one graphics card has a line for the others.
+- **A dash** means that there is no reading, and never 0. A short text says why, for example `not measured`. "est." is an estimate.
+- **Orange** marks a reading at its limit, or something else that you should look at. A machine with [an alert](#the-alerts) has an orange frame.
+
+If the hub is silent for 5 seconds, the readings turn gray and the page connects again by itself. After a minute it shows dashes, because nobody knows the state of the machines then. A page that you cannot see ends its connection and goes on when you come back.
+
+One browser can show the page four times. One more ends the oldest one. That one says `Open elsewhere` and goes on after a click on `Go on here`.
+
+**This is the first part of the dashboard.** These parts are still missing: the sums of all machines, the list of the alerts, graphs of the last minutes and days, the programs on each machine, the source and age of each reading, [what the electricity costs](#what-it-costs), and keys. "Active streams", "Decode" and "Models loaded" need adapters for your model servers, which come later. Until then they are dashes.
 
 #### Read the newest state
 
@@ -238,7 +253,7 @@ A paired browser can read the names, the hardware, the newest readings and the l
 | `http://127.0.0.1:7433/t3th3r/v1/devices/ID` | One machine, by the `id` in the first answer |
 | `http://127.0.0.1:7433/t3th3r/v1/stream` | The first answer again each second, as a stream of server-sent events |
 
-The first two give JSON. **A page that reads the stream needs about 36 MB an hour with three machines,** by an estimate from a test with invented ones, in which each second brought almost 10 KB. That matters on a phone without Wi-Fi. The page at `http://127.0.0.1:7433` does not use the stream yet.
+The first two give JSON. **A page that reads the stream needs about 36 MB an hour with three machines,** by an estimate from a test with invented ones, in which each second brought almost 10 KB. That matters on a phone without Wi-Fi. [The page of the hub](#the-page) uses it as long as you can see the page.
 
 Each machine has a `state`:
 
@@ -686,7 +701,7 @@ On Windows, run `py -3.12 -B scripts/capture_m1_accuracy.py --gpu-temperature` s
 
 ## What’s next
 
-M1, the agent for one machine, is finished, and work on M2, a hub with one dashboard for several machines, has started. The agent can already run in the background. It prints snapshot format 2 and can send it to a hub. The types of that format are in `crates/proto`. The hub is in `crates/hub`. It can pair machines, store what they send, and give the newest readings, alerts, the energy of today, the price of electricity and the history to a paired browser as JSON. Next comes a dashboard that shows them.
+M1, the agent for one machine, is finished, and work on M2, a hub with one dashboard for several machines, has started. The agent can already run in the background. It prints snapshot format 2 and can send it to a hub. The types of that format are in `crates/proto`. The hub is in `crates/hub`. It can pair machines, store what they send, and give the newest readings, alerts, the energy of today, the price of electricity and the history to a paired browser as JSON. Its page shows the newest readings of each machine. Next come the sums of all machines, the alerts and the graphs.
 
 Linux collectors and adapters for oMLX, LM Studio, llama.cpp, Ollama and vLLM follow. Other planned work includes optional local inference routing, vendor API spending and estimates of the electricity cost per million tokens where measured power and throughput are available. The standalone agent has no provider or account integration. Planned subscription readings would use documented Claude Code and Codex interfaces. A versioned API for optional consumers is planned for M5.
 

@@ -1,5 +1,5 @@
 import { mount } from 'svelte';
 import './page.css';
-import Pairing from './Pairing.svelte';
+import App from './App.svelte';
 
-mount(Pairing, { target: document.body });
+mount(App, { target: document.body });

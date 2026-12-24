@@ -1,11 +1,12 @@
 // A small server with the built files, which sends the same headers as the hub. The test gives the
-// answers of the API. Every test here also fails on an error in the console, on something that the
-// policy of the page blocks, and on a request to another address.
-import { expect, test as base } from '@playwright/test';
+// answers of the API and the events of the stream. Every test here also fails on an error in the
+// console, on something that the policy of the page blocks, and on a request to another address.
+import { expect, type Page, test as base } from '@playwright/test';
 import { readFileSync } from 'node:fs';
-import { createServer } from 'node:http';
+import { createServer, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { text } from 'node:stream/consumers';
+import { type Devices, nobody } from './answers.ts';
 
 const read = (file: string) => readFileSync(new URL(`../../../crates/hub/src/server/${file}`, import.meta.url));
 // Rust leaves out what stands between a backslash at the end of a line and the next word.
@@ -27,8 +28,10 @@ const FILES: Record<string, [string, Buffer]> = {
 export type Answer = number | null | Promise<number | null>;
 
 export class Fake {
-  /** What the API answers, one after the other. */
+  /** What the API answers, one after the other, and then always 200. */
   answers: Answer[] = [];
+  /** What it knows. A new stream begins with it. */
+  devices: Devices = nobody();
   /** What the page asked. */
   asked: string[] = [];
   /** The last request that brought something. */
@@ -37,6 +40,7 @@ export class Fake {
   cookie: string | undefined;
   address = '';
   #isGone = false;
+  #streams = new Set<ServerResponse>();
   #server = createServer(async (request, response) => {
     const path = new URL(request.url!, 'http://hub').pathname;
     // Without this, Chromium sends a request again if a used connection breaks.
@@ -58,18 +62,51 @@ export class Fake {
       const { origin, 'content-type': type } = request.headers;
       this.sent = { type, origin, body };
     }
-    const status = await this.answers.shift();
+    if (path.endsWith('/stream') && !this.#isGone) {
+      response.setHeader('Content-Type', 'text/event-stream');
+      response.write('retry: 1000\n\n');
+      this.#streams.add(response);
+      response.on('close', () => { this.#streams.delete(response); });
+      this.send();
+      return;
+    }
+    const status = this.answers.length > 0 ? await this.answers.shift()! : 200;
     this.#isGone ||= status === null;
     if (this.#isGone) {
       request.socket.destroy();
       return;
     }
-    // Nobody expects a request without an answer in the list.
-    response.statusCode = status ?? 404;
+    response.statusCode = status!;
     response.setHeader('Content-Type', 'application/json');
     if (request.method === 'POST' && status === 200) response.setHeader('Set-Cookie', SET_COOKIE);
-    response.end('{}');
+    response.end(status === 200 ? JSON.stringify(this.devices) : '{}');
   });
+
+  /** How many streams are open. */
+  get streams() {
+    return this.#streams.size;
+  }
+
+  /** One event for each open stream. */
+  send(devices = this.devices) {
+    this.devices = devices;
+    this.#write(`data: ${JSON.stringify(devices)}\n\n`);
+  }
+
+  /** Ends the streams, as the hub does with the oldest one if there are too many. */
+  close() {
+    this.#write('event: closed\ndata: {"error":"too_many_streams"}\n\n');
+    this.drop();
+  }
+
+  /** Ends the streams without a word. */
+  drop() {
+    for (const stream of this.#streams) stream.end();
+  }
+
+  #write(event: string) {
+    for (const stream of this.#streams) stream.write(event);
+  }
 
   async start() {
     await new Promise<void>((done) => { this.#server.listen(0, '127.0.0.1', done); });
@@ -80,6 +117,14 @@ export class Fake {
     this.#server.close();
     this.#server.closeAllConnections();
   }
+}
+
+/** The browser shows another tab, or this one again. */
+export async function hide(page: Page, isHidden: boolean) {
+  await page.evaluate((isHidden) => {
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => isHidden });
+    document.dispatchEvent(new Event('visibilitychange'));
+  }, isHidden);
 }
 
 export const test = base.extend<{ hub: Fake; faults: string[] }>({
