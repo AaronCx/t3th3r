@@ -717,12 +717,13 @@ fn a_connection_has_safe_settings_and_never_creates_a_file() {
     let hub = Hub::new("settings");
     let file = hub.folder.join("hub.db");
     let other = open(&file).unwrap();
-    for db in [&hub.db, &other] {
+    // A command waits longer than the hub, because the agents wait with the hub.
+    for (db, patience) in [(&hub.db, "5000"), (&other, "30000")] {
         for (setting, value) in [
             ("journal_mode", "wal"),
             ("synchronous", "2"),
             ("fullfsync", "1"),
-            ("busy_timeout", "5000"),
+            ("busy_timeout", patience),
             ("foreign_keys", "1"),
         ] {
             assert_eq!(rows(db, &format!("PRAGMA {setting}")), [value], "{setting}");
