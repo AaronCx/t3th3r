@@ -2,7 +2,7 @@
 //! sample each second without waiting: the window between two reads, the reading before this one,
 //! and sources that stay open.
 
-use super::{DeviceFacts, Gpu, Metrics, Platform, Reason};
+use super::{DeviceFacts, Gpu, Metrics, Platform, Programs, Reason};
 use std::ops::RangeInclusive;
 use std::time::{Duration, Instant};
 
@@ -46,6 +46,12 @@ pub trait Collector {
 
     /// Reads everything once, without waiting. A rate covers the time since the last call.
     fn collect(&mut self) -> Collected;
+
+    /// The programs that use the most, for the snapshot of this moment. If nobody wants them, nothing is
+    /// read and everything from before is forgotten. None if this collector cannot list programs.
+    fn programs(&mut self, _now: Moment, _wanted: bool) -> Option<Programs> {
+        None
+    }
 }
 
 /// The time of one read, on all clocks.

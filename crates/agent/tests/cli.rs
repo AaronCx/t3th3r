@@ -1,6 +1,12 @@
 use serde_json::{Value, json};
 use std::process::{Command, Output};
-use t3th3r_proto::v2::{Snapshot, schema, unix_ms, violations};
+use std::time::{Duration, Instant};
+use t3th3r_proto::v2::{
+    Programs, Reason, Scope, Snapshot, Source, checked, schema, unix_ms, violations,
+};
+
+/// Whether this agent can list programs.
+const LISTS_PROGRAMS: bool = cfg!(all(target_os = "macos", target_arch = "aarch64"));
 
 fn run(args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_t3th3r"))
@@ -46,6 +52,8 @@ fn snapshots(args: &[&str], expected_count: usize) -> Vec<Snapshot> {
         assert_eq!(snapshot.seq, seq);
         assert!(snapshot.run_id == snapshots[0].run_id, "one ID for a run");
         assert!(snapshot.device == snapshots[0].device, "device facts");
+        let has_programs = LISTS_PROGRAMS && args.contains(&"--programs");
+        assert!(snapshot.programs.is_some() == has_programs, "programs");
     }
     for pair in snapshots.windows(2) {
         assert!(pair[1].boot_ms > pair[0].boot_ms, "boot_ms");
@@ -353,6 +361,82 @@ fn count_outputs_three_snapshots_whose_windows_touch() {
     );
 }
 
+/// When the window of the list begins and ends, or None if there is no list. A pass fails if every
+/// processor is busy.
+fn window_of_programs(snapshot: &Snapshot) -> Option<(u64, u64)> {
+    match snapshot.programs.as_ref()? {
+        Programs::Measured {
+            source,
+            scope,
+            window_start_unix_ms: start,
+            observed_at_unix_ms: end,
+            by_cpu,
+            by_memory,
+        } => {
+            assert!(*source == Source::MACOS_LIBPROC && *scope == Scope::ACCOUNT);
+            assert!((500..=10_000).contains(&(end - start)), "window");
+            assert!(snapshot.taken_at_unix_ms - end <= 10_000, "age");
+            for rows in [by_cpu, by_memory] {
+                // The agent itself is a program of this account.
+                assert!((1..=5).contains(&rows.len()), "number of programs");
+                for (index, row) in rows.iter().enumerate() {
+                    assert!(checked(row.clone()).as_ref() == Some(row), "a broken row");
+                    let mut before = rows[..index].iter();
+                    assert!(before.all(|other| other.name != row.name), "a name twice");
+                }
+            }
+            Some((*start, *end))
+        }
+        Programs::Unavailable { source, reason, .. } => {
+            assert!(*source == Source::MACOS_LIBPROC);
+            assert!([Reason::NO_WINDOW, Reason::READ_FAILED].contains(reason));
+            None
+        }
+    }
+}
+
+#[test]
+fn once_can_list_the_programs() {
+    let start = Instant::now();
+    while window_of_programs(&snapshots(&["agent", "--once", "--programs", "--json"], 1)[0])
+        .is_none()
+        && LISTS_PROGRAMS
+    {
+        assert!(start.elapsed() < Duration::from_secs(60), "never a list");
+    }
+}
+
+/// Late or failed passes make the windows longer, but these rules hold on a busy computer too.
+#[test]
+fn a_list_of_programs_is_repeated_until_there_is_a_new_one() {
+    let snapshots = snapshots(&["agent", "--programs", "--count", "7", "--json"], 7);
+    let mut last = None;
+    for (index, snapshot) in snapshots.iter().enumerate() {
+        let Some((start, end)) = window_of_programs(snapshot) else {
+            continue;
+        };
+        // A pass has exactly the clocks of one of the samples. Its wall clock was read a moment later, and
+        // on a busy computer that can be a long moment.
+        let boot_ms = snapshot.boot_ms - (snapshot.taken_at_unix_ms - end);
+        let mut until_now = snapshots[..=index].iter();
+        let pass = until_now.find(|sample| sample.boot_ms == boot_ms);
+        let awake_ms = pass.expect("the end is no sample").awake_ms - (end - start);
+        if last == Some((boot_ms, awake_ms)) {
+            continue;
+        }
+        let mut until_now = snapshots[..index].iter();
+        let is_sample = until_now.any(|sample| sample.awake_ms == awake_ms);
+        // Only the first list can begin before the samples.
+        let is_before = last.is_none() && awake_ms < snapshots[0].awake_ms;
+        assert!(is_sample || is_before, "the start is no sample");
+        if let Some((before, _)) = last {
+            let after = boot_ms - before;
+            assert!(after >= 4_500, "a new list after {after} ms");
+        }
+        last = Some((boot_ms, awake_ms));
+    }
+}
+
 #[test]
 fn count_accepts_json_before_the_count_flag() {
     snapshots(&["agent", "--json", "--count", "1"], 1);
@@ -379,6 +463,13 @@ fn rejected_arguments_emit_only_usage() {
         &["agent", "--once", "--count", "1", "--json"],
         &["agent", "--count", "1", "--json", "--on-mark"],
         &["agent", "--on-mark", "--json"],
+        &["agent", "--programs"],
+        &["agent", "--programs", "--json"],
+        &["agent", "--programs", "--once", "--json", "--programs"],
+        &["agent", "--programs", "--once", "--json", "--on-mark"],
+        &["agent", "run", "--programs"],
+        &["agent", "--programs", "run"],
+        &["schema", "--programs"],
         &["agent", "--once", "--json", "--on-mark", "--on-mark"],
         &["agent"],
         &["agent", "run", "--json"],
