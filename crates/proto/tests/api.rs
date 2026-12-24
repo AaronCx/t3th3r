@@ -1,8 +1,10 @@
 use serde_json::{Value as Json, json};
-use t3th3r_proto::api::{Devices, Metric, Value};
+use t3th3r_proto::api::{Devices, History, Metric, Value};
 
 /// An answer of the hub. Its own test makes sure that the hub gives exactly this one.
 const DEVICES: &str = include_str!("../../hub/tests/fixtures/devices.json");
+
+const HISTORY: &str = include_str!("../../hub/tests/fixtures/history.json");
 
 fn example() -> Json {
     serde_json::from_str(DEVICES).unwrap()
@@ -95,5 +97,40 @@ fn whole_numbers_stay_whole() {
         let read = metric(text);
         assert_eq!(read.value, Some(value), "{text}");
         assert_eq!(metric(&json!(value).to_string()), read, "{text}");
+    }
+}
+
+#[test]
+fn a_reader_of_the_history_accepts_new_fields_and_new_words() {
+    let read = |answer: &Json| serde_json::from_str::<History>(&answer.to_string());
+    let example: Json = serde_json::from_str(HISTORY).unwrap();
+    assert_eq!(json!(read(&example).unwrap()), example);
+    let mut newer = example.clone();
+    let places: [(&str, &[&str]); 4] = [
+        ("/series/1", &["metric", "unit", "status", "scope"]),
+        ("/series/0/sources", &["0"]),
+        ("/breaks/0", &["kind"]),
+        ("", &[]),
+    ];
+    for (place, words) in places {
+        for word in words {
+            *newer.pointer_mut(&format!("{place}/{word}")).unwrap() = json!("future");
+        }
+    }
+    let expected = newer.clone();
+    for place in ["", "/series/0", "/breaks/0"] {
+        newer.pointer_mut(place).unwrap()["future_field"] = json!({"nested": [1, null]});
+    }
+    assert_eq!(json!(read(&newer).unwrap()), expected);
+    // A point has two or four numbers.
+    for bad in [
+        json!([1]),
+        json!([1, 2, 3]),
+        json!([1, 2, 3, 4, 5]),
+        json!([1, null]),
+    ] {
+        let mut wrong = example.clone();
+        wrong["series"][0]["pieces"][0][0] = bad;
+        assert!(read(&wrong).is_err());
     }
 }

@@ -1,5 +1,5 @@
 // Validate a native snapshot, the frozen examples and the synthetic accuracy samples against the
-// schema that the agent prints, and the frozen answer of the hub against docs/openapi.json. Then try
+// schema that the agent prints, and the frozen answers of the hub against docs/openapi.json. Then try
 // the script of its page. Do not print snapshot data.
 //
 // Within format 2 readers accept additions, so the schema leaves the known sources, reasons and
@@ -128,7 +128,7 @@ for (const [controls, expected] of [[accepted, true], [rejected, false]]) {
 process.stdout.write("Snapshot schema validated native JSON, 2 examples, synthetic accuracy samples, "
   + `${accepted.length} additions and ${rejected.length} negative controls.\n`);
 
-// The hub gives exactly the frozen answer, and a Rust test makes sure of that.
+// The hub gives exactly the frozen answers, and Rust tests make sure of that.
 const api = JSON.parse(readFileSync(join(root, "docs", "openapi.json"), "utf8"));
 const $defs = JSON.parse(JSON.stringify(api.components.schemas).replaceAll("#/components/schemas/", "#/$defs/"));
 for (const [name, type] of Object.entries($defs)) {
@@ -140,13 +140,15 @@ for (const [name, type] of Object.entries($defs)) {
   type.additionalProperties = false;
 }
 const answers = new Ajv2020({ strict: true, allowUnionTypes: true, formats });
-const [validDevices, validDevice] = ["Devices", "OneDevice"].map((name) =>
+const [validDevices, validDevice, validHistory] = ["Devices", "OneDevice", "History"].map((name) =>
   answers.compile({ $ref: `#/$defs/${name}`, $defs }));
-const devices = JSON.parse(readFileSync(join(root, "crates", "hub", "tests", "fixtures", "devices.json"), "utf8"));
+const [devices, history] = ["devices", "history"].map((name) =>
+  JSON.parse(readFileSync(join(root, "crates", "hub", "tests", "fixtures", `${name}.json`), "utf8")));
 assert.ok(validDevices(devices), "devices.json does not conform to docs/openapi.json");
 for (const device of devices.devices) {
   assert.ok(validDevice({ now_ms: devices.now_ms, device }), "one device does not conform to docs/openapi.json");
 }
+assert.ok(validHistory(history), "history.json does not conform to docs/openapi.json");
 const mistakes = [
   ["a field that is not in the file", (d) => { d.devices[0].future = 1; }],
   ["a field of a reading that is not in the file", (d) => { d.devices[0].metrics.cpu_usage.future = 1; }],
@@ -158,12 +160,30 @@ const mistakes = [
   ["a text as a sum", (d) => { d.totals.memory.value = "1"; }],
   ["an age as null", (d) => { d.devices[0].metrics.memory_total.age_ms = null; }],
 ];
-for (const [label, mutate] of mistakes) {
-  const candidate = structuredClone(devices);
-  mutate(candidate);
-  assert.ok(!validDevices(candidate), `docs/openapi.json accepts ${label}`);
+const mistakesOfHistory = [
+  ["a field that is not in the file", (h) => { h.future = 1; }],
+  ["a field of a series that is not in the file", (h) => { h.series[0].future = 1; }],
+  ["a field of a break that is not in the file", (h) => { h.breaks[0].future = 1; }],
+  ["a series without a GPU field", (h) => { delete h.series[0].gpu; }],
+  ["a series without pieces", (h) => { delete h.series[0].pieces; }],
+  ["a scope as null", (h) => { h.series[1].scope = null; }],
+  ["a break without a length", (h) => { delete h.breaks[0].ms; }],
+  ["an empty piece", (h) => { h.series[0].pieces[0] = []; }],
+  ["a point without a value", (h) => { h.series[0].pieces[0][0] = [1]; }],
+  ["a point with five numbers", (h) => { h.series[0].pieces[0][0] = [1, 2, 3, 4, 5]; }],
+  ["a text in a point", (h) => { h.series[0].pieces[0][0][1] = "2"; }],
+];
+for (const [example, valid, controls] of [
+  [devices, validDevices, mistakes],
+  [history, validHistory, mistakesOfHistory],
+]) {
+  for (const [label, mutate] of controls) {
+    const candidate = structuredClone(example);
+    mutate(candidate);
+    assert.ok(!valid(candidate), `docs/openapi.json accepts ${label}`);
+  }
 }
-process.stdout.write(`docs/openapi.json validated the frozen answer of the hub and ${mistakes.length} negative controls.\n`);
+process.stdout.write(`docs/openapi.json validated the 2 frozen answers of the hub and ${mistakes.length + mistakesOfHistory.length} negative controls.\n`);
 
 // This one also runs alone. It needs no program.
 require("./check_page.cjs");

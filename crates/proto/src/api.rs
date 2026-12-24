@@ -7,7 +7,8 @@
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::collections::BTreeMap;
-use utoipa::ToSchema;
+use utoipa::openapi::schema::{Array, ArrayBuilder};
+use utoipa::{PartialSchema, ToSchema};
 
 /// A text with known words, to which new ones can come. The fields below write it out, because utoipa
 /// cannot look behind another name.
@@ -195,4 +196,99 @@ pub struct Power {
 pub enum Value {
     Whole(u64),
     Real(f64),
+}
+
+/// The past of one machine, from `from_ms` to `to_ms`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct History {
+    /// The `id` of the machine.
+    pub device: String,
+    /// The beginning of the first step. That can be up to one step before the range that was asked
+    /// for, and up to 10 seconds before it for the steps of one second.
+    pub from_ms: u64,
+    /// The clock of the hub, which is the end of the range.
+    pub to_ms: u64,
+    /// The time between two points. With 1,000 a point is one sample. Where the hub missed some, it is the
+    /// stored step of 10 seconds that has them. It is left out if a late request has put samples from before
+    /// and after a break into it, or if somebody has set the clock of the hub by more than a minute since
+    /// then.
+    pub step_ms: u64,
+    /// In the order of the metrics in the question, and then by GPU. A metric without a value in this
+    /// time has no series.
+    pub series: Vec<Series>,
+    /// When nobody measured the machine, the oldest first. A break is longer than 5 seconds and at least
+    /// half a step long. These are the newest 1,000 at most. The time before the first sample of a
+    /// machine is no break, but one that never sent a sample has `no_data` for the whole range. A break
+    /// that began more than 8 days ago is not in the list once the machine is back. Then the lines only
+    /// begin later.
+    pub breaks: Vec<Break>,
+}
+
+/// One metric from one source. A metric with another source, unit or status has another series, which
+/// begins where this one ends. They belong to one line in a chart only if it shows the difference.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct Series {
+    /// By the names of snapshot format 2, or `power` for what the machine draws.
+    pub metric: Cow<'static, str>,
+    /// The key of the GPU. It is null for a metric of the whole machine.
+    #[schema(required = true)]
+    pub gpu: Option<String>,
+    /// Only `power` can have more than one.
+    pub sources: Vec<Cow<'static, str>>,
+    /// See `unit` of `Metric`.
+    pub unit: Cow<'static, str>,
+    /// `measured` or `estimated`.
+    pub status: Cow<'static, str>,
+    /// Only for `power`. It is the same for the whole answer. See `scope` of `Power`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub scope: Option<Cow<'static, str>>,
+    #[schema(schema_with = pieces)]
+    pub pieces: Vec<Vec<Point>>,
+}
+
+/// One point of a line. The first number is its time in seconds after `from_ms`.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Point {
+    /// Many samples: the time, the value, the lowest and the highest one.
+    Step([Value; 4]),
+    /// One sample or a sum: the time and the value.
+    Sample([Value; 2]),
+}
+
+/// utoipa cannot say how long an inner list is.
+fn pieces() -> Array {
+    let numbers = ArrayBuilder::new().items(f64::schema());
+    let point = numbers.min_items(Some(2)).max_items(Some(4));
+    let piece = ArrayBuilder::new().items(point).min_items(Some(1));
+    let text = "Lines without a hole. Never join two of them, because nobody measured the time between \
+        them.\n\nA point is `[seconds after from_ms, value, lowest, highest]`. Its time is the middle of \
+        its step, or of the part of the step before `to_ms`. If `step_ms` is 1,000, it is the time of the \
+        sample, and for a stored step the middle between its first and its last sample. The value is the \
+        average of all samples, and for a `level` the highest one. A point with only two numbers is one \
+        sample, or a sum of the watts of more than one part. Bytes, counts, levels and rpm are whole \
+        numbers. The others have at most two decimals.";
+    ArrayBuilder::new()
+        .items(piece)
+        .description(Some(text))
+        .build()
+}
+
+/// A time in which nobody measured the machine.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct Break {
+    /// `restarted`: the machine was started again. `stopped`: only its agent was. `paused`: somebody
+    /// paused the agent. `asleep`: the machine slept. `missing`: it was awake and nobody measured it.
+    /// `no_data`: nothing newer has arrived. The machine can be off, asleep or away, or it still has to
+    /// send the rest. If more than one is true, this is the first one in this order. A break that ends in
+    /// the last 10 seconds before the agent stops can have the kind `stopped` or `restarted` too.
+    pub kind: Cow<'static, str>,
+    /// The time of the last sample before it, or `from_ms` of the answer if it began earlier. For more than
+    /// 5 minutes only stored samples count, and the last one of them can be 20 seconds older. For a short
+    /// break that is `missing` it can be wrong by up to 5 seconds.
+    pub from_ms: u64,
+    pub to_ms: u64,
+    /// The whole length, also of the part before `from_ms`.
+    pub ms: u64,
 }

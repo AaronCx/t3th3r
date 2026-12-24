@@ -1,8 +1,8 @@
 //! Compares `docs/openapi.json` with the code. `UPDATE_OPENAPI=1` writes the file anew.
 
 use super::Hub;
-use super::routes::{__path_device, __path_devices, __path_stream, Caller, routes};
-use crate::database::in_memory;
+use super::routes::{__path_device, __path_devices, __path_history, __path_stream, Caller, routes};
+use crate::database::in_file;
 use crate::fleet::known;
 use crate::pairing::{Pairing, new_code, new_viewer_code, pair, pair_viewer};
 use axum::body::Body;
@@ -35,7 +35,7 @@ use utoipa::{Modify, OpenApi};
             error without a body.",
         license(name = "MIT"),
     ),
-    paths(devices, device, stream),
+    paths(devices, device, history, stream),
     security(("token" = [])),
     modifiers(&Token),
 )]
@@ -79,7 +79,7 @@ fn the_hub_has_every_path_of_the_file() {
     const ID: &str = "00000000000000000000000000000001";
     let peer = SocketAddr::from(([127, 0, 0, 1], 1));
     let (ip, now) = (peer.ip(), unix_ms());
-    let mut db = in_memory();
+    let (mut db, history, _file) = in_file();
     let request = PairRequest {
         code: new_code(&mut db, now).unwrap(),
         node_id: ID.into(),
@@ -91,7 +91,7 @@ fn the_hub_has_every_path_of_the_file() {
         panic!("the code is good");
     };
     let machines = known(&db).unwrap();
-    let hub = Arc::new(Hub::new(db, || 0, |_| ()));
+    let hub = Arc::new(Hub::new(db, history, || 0, |_| ()));
     hub.with_fleet(|fleet| fleet.look(hub.now(), machines));
     let local = peer;
     let line = Arc::default();
@@ -125,15 +125,29 @@ fn the_hub_has_every_path_of_the_file() {
                 let text = answer["description"].as_str().unwrap_or_default();
                 assert!(!text.is_empty(), "{method} {path} {status}");
             }
+            let device = &[json!("device"), json!("id")];
+            let parameters = about["parameters"].as_array().into_iter().flatten();
+            let names = parameters.clone().map(|one| &one["name"]);
+            let has_device = names.clone().any(|name| device.contains(name));
             for id in [ID, "unknown"] {
-                let known = id == ID || !path.contains("{id}");
+                let mut path = path.replace("{id}", id);
+                // The examples of the file must work.
+                for one in parameters.clone().filter(|one| one["in"] == "query") {
+                    let name = one["name"].as_str().unwrap();
+                    let example = &one["example"];
+                    let value = example.as_str().or(example[0].as_str()).unwrap();
+                    let value = if name == "device" { id } else { value };
+                    path += if path.contains('?') { "&" } else { "?" };
+                    path += &format!("{name}={value}");
+                }
+                let known = id == ID || !has_device;
                 let expected = if known { "200" } else { "404" };
-                let (status, kind) = ask(method, &path.replace("{id}", id));
+                let (status, kind) = ask(method, &path);
                 assert_eq!(status.to_string(), expected, "{method} {path}");
                 let kinds = about["responses"][expected]["content"].as_object();
                 assert!(kinds.unwrap().keys().eq([&kind]), "{method} {path} {kind}");
             }
         }
     }
-    assert_eq!(asked, 3);
+    assert_eq!(asked, 4);
 }

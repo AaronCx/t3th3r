@@ -2,6 +2,7 @@
 
 pub mod database;
 pub mod fleet;
+pub mod history;
 pub mod ingest;
 pub mod pairing;
 pub mod server;

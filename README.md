@@ -1,6 +1,6 @@
 # T3TH3R
 
-T3TH3R is an [MIT-licensed](LICENSE), local-first fleet monitor for people running models on their own machines. **The current build is a read-only Rust agent for one machine.** It prints hardware readings as JSON on macOS and Windows. It can also [run in the background](#run-it-in-the-background) all the time. If you [pair it with a hub](#pair-a-machine), it sends its readings there, and [the hub](#the-hub) stores the history of several machines. [A paired browser](#pair-a-browser) can read the newest readings as JSON, but **you cannot view the history yet.** An agent without a hub uses no network, and no agent needs elevated privileges.
+T3TH3R is an [MIT-licensed](LICENSE), local-first fleet monitor for people running models on their own machines. **The current build is a read-only Rust agent for one machine.** It prints hardware readings as JSON on macOS and Windows. It can also [run in the background](#run-it-in-the-background) all the time. If you [pair it with a hub](#pair-a-machine), it sends its readings there, and [the hub](#the-hub) stores the history of several machines. [A paired browser](#pair-a-browser) can read the newest readings and the last 7 days as JSON, but **there is no page that shows them yet.** An agent without a hub uses no network, and no agent needs elevated privileges.
 
 | Reading | macOS | Windows |
 | --- | --- | --- |
@@ -163,7 +163,7 @@ The exit code is 0 for a pass, 1 for a value outside its limit, and 2 if the scr
 
 ## The hub
 
-The hub is the same program in another role. It runs on one computer and keeps the history of all your machines in one database. **There is no dashboard yet.** [A paired browser](#pair-a-browser) can read the newest readings of all machines as JSON, but nobody can read the history over the network. The interface between the agent and the hub is version 1 and can still change, so use the same build on all machines.
+The hub is the same program in another role. It runs on one computer and keeps the history of all your machines in one database. **There is no dashboard yet.** [A paired browser](#pair-a-browser) can read the newest readings of all machines and [their last 7 days](#read-the-history) as JSON. The interface between the agent and the hub is version 1 and can still change, so use the same build on all machines.
 
 | Command | What it does |
 | --- | --- |
@@ -203,7 +203,7 @@ Both computers need this program. If they are not the same computer, both also n
 
 ### Pair a browser
 
-A paired browser can read the names, the hardware and the newest readings of all your machines. It cannot change anything.
+A paired browser can read the names, the hardware, the newest readings and the last 7 days of all your machines. It cannot change anything.
 
 1. On the computer with the hub, run `t3th3r hub pair --viewer`. You can add a name, for example `t3th3r hub pair --viewer "My phone"`. The command prints a link for each address of the hub:
 
@@ -234,12 +234,35 @@ The first two give JSON. **A page that reads the stream needs about 33 MB an hou
 
 A machine that has sent nothing for a minute is offline, and then the answer has only its hardware. Other programs will use the same paths without `/t3th3r`, with the token in an `Authorization: Bearer` header, but the hub gives no tokens for them yet. [docs/openapi.json](docs/openapi.json) describes the answers. **They can change in any way until M5,** the step that makes this interface stable.
 
+#### Read the history
+
+The same browser can read the past of one machine at `http://127.0.0.1:7433/t3th3r/v1/history`. The question comes after a `?`. This one asks for 24 hours of the CPU usage and the watts:
+
+```
+?device=ID&metric=cpu_usage&metric=power&range=24h
+```
+
+- **`device`** is the `id` of the machine in the answer of `devices`.
+- **`metric`** is a name from [Read a snapshot](#read-a-snapshot) that changes with time, but not `uptime`, or `power` for what the machine draws. One question can have up to 8, and the answer has every GPU.
+- **`range`** goes from `1m` to `7d`, in whole minutes (`m`), hours (`h`) or days (`d`).
+
+| Range | One point stands for |
+| --- | --- |
+| Up to 5 minutes | One sample. Where the hub missed some, the stored 10 seconds that have them |
+| Up to 33 hours | 10, 20, 30, 60 or 120 seconds, the shortest that gives at most 1,000 points |
+| Up to 7 days | 5, 10 or 15 minutes, by the same rule |
+
+- **A line has a hole where nobody measured,** and another source or status begins another line. Never connect two pieces in a chart.
+- **`breaks` says why:** the computer started again (`restarted`), only the agent did (`stopped`), somebody paused it (`paused`), the computer slept (`asleep`), it was awake but was not measured (`missing`), or nothing newer has arrived yet (`no_data`). A short break inside of a long step is not in the list and does not cut a line. A break that began more than 8 days ago is not in the list once the machine is back, so the chart only begins later.
+- **`power` is never a mix.** It has one `scope` for the whole answer, and only points at which every part of it had a value. If a graphics card came later, the line begins with the card. If a card with another PCI address took the place of one, there is no line until the old card is out of the range.
+- **After a time without the hub or the network** the agent sends the missing steps, and the next answer has them.
+
 ### What an agent sends
 
 **A paired agent sends only to the hub that it was paired with.** It uses no other server, no proxy and follows no redirect.
 
 - **Each second:** the newest snapshot, with all the fields under [Read a snapshot](#read-a-snapshot). In a test on a Mac this was about 4 KB each time, so about a third of a gigabyte in a day.
-- **Every 10 seconds:** a step with the number, the sum, the lowest and the highest value of each reading, and when the samples were taken, how long the computer slept and how long the agent was paused. The hub stores these steps in its database. Of the snapshots it keeps only the newest one, in memory. The hardware in it also goes into the database, so that the hub still knows it after a restart: the model, the processor and the GPUs with their PCI addresses, the memory, the system version and the version of the agent.
+- **Every 10 seconds:** a step with the number, the sum, the lowest and the highest value of each reading, and when the samples were taken, how long the computer slept and how long the agent was paused. The hub stores these steps in its database. Of the snapshots it keeps the newest one and the values of the last 5 minutes, only in memory. The hardware in it also goes into the database, so that the hub still knows it after a restart: the model, the processor and the GPUs with their PCI addresses, the memory, the system version and the version of the agent.
 - **Once, when you pair:** the code, the name of the computer and the random ID from `agent.node`.
 - **Where to:** only `127.0.0.1` or an address in your Tailscale network. Before it sends anything, the agent checks that this machine still has the Tailscale address with which it paired. So the token does not go into another network with the same addresses.
 
@@ -259,7 +282,7 @@ The hub listens on port 7433 of two addresses: `127.0.0.1`, and the address of t
 
 - **On the same computer** every program and every account can open the page. **Over Tailscale** every device can, if the rules of your network allow it. The page itself has no data.
 - **To store something, a machine needs a token, and so does a browser to read something.** Each gets one for a code from `hub pair`, a browser as a cookie. A machine cannot read with its token, and a browser cannot store anything. The token works only from the address that the device had when it paired. The database holds only the SHA-256 of a code or a token.
-- **A paired browser sees all machines.** Nobody can read the history over the network yet.
+- **A paired browser sees all machines,** also their last 7 days.
 - **Use only the address with numbers.** The hub refuses requests for a machine name or through `tailscale serve`. On the same computer `localhost:7433` works too.
 - **The hub has no encryption of its own.** Tailscale encrypts everything between two machines.
 - **An agent cannot check who answers on port 7433, and a browser cannot either.** While the hub is not running, another account on the same computer could take the port. It would get the tokens, the cookies and the newest readings, and it could make the agents drop the steps that still wait. So run the hub only on a computer whose accounts you trust.
@@ -268,7 +291,7 @@ The hub listens on port 7433 of two addresses: `127.0.0.1`, and the address of t
 - **Another website in your browser** cannot pair, store or read anything. The same is true for a page from another program on the same computer. The hub refuses most of their requests, and the browser does not give them the answers to the others. Such a page can open a link with a wrong code, but the hub gets a code only after you click `Pair this browser`.
 - The firewall of macOS or Windows can ask you whether other machines may reach the hub. This has not been tried yet.
 
-`hub run --listen IP:PORT` listens only on that address, and you can use it up to three times. It is meant for tests, because agents use only the two normal addresses. `hub pair` still prints those two. On another address nothing is encrypted, so others in that network can read what the machines send, also their tokens. They could also read the cookie of a browser, and with it everything that the hub knows about your machines now.
+`hub run --listen IP:PORT` listens only on that address, and you can use it up to three times. It is meant for tests, because agents use only the two normal addresses. `hub pair` still prints those two. On another address nothing is encrypted, so others in that network can read what the machines send, also their tokens. They could also read the cookie of a browser, and with it everything that the hub knows about your machines now and in the last 7 days.
 
 ### Files of the hub
 
@@ -290,6 +313,7 @@ The log has the same size and times as [the log of the agent](#the-log). It hold
 - One device can have 16 open connections, and all devices together 64 for each address of the hub. If a device takes nothing of an answer for 30 seconds, it loses that connection. The system of the hub computer decides that. On a Mac a reader that took about 270 KB in 30 seconds lost its connection too.
 - One browser can have 4 open streams, and one device 8. One more ends the oldest. A reader that is too slow falls behind, and what it gets can be some minutes old. Then it loses its connection. A browser connects again by itself and has the newest state. A reader that stops for a while and then goes on gets the old states first and misses some seconds.
 - The newest state shows at most 32 GPUs of one machine, and it cuts names after 128 bytes and short words, such as the source of a reading, after 32.
+- An answer with the history has at most 32 series, 1,000 points for each of them and the newest 1,000 breaks. The requests of one browser for it wait for each other, so one browser cannot keep the database busy for the others or the agents.
 - It starts when you sign in, not when the computer starts. While the computer sleeps, nobody can reach it.
 - **An older version of the program does not open the database of a newer one.** The first start of this version changes a database from before, and there is no way back. If you may want to go back, stop the hub first and copy `hub.db`, `hub.db-wal` and `hub.db-shm`.
 - There is no background hub on Windows, and no hub on Linux yet.
@@ -553,7 +577,7 @@ On Windows, run `py -3.12 -B scripts/capture_m1_accuracy.py --gpu-temperature` s
 
 ## What’s next
 
-M1, the agent for one machine, is finished, and work on M2, a hub with one dashboard for several machines, has started. The agent can already run in the background. It prints snapshot format 2 and can send it to a hub. The types of that format are in `crates/proto`. The hub is in `crates/hub`. It can pair machines, store what they send, and give the newest readings to a paired browser as JSON. Next comes a dashboard that shows them.
+M1, the agent for one machine, is finished, and work on M2, a hub with one dashboard for several machines, has started. The agent can already run in the background. It prints snapshot format 2 and can send it to a hub. The types of that format are in `crates/proto`. The hub is in `crates/hub`. It can pair machines, store what they send, and give the newest readings and the history to a paired browser as JSON. Next comes a dashboard that shows them.
 
 Linux collectors and adapters for oMLX, LM Studio, llama.cpp, Ollama and vLLM follow. Other planned work includes optional local inference routing, vendor API spending and electricity cost estimates where measured power and throughput are available. The standalone agent has no provider or account integration. Planned subscription readings would use documented Claude Code and Codex interfaces. A versioned API for optional consumers is planned for M5.
 
