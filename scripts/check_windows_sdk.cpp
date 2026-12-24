@@ -128,6 +128,33 @@ static_assert(std::is_same_v<decltype(&K32EnumPageFilesW), BOOL (WINAPI*)(PENUM_
 static_assert(sizeof(SYSTEM_INFO) == 48);
 static_assert(offsetof(SYSTEM_INFO, dwPageSize) == 4);
 
+static_assert(SystemProcessInformation == 5);
+static_assert(sizeof(SYSTEM_PROCESS_INFORMATION) == 256);
+static_assert(offsetof(SYSTEM_PROCESS_INFORMATION, NextEntryOffset) == 0);
+static_assert(offsetof(SYSTEM_PROCESS_INFORMATION, NumberOfThreads) == 4);
+// The private working set, the start and the CPU times are in here. The SDK does not say where.
+static_assert(offsetof(SYSTEM_PROCESS_INFORMATION, Reserved1) == 8);
+static_assert(sizeof(SYSTEM_PROCESS_INFORMATION::Reserved1) == 48);
+static_assert(offsetof(SYSTEM_PROCESS_INFORMATION, ImageName) == 56);
+static_assert(offsetof(SYSTEM_PROCESS_INFORMATION, UniqueProcessId) == 80);
+static_assert(offsetof(SYSTEM_PROCESS_INFORMATION, WorkingSetSize) == 144);
+static_assert(sizeof(SYSTEM_THREAD_INFORMATION) == 80);
+static_assert(offsetof(UNICODE_STRING, Length) == 0 && sizeof(UNICODE_STRING::Length) == 2);
+static_assert(offsetof(UNICODE_STRING, Buffer) == 8);
+static_assert(std::is_same_v<decltype(&NtQuerySystemInformation),
+    NTSTATUS (NTAPI*)(SYSTEM_INFORMATION_CLASS, PVOID, ULONG, PULONG)>);
+
+static_assert(sizeof(FILETIME) == 8);
+static_assert(offsetof(FILETIME, dwLowDateTime) == 0 && offsetof(FILETIME, dwHighDateTime) == 4);
+static_assert(std::is_same_v<decltype(&GetCurrentProcess), HANDLE (WINAPI*)()>);
+static_assert(std::is_same_v<decltype(&GetProcessTimes),
+    BOOL (WINAPI*)(HANDLE, LPFILETIME, LPFILETIME, LPFILETIME, LPFILETIME)>);
+// Only a test uses these two.
+static_assert(sizeof(PROCESS_MEMORY_COUNTERS_EX2) == 96);
+static_assert(offsetof(PROCESS_MEMORY_COUNTERS_EX2, PrivateWorkingSetSize) == 80);
+static_assert(std::is_same_v<decltype(&K32GetProcessMemoryInfo),
+    BOOL (WINAPI*)(HANDLE, PPROCESS_MEMORY_COUNTERS, DWORD)>);
+
 static_assert(static_cast<DWORD>(PDH_NO_DATA) == 0x800007D5);
 static_assert(static_cast<DWORD>(PDH_CALC_NEGATIVE_DENOMINATOR) == 0x800007D6);
 static_assert(static_cast<DWORD>(PDH_CALC_NEGATIVE_TIMEBASE) == 0x800007D7);

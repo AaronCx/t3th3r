@@ -60,6 +60,29 @@ jobs:
           $code = $LASTEXITCODE
           $result
           if ($code -ne 0 -or -not ($result -match '^test result: ok\. 1 passed;')) { throw 'Windows energy meter test did not run and pass' }
+      - name: Verify the list of programs on Windows
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          alone() {
+            cargo +stable test --locked "$@" -- --exact --ignored --nocapture "$test" --color never |
+              tee "$RUNNER_TEMP/programs.txt"
+            # Cargo also succeeds when the name matches no test.
+            grep -q '^test result: ok\. 1 passed;' "$RUNNER_TEMP/programs.txt"
+          }
+          for test in \
+            every_pass_is_good_while_programs_start_and_end \
+            a_process_has_the_name_of_its_file_and_never_that_of_a_folder \
+            a_busy_thread_has_the_cpu_usage_that_another_call_measures \
+            processes_with_one_name_are_one_program_with_all_their_memory \
+            a_pass_takes_less_than_10_ms \
+            a_list_that_nobody_wants_leaves_no_name_behind
+          do
+            test="programs::native::tests::$test"
+            alone -p t3th3r-collect-windows --lib
+          done
+          test=the_real_agent_leaves_no_name_of_a_program_in_a_file
+          alone -p t3th3r --test hub
       - name: Verify Windows PDH collection times
         if: runner.os == 'Windows'
         shell: pwsh
