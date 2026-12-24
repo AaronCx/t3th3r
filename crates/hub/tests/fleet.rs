@@ -5,7 +5,7 @@ use serde_json::{Value as Json, json};
 use t3th3r_hub::fleet::{Fleet, Known, Now, known, write_facts};
 use t3th3r_hub::history::energy::{Day, Today, Used};
 use t3th3r_hub::ingest::store;
-use t3th3r_proto::api::{Alert, Device, Devices, Metric as Shown, Programs, Total, Value};
+use t3th3r_proto::api::{Alert, Device, Devices, Metric as Shown, Price, Programs, Total, Value};
 use t3th3r_proto::v2::{
     Gpu, GpuMetrics, Ingest, MAX_WHOLE, Metric, Metrics, Reason, Snapshot, Source, Unit,
 };
@@ -2384,6 +2384,13 @@ fn used(watt_hours: f64, covered_ms: u64, sources: &[&'static str]) -> Used {
     }
 }
 
+fn price() -> Price {
+    Price {
+        cents_per_kwh: 20.0,
+        from: "2026-01-01".into(),
+    }
+}
+
 fn sum_at<const N: usize>(ms: u64, machines: [(i64, Used); N]) -> Option<Today> {
     Some(Today {
         at: at(ms),
@@ -2391,6 +2398,7 @@ fn sum_at<const N: usize>(ms: u64, machines: [(i64, Used); N]) -> Option<Today> 
             from_ms: START,
             to_ms: START + 24 * HOUR,
         },
+        price: Some(price()),
         machines: machines.into(),
     })
 }
@@ -2448,6 +2456,7 @@ fn the_energy_of_all_machines_is_there_also_while_they_are_off() {
     let devices = hub.0.devices(at(HOUR + 60_000));
     assert_eq!(devices.totals.energy_today, None);
     assert_eq!(devices.devices[0].energy_today, None);
+    assert_eq!(devices.price, None);
 }
 
 #[test]
@@ -2460,6 +2469,9 @@ fn the_energy_of_yesterday_is_never_the_one_of_today() {
         is_there
     };
     assert!(hub.0.needs_sum(at(0)));
+    // Without this field a reader would think that the hub is older.
+    let first = json!(hub.0.devices(at(0)));
+    assert_eq!(first.get("price"), Some(&Json::Null));
     let midnight = 24 * HOUR;
     hub.0
         .set_today(sum_at(midnight - 5, [(1, used(1.0, 1, &["macos_smc"]))]));
@@ -2468,6 +2480,8 @@ fn the_energy_of_yesterday_is_never_the_one_of_today() {
     for later in [0, 1, 1_000, 24 * HOUR] {
         let now = at(midnight + later);
         assert!(!is_there(&hub, now) && hub.0.needs_sum(now), "{later}");
+        // Otherwise a page would say every night for a moment that there is no price.
+        assert_eq!(hub.0.devices(now).price, Some(price()), "{later}");
     }
     // Somebody sets the clock of the hub back to the day before.
     let mut now = at(0);

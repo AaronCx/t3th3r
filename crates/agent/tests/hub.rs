@@ -249,7 +249,13 @@ fn stored() -> (u16, String) {
 fn a_command_before_the_first_start_fails_and_creates_nothing() {
     let home = Home::new("before");
     let both_fail = || {
-        for words in [&["pair"][..], &["pair", "--viewer"], &["revoke", "A Mac"]] {
+        for words in [
+            &["pair"][..],
+            &["pair", "--viewer"],
+            &["revoke", "A Mac"],
+            &["price"],
+            &["price", "0.20"],
+        ] {
             assert_eq!(home.say(words), failed(NOT_YET));
         }
     };
@@ -283,6 +289,8 @@ fn a_database_that_is_not_usable_ends_every_command() {
     assert_eq!(home.say(&["pair"]), other);
     assert_eq!(home.say(&["pair", "--viewer"]), other);
     assert_eq!(home.say(&["revoke", "A Mac"]), other);
+    assert_eq!(home.say(&["price"]), other);
+    assert_eq!(home.say(&["price", "0.20"]), other);
 
     fs::write(&file, "This is not a database. ".repeat(100)).unwrap();
     let broken = "Could not open the database.";
@@ -615,6 +623,63 @@ fn a_browser_gets_a_link_and_reads_until_it_is_revoked() {
 }
 
 #[test]
+fn a_price_is_set_beside_the_hub_and_is_in_no_log() {
+    let home = Home::new("price");
+    let mut hub = home.start("first", LOCAL);
+    let port = home.port(1);
+    let (_, text, _) = home.say(&["pair", "--viewer"]);
+    let (_, viewer) = show(port, text.split(' ').nth(1).unwrap());
+    let good = |text: &str| (0, format!("{text}\n"), String::new());
+    let empty = "No price yet. Set one with: t3th3r hub price 0.20";
+    assert_eq!(home.say(&["price"]), good(empty));
+
+    // What is wrong changes nothing.
+    let in_dollars = "Give the price in dollars, from 0.01 to 2, for example 0.20 for 20 cents.";
+    for dollars in ["20", "0,20", "NaN"] {
+        assert_eq!(home.say(&["price", dollars]), failed(in_dollars));
+    }
+    let as_date = "Give the date like 2026-01-31.";
+    for date in ["2026-02-30", "now", "synthetic"] {
+        let said = home.say(&["price", "0.2371", "--from", date]);
+        assert_eq!(said, failed(as_date));
+    }
+    assert_eq!(home.say(&["price"]), good(empty));
+
+    let used = "The hub uses it within a minute. Every paired browser can read it.";
+    let later = "From 2999-01-01: 25 cents per kWh";
+    let said = home.say(&["price", "0.25", "--from", "2999-01-01"]);
+    assert_eq!(
+        said,
+        good(&format!("{later}\nNo price counts today.\n{used}"))
+    );
+    // Without a date it counts from today on.
+    let (exit, text, problem) = home.say(&["price", "0.2371"]);
+    assert_eq!((exit, &*problem), (0, ""));
+    let from = text.get(5..15).unwrap().to_string();
+    let both = format!("From {from}: 23.71 cents per kWh (counts today)\n{later}");
+    assert_eq!(text, format!("{both}\n{used}\n"));
+    assert_eq!(home.say(&["price"]), good(&both));
+
+    hub.kill();
+    assert_eq!(home.say(&["price"]), good(&both));
+    let mut hub = home.start("second", LOCAL);
+    let port = home.port(2);
+    let price = eventually(|| {
+        let price = devices(port, &viewer)["price"].take();
+        (!price.is_null()).then_some(price)
+    });
+    assert_eq!(price, json!({"cents_per_kwh": 23.71, "from": from}));
+
+    hub.kill();
+    for file in [home.log_file("hub"), hub.output.clone()] {
+        let text = fs::read_to_string(&file).unwrap();
+        for private in ["0.2371", "23.71", "price"] {
+            assert!(!text.contains(private), "{private} in {file:?}");
+        }
+    }
+}
+
+#[test]
 fn a_second_hub_waits_until_the_first_is_killed() {
     let home = Home::new("second");
     let mut first = home.start("first", LOCAL);
@@ -652,6 +717,10 @@ fn wrong_words_give_only_the_usage() {
         &["pair", "--may-sleep", "--viewer"],
         &["revoke"],
         &["revoke", typed, typed],
+        &["price", "--from", typed],
+        &["price", "-0.2"],
+        &["price", "0.20", typed],
+        &["price", "0.20", "--from", "--synthetic-sensitive-input"],
     ] {
         let expected = (2, String::new(), usage.clone());
         assert_eq!(home.say_without_home(words), expected, "{words:?}");
@@ -669,6 +738,8 @@ fn a_hub_needs_the_full_path_of_a_home_folder() {
         &["pair"],
         &["pair", "--viewer"],
         &["revoke", "A Mac"],
+        &["price"],
+        &["price", "0.20"],
     ] {
         let expected = failed("Could not find your home folder.");
         assert_eq!(home.say_without_home(words), expected, "{words:?}");

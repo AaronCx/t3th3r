@@ -4,6 +4,7 @@
 
 use rusqlite::Connection;
 use t3th3r_hub::history::energy::Day;
+use t3th3r_hub::price;
 
 /// 2025-01-01 00:00 UTC.
 const YEAR: i64 = 1_735_689_600;
@@ -17,28 +18,35 @@ fn on(day: i64, hour: i64, minute: i64) -> i64 {
 #[test]
 fn a_day_goes_from_midnight_to_midnight_in_every_time_zone() {
     let db = Connection::open_in_memory().unwrap();
+    db.execute_batch(include_str!("../src/schema-1.sql"))
+        .unwrap();
     // The number of a day in this year: 9 March is 68, 30 March 89, 25 April 115, 26 October 299,
     // 30 October 303 and 2 November 306.
     let zones = [
-        ("UTC", on(100, 0, 0), 24 * HOUR),
+        ("UTC", "2025-04-10", on(100, 0, 0), 24 * HOUR),
         // The two days of the year in which the clock changes.
-        ("America/New_York", on(68, 5, 0), 23 * HOUR),
-        ("America/New_York", on(306, 4, 0), 25 * HOUR),
-        ("Europe/Berlin", on(88, 23, 0), 23 * HOUR),
-        ("Europe/Berlin", on(298, 22, 0), 25 * HOUR),
-        ("Asia/Kolkata", on(99, 18, 30), 24 * HOUR),
-        ("Australia/Lord_Howe", on(95, 13, 0), 24 * HOUR + HOUR / 2),
+        ("America/New_York", "2025-03-09", on(68, 5, 0), 23 * HOUR),
+        ("America/New_York", "2025-11-02", on(306, 4, 0), 25 * HOUR),
+        ("Europe/Berlin", "2025-03-30", on(88, 23, 0), 23 * HOUR),
+        ("Europe/Berlin", "2025-10-26", on(298, 22, 0), 25 * HOUR),
+        ("Asia/Kolkata", "2025-04-10", on(99, 18, 30), 24 * HOUR),
+        (
+            "Australia/Lord_Howe",
+            "2025-04-06",
+            on(95, 13, 0),
+            24 * HOUR + HOUR / 2,
+        ),
         // Here the clock changes at midnight. In spring the day begins at 1, and the hour before midnight
         // comes twice in autumn.
-        ("Asia/Beirut", on(88, 22, 0), 23 * HOUR),
-        ("Asia/Beirut", on(87, 22, 0), 24 * HOUR),
-        ("Asia/Beirut", on(297, 21, 0), 25 * HOUR),
-        ("Asia/Beirut", on(298, 22, 0), 24 * HOUR),
-        ("Africa/Cairo", on(114, 22, 0), 23 * HOUR),
-        ("Africa/Cairo", on(302, 21, 0), 25 * HOUR),
+        ("Asia/Beirut", "2025-03-30", on(88, 22, 0), 23 * HOUR),
+        ("Asia/Beirut", "2025-03-29", on(87, 22, 0), 24 * HOUR),
+        ("Asia/Beirut", "2025-10-25", on(297, 21, 0), 25 * HOUR),
+        ("Asia/Beirut", "2025-10-26", on(298, 22, 0), 24 * HOUR),
+        ("Africa/Cairo", "2025-04-25", on(114, 22, 0), 23 * HOUR),
+        ("Africa/Cairo", "2025-10-30", on(302, 21, 0), 25 * HOUR),
     ];
     // Each zone twice, so the process always sees that it has changed.
-    for (zone, from, length) in zones.into_iter().chain(zones) {
+    for (zone, date, from, length) in zones.into_iter().chain(zones) {
         // SAFETY: nothing else runs in this process that reads or sets a variable.
         unsafe { std::env::set_var("TZ", zone) };
         let to = from + length;
@@ -57,6 +65,23 @@ fn a_day_goes_from_midnight_to_midnight_in_every_time_zone() {
         }
         assert_eq!(day_at(from * 1_000 - 1)[1], expected[0], "{zone} {from}");
         assert_eq!(day_at(to * 1_000)[0], expected[1], "{zone} {from}");
+
+        // A price that begins on this day does so at its midnight. Without a date it is the same day.
+        let today = Day::of(&db, expected[0]).unwrap();
+        for date in [Some(date), None] {
+            db.execute_batch("DELETE FROM settings").unwrap();
+            price::set(&db, "0.20", Some("2024-12-31"), today).unwrap();
+            price::set(&db, "0.25", date, today).unwrap();
+            let cents = [from * 1_000 - 1, from * 1_000, to * 1_000 - 1].map(|ms| {
+                let day = Day::of(&db, ms as u64).unwrap();
+                price::on(&db, day)
+                    .unwrap()
+                    .map(|price| price.cents_per_kwh)
+            });
+            let expected = [Some(20.0), Some(25.0), Some(25.0)];
+            assert_eq!(cents, expected, "{zone} {from}");
+        }
+        assert_eq!(price::all(&db).unwrap()[1].0, date, "{zone} {from}");
     }
     unsafe { std::env::remove_var("TZ") };
 

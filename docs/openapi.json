@@ -209,6 +209,17 @@
             "minimum": 0,
             "type": "integer"
           },
+          "price": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Price",
+                "description": "The price of today, by the day of the hub computer. The hub reads it with each sum of the energy, once\na minute. It is null if no price counts today, until the first sum after a start of the hub, and if the\nhub could not read it.\n\nA cost in cents is the value of `power` or `energy_today` times `cents_per_kwh`, divided by 1,000. For\n`power` that is the cost of an hour. **It is at least that much, also when their `status` is\n`measured`,** because the loss in the power supply is not in it."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "totals": {
             "$ref": "#/components/schemas/Totals"
           }
@@ -218,6 +229,7 @@
           "hub_version",
           "machines",
           "totals",
+          "price",
           "alerts",
           "devices"
         ],
@@ -563,6 +575,25 @@
           "age_ms",
           "sources",
           "scope"
+        ],
+        "type": "object"
+      },
+      "Price": {
+        "description": "What electricity costs, the same for all machines.",
+        "properties": {
+          "cents_per_kwh": {
+            "description": "US cents for a kilowatt-hour, with at most four decimals.",
+            "format": "double",
+            "type": "number"
+          },
+          "from": {
+            "description": "The date from which it counts, such as `2026-01-01`. It counts for whole days.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "cents_per_kwh",
+          "from"
         ],
         "type": "object"
       },

@@ -327,6 +327,9 @@ impl Fleet {
                 paused: count(PAUSED),
             },
             totals: totals(&devices),
+            // After midnight the one of yesterday stays until the next sum, or there would be none for a moment
+            // every night.
+            price: self.today.as_ref().and_then(|today| today.price.clone()),
             alerts: alerts.collect(),
             devices,
         }

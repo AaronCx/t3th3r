@@ -24,6 +24,7 @@ const USAGE: &str = "Usage: t3th3r agent --once --json [--programs]
        t3th3r hub pair [--may-sleep]
        t3th3r hub pair --viewer [NAME]
        t3th3r hub revoke NAME
+       t3th3r hub price [DOLLARS [--from YYYY-MM-DD]]
        t3th3r schema";
 #[cfg(windows)]
 const MARK_USAGE: &str =
@@ -84,10 +85,21 @@ enum HubCommand {
     PairViewer(Option<String>),
     /// With the name of a machine or a browser.
     Revoke(String),
+    ShowPrices,
+    SetPrice {
+        dollars: String,
+        /// The date from which it counts, or none for today.
+        from: Option<String>,
+    },
 }
 
 fn hub_command(words: &[OsString]) -> Option<HubCommand> {
     let (command, options) = words.split_first()?;
+    // With a - it is rather a wrong option.
+    let text = |word: &OsString| {
+        let word = word.to_str().filter(|word| !word.starts_with('-'));
+        word.map(String::from)
+    };
     match (command.to_str()?, options) {
         // At most three addresses, each after its flag.
         ("run", options) if options.len() <= 6 => {
@@ -104,11 +116,18 @@ fn hub_command(words: &[OsString]) -> Option<HubCommand> {
         ("pair", [flag]) if flag == "--may-sleep" => Some(HubCommand::Pair { may_sleep: true }),
         ("pair", [flag]) if flag == "--viewer" => Some(HubCommand::PairViewer(None)),
         ("pair", [flag, name]) if flag == "--viewer" => {
-            // Rather a wrong option than a name.
-            let name = name.to_str().filter(|name| !name.starts_with('-'))?;
-            Some(HubCommand::PairViewer(Some(name.into())))
+            Some(HubCommand::PairViewer(Some(text(name)?)))
         }
         ("revoke", [name]) => Some(HubCommand::Revoke(name.to_str()?.into())),
+        ("price", []) => Some(HubCommand::ShowPrices),
+        ("price", [dollars]) => Some(HubCommand::SetPrice {
+            dollars: text(dollars)?,
+            from: None,
+        }),
+        ("price", [dollars, flag, date]) if flag == "--from" => Some(HubCommand::SetPrice {
+            dollars: text(dollars)?,
+            from: Some(text(date)?),
+        }),
         _ => None,
     }
 }
@@ -127,6 +146,8 @@ fn run_hub(command: HubCommand) -> ExitCode {
         HubCommand::Pair { may_sleep } => hub::pair(may_sleep),
         HubCommand::PairViewer(name) => hub::pair_viewer(name.as_deref().unwrap_or("Browser")),
         HubCommand::Revoke(name) => hub::revoke(&name),
+        HubCommand::ShowPrices => hub::prices(),
+        HubCommand::SetPrice { dollars, from } => hub::set_price(&dollars, from.as_deref()),
     })
 }
 
@@ -453,6 +474,14 @@ mod tests {
             hub_command(&name),
             Some(HubCommand::Revoke("A Mac (2)".into()))
         );
+        assert_eq!(parse("price"), Some(HubCommand::ShowPrices));
+        for (words, from) in [
+            ("price 0.20", None),
+            ("price 0.20 --from 2026-01-31", Some("2026-01-31".into())),
+        ] {
+            let dollars = "0.20".into();
+            assert_eq!(parse(words), Some(HubCommand::SetPrice { dollars, from }));
+        }
         for invalid in [
             "",
             "synthetic",
@@ -477,6 +506,15 @@ mod tests {
             "pair --may-sleep --may-sleep",
             "revoke",
             "revoke A Mac",
+            "price --from",
+            "price --from 2026-01-31",
+            "price --from 2026-01-31 0.20",
+            "price 0.20 2026-01-31",
+            "price 0.20 --from",
+            "price 0.20 --from --synthetic",
+            "price 0.20 --until 2026-01-31",
+            "price 0.20 --from 2026-01-31 0.25",
+            "price -0.2",
         ] {
             assert_eq!(parse(invalid), None, "{invalid}");
         }

@@ -8,7 +8,9 @@ use std::convert::Infallible;
 use std::io::ErrorKind;
 use std::net::{Ipv4Addr, SocketAddrV4};
 use t3th3r_hub::database::{self, Connection, OpenError, open_and_migrate};
+use t3th3r_hub::history::energy::Day;
 use t3th3r_hub::pairing::{self, Role};
+use t3th3r_hub::price;
 use t3th3r_hub::server::{self, Listen, StartError};
 use t3th3r_proto::v2::{Collector, unix_ms};
 
@@ -21,6 +23,8 @@ const NOT_WRITTEN: &str = "Could not write to the database.";
 const NOT_RUNNING: &str = "The hub is not running now.";
 const ONE_ADDRESS: &str = "A browser counts for one of the two addresses only. \
                            Use the one that you want to keep.";
+const IN_DOLLARS: &str =
+    "Give the price in dollars, from 0.01 to 2, for example 0.20 for 20 cents.";
 
 /// Runs the hub until the process ends. It comes back only with a problem. Without an address it
 /// listens on 127.0.0.1 and in the Tailscale network.
@@ -174,6 +178,54 @@ pub fn revoke(name: &str) -> Result<String, String> {
     Err(problem)
 }
 
+/// Prints all prices of electricity.
+pub fn prices() -> Result<String, String> {
+    let (db, _) = open(&own_files(HUB)?)?;
+    let today = Day::of(&db, unix_ms()).map_err(|_| NOT_OPENED)?;
+    let current = price::on(&db, today).map_err(|_| NOT_OPENED)?;
+    let prices = price::all(&db).map_err(|_| NOT_OPENED)?;
+    Ok(price_text(&prices, current.as_ref().map(|one| &*one.from)))
+}
+
+/// Sets the price from this date on, or from today on. The date can also be in the past or the future.
+pub fn set_price(dollars: &str, from: Option<&str>) -> Result<String, String> {
+    if price::cents(dollars).is_none() {
+        return Err(IN_DOLLARS.into());
+    }
+    let (db, _) = open(&own_files(HUB)?)?;
+    let today = Day::of(&db, unix_ms()).map_err(|_| NOT_OPENED)?;
+    if !price::set(&db, dollars, from, today).map_err(|_| NOT_WRITTEN)? {
+        return Err("Give the date like 2026-01-31.".into());
+    }
+    // The whole list, so that somebody sees a typing mistake at once.
+    Ok(prices()? + "\nThe hub uses it within a minute. Every paired browser can read it.")
+}
+
+/// `current` is the date of the price that counts today.
+fn price_text(prices: &[(String, Option<f64>)], current: Option<&str>) -> String {
+    if prices.is_empty() {
+        return "No price yet. Set one with: t3th3r hub price 0.20".into();
+    }
+    let line = |(from, cents): &(String, Option<f64>)| {
+        let price = match cents {
+            Some(1.0) => "1 cent per kWh".into(),
+            Some(cents) => format!("{cents} cents per kWh"),
+            None => "no price that the hub can read".into(),
+        };
+        let today = if current == Some(from) {
+            " (counts today)"
+        } else {
+            ""
+        };
+        format!("From {from}: {price}{today}")
+    };
+    let mut lines: Vec<_> = prices.iter().map(line).collect();
+    if current.is_none() {
+        lines.push("No price counts today.".into());
+    }
+    lines.join("\n")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -212,6 +264,31 @@ A browser counts for one of the two addresses only. Use the one that you want to
 On this computer:   http://127.0.0.1:7434/#WDJBMJHT
 Tailscale was not found, so other devices cannot reach the hub.
 The hub is not running now."
+        );
+    }
+
+    #[test]
+    fn the_list_says_which_price_counts_today() {
+        let list = |prices: &[(&str, Option<f64>)], today| {
+            let prices: Vec<_> = prices
+                .iter()
+                .map(|(from, cents)| (from.to_string(), *cents))
+                .collect();
+            price_text(&prices, today)
+        };
+        let none = "No price yet. Set one with: t3th3r hub price 0.20";
+        assert_eq!(list(&[], None), none);
+        let (old, new) = (("2026-01-01", Some(20.0)), ("2027-01-01", Some(12.345)));
+        assert_eq!(
+            list(&[old, new], Some("2026-01-01")),
+            "From 2026-01-01: 20 cents per kWh (counts today)
+From 2027-01-01: 12.345 cents per kWh"
+        );
+        assert_eq!(
+            list(&[("2026-06-01", None), ("2027-01-01", Some(1.0))], None),
+            "From 2026-06-01: no price that the hub can read
+From 2027-01-01: 1 cent per kWh
+No price counts today."
         );
     }
 }

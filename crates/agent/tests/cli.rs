@@ -512,6 +512,8 @@ fn there_is_no_background_agent_and_no_hub_on_linux() {
         &["hub", "uninstall"],
         &["hub", "pair"],
         &["hub", "revoke", "synthetic-sensitive-input"],
+        &["hub", "price"],
+        &["hub", "price", "0.20", "--from", "2026-01-31"],
     ];
     for command in commands {
         let output = run(command);
