@@ -1,6 +1,6 @@
 // Validate a native snapshot, the frozen examples and the synthetic accuracy samples against the
-// schema that the agent prints, and the frozen answers of the hub against docs/openapi.json. Then try
-// the script of its page. Do not print snapshot data.
+// schema that the agent prints, and the frozen answers of the hub against docs/openapi.json. Do not
+// print snapshot data.
 //
 // Within format 2 readers accept additions, so the schema leaves the known sources, reasons and
 // limits open. crates/proto/tests/v2.rs checks those, and crates/agent/tests/cli.rs checks them on
@@ -221,9 +221,6 @@ for (const [example, valid, controls] of [
   }
 }
 process.stdout.write(`docs/openapi.json validated the 2 frozen answers of the hub and ${mistakes.length + mistakesOfHistory.length} negative controls.\n`);
-
-// This one also runs alone. It needs no program.
-require("./check_page.cjs");
 
 const { platform } = native;
 const { machine } = gateMetrics[platform];

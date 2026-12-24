@@ -100,9 +100,29 @@ jobs:
         run: |
           npm ci --prefix scripts --ignore-scripts --no-audit --no-fund
           node scripts/check_snapshot_schema.cjs
+      - name: Test the page of the hub and build it again
+        shell: bash
+        working-directory: web
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm test
+          npm run check
+          npm run build
+          # The built files are in Git, so that cargo needs no Node. Without the first line, git diff
+          # would not see a new file that nobody has added.
+          git add --intent-to-add -- src/api.d.ts ../crates/hub/src/server
+          git diff --exit-code -- src/api.d.ts ../crates/hub/src/server
+      - name: Try the page of the hub in browsers
+        if: runner.os == 'macOS'
+        working-directory: web
+        run: |
+          npx --no-install playwright install --only-shell chromium webkit
+          npm run browser
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - name: Compare the licenses of the installed npm packages with the lock files
+        run: python -B scripts/check_npm_licenses.py
       - name: Verify Windows observer timing
         if: runner.os == 'Windows'
         shell: pwsh
@@ -135,6 +155,9 @@ jobs:
           python-version: '3.12'
       - run: python -B -m unittest discover -s scripts -p test_check_blocked_sources.py
       - run: python scripts/check_blocked_sources.py
+      - run: python -B -m unittest discover -s scripts -p test_check_npm_licenses.py
+      - name: Check the licenses of all npm packages
+        run: python scripts/check_npm_licenses.py
       - name: Check the licenses of all Rust dependencies
         run: |
           cd "$RUNNER_TEMP"

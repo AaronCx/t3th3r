@@ -1,0 +1,7 @@
+# The build of the page has to give the same bytes on every system.
+/web/** text=auto eol=lf
+/web/src/api.d.ts linguist-generated
+/crates/hub/src/server/page.html text eol=lf linguist-generated
+/crates/hub/src/server/page.js text eol=lf linguist-generated
+/crates/hub/src/server/page.css text eol=lf linguist-generated
+/crates/hub/src/server/icon.png binary
