@@ -2,6 +2,7 @@
 
 import { clock, old } from './age.ts';
 import type { components } from './api.d.ts';
+import { perHour } from './cost.ts';
 import { nameOf, visible, type Name } from './names.ts';
 import {
   DASH, count, degrees, duration, installed, joined, memory, percent, rpm, used, watts, type Shown,
@@ -11,6 +12,8 @@ import { heatWord, list, pressureWord, problemWord, reasonWord, scopeWord } from
 type Schemas = components['schemas'];
 type Alert = Schemas['Alert'];
 type Device = Schemas['Device'];
+/** What the hub says besides the machines. */
+type Hub = Pick<Schemas['Devices'], 'alerts' | 'price'>;
 type Gpu = Schemas['Gpu'];
 // A machine can leave out every metric.
 type Metric = Schemas['Metric'] | undefined;
@@ -26,6 +29,8 @@ export interface Field {
   isEstimated: boolean;
   /** 0 to 100. Null if there is no bar. */
   bar: number | null;
+  /** What the watts cost. It stands above `below`. */
+  cost: string;
   below: string;
   /** `high` is orange. */
   tone: 'normal' | 'high' | 'missing';
@@ -83,7 +88,7 @@ const isMissing = (value: number | undefined): value is undefined => value === u
 const part = (label: string, value = '', isHigh = false, note = ''): Part => ({ label, value, isHigh, note });
 
 /** `isKnown` is false when the hub has been silent for too long. Then only the names and the hardware stay. */
-export function card(device: Device, alerts: Alert[], now: number, isKnown: boolean): Card {
+export function card(device: Device, { alerts, price }: Hub, now: number, isKnown: boolean): Card {
   const own = isKnown ? alerts.filter((alert) => alert.device === device.id) : [];
   const isWaiting = device.state === 'stale' && !hasReading(device);
   // The state says already why there is no value.
@@ -98,7 +103,7 @@ export function card(device: Device, alerts: Alert[], now: number, isKnown: bool
     state: isKnown ? state(device, isWaiting, now) : { sign: 'unknown', word: 'not known' },
     isAlert: own.length > 0,
     isDimmed: isKnown && device.state === 'stale',
-    fields: fields(device, isSilent),
+    fields: fields(device, price, isSilent),
     foot: isSilent ? silentFoot(device, own, now, isKnown) : foot(device),
     more: moreGpus(device, isSilent),
     bottom: isKnown && problem !== undefined
@@ -166,7 +171,7 @@ function state(device: Device, isWaiting: boolean, now: number): Card['state'] {
   }
 }
 
-function fields(device: Device, isSilent: boolean): Field[] {
+function fields(device: Device, price: Hub['price'], isSilent: boolean): Field[] {
   const isMac = device.platform === 'macos';
   const gpu = mainGpu(device);
   const machine: Metrics = isSilent ? {} : device.metrics;
@@ -174,7 +179,8 @@ function fields(device: Device, isSilent: boolean): Field[] {
   const why = (metric: Metric): string => (isSilent ? '' : reasonWord(metric?.reason));
 
   const field = (kind: Field['kind'], label: string, more: Partial<Field>): Field => ({
-    kind, label, value: DASH, unit: '', isEstimated: false, bar: null, below: '', tone: 'missing', note: '', ...more,
+    kind, label, value: DASH, unit: '', isEstimated: false, bar: null, cost: '', below: '', tone: 'missing', note: '',
+    ...more,
   });
   const tone = (...metrics: Metric[]): Field['tone'] => (metrics.some((metric) => metric?.high) ? 'high' : 'normal');
   const isEstimated = (metric: { status: string } | undefined): boolean => metric?.status === 'estimated';
@@ -257,7 +263,8 @@ function fields(device: Device, isSilent: boolean): Field[] {
     }
     const { value, scope } = device.power;
     const more = { value: watts(value), unit: 'W', isEstimated: isEstimated(device.power) };
-    return field('power', 'Power', { ...more, below: covers(device, scope), tone: 'normal' });
+    const cost = price ? `${joined(perHour(value, price.cents_per_kwh))} est.` : '';
+    return field('power', 'Power', { ...more, cost, below: covers(device, scope), tone: 'normal' });
   };
 
   const total = valueOf(device.metrics, 'memory_total');

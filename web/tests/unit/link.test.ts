@@ -5,6 +5,7 @@ import { freshness, hubNow } from '../../src/age.ts';
 import type { components } from '../../src/api.d.ts';
 import { card } from '../../src/card.ts';
 import { chip, newLink, newPage, step, type Event, type Link } from '../../src/link.ts';
+import { rows, totals } from '../../src/totals.ts';
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
@@ -365,10 +366,10 @@ test('nothing on the page looks alive an hour after the last event', () => {
   const shown = ({ link, time }: Page): string => {
     const now = link.times ? hubNow(link.times, time) : all.now_ms;
     const isKnown = freshness(link.times, time) !== 'gone';
-    const cards = all.devices.map((device) => card(device, all.alerts, now, isKnown));
-    return JSON.stringify(cards);
+    const cards = all.devices.map((device) => card(device, all, now, isKnown));
+    return JSON.stringify([cards, totals(all, now, isKnown), rows('energy', all, now, isKnown)]);
   };
-  const isAlive = /\d%|°C|rpm|"online"|"isAlert":true|"tone":"(normal|high)"/;
+  const isAlive = /\d%|°C|rpm|"online"|"isAlert":true|"tone":"(normal|high)"|¢|\$|Wh|"first":\{/;
   const hidden = open();
   assert.match(shown(hidden), isAlive);
   hidden.send({ kind: 'hidden' });

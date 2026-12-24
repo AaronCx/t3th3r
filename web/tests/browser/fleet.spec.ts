@@ -1,48 +1,10 @@
-import type { Locator, Page } from '@playwright/test';
-import { alert, attic, desk, type Device, type Devices, extremes, fleet, laptop, nobody, studio, unread }
-  from './answers.ts';
-import { expect, type Fake, hide, test } from './fake.ts';
+import { alert, attic, desk, type Device, extremes, fleet, laptop, nobody, studio, unread } from './answers.ts';
+import { expect, hide, test } from './fake.ts';
+import { cardOf, cards, chip, edges, LINE, misplaced, part, resize, seconds, show, showWithClock, style, WIDTHS }
+  from './look.ts';
 
 const DEVICES = 'GET /t3th3r/v1/devices';
 const STREAM = 'GET /t3th3r/v1/stream';
-const WIDTHS = [320, 360, 375, 390, 466, 669, 678, 813, 814, 951, 1215, 1216, 1360, 1440];
-const LINE = { useInnerText: true, ignoreCase: true };
-
-const cards = (page: Page) => page.getByRole('article');
-const cardOf = (page: Page, name: string) =>
-  cards(page).filter({ has: page.getByRole('heading', { name, exact: true }) });
-/** A part of the card with this name. */
-const part = (page: Page, name: string, place: string) => cardOf(page, name).locator(place);
-const chip = (page: Page) => page.locator('.state');
-const resize = (page: Page, width: number) => page.setViewportSize({ width, height: 860 });
-
-/** Opens the page while its clock stands, so that nothing gets old. */
-async function show(page: Page, hub: Fake, devices: Devices) {
-  hub.devices = devices;
-  await page.clock.setFixedTime(devices.now_ms);
-  await page.goto('/');
-  await expect(chip(page)).toContainText('Live');
-}
-
-/** Opens the page with a clock that only the test moves. */
-async function showWithClock(page: Page, hub: Fake, devices: Devices) {
-  hub.devices = devices;
-  await page.clock.install({ time: devices.now_ms - 1_000 });
-  await page.clock.pauseAt(devices.now_ms);
-  await page.goto('/');
-  await expect(chip(page)).toContainText('Live');
-}
-
-const seconds = (page: Page, number: number) => page.clock.runFor(number * 1_000);
-
-const style = (place: Locator, name: string) =>
-  place.first().evaluate((one, name) => getComputedStyle(one).getPropertyValue(name), name);
-const edges = (place: Locator) => place.first().evaluate((one) => {
-  const text = document.createRange();
-  text.selectNodeContents(one);
-  const { left, right } = text.getBoundingClientRect();
-  return { left, right };
-});
 
 test('a card has the values of its machine, and the next event changes them', async ({ page, hub }) => {
   await show(page, hub, alert(fleet(studio(), desk(), laptop()), 'Studio'));
@@ -51,7 +13,7 @@ test('a card has the values of its machine, and the next event changes them', as
   await expect(part(page, 'Desk', '.on')).toHaveText('online', LINE);
   await expect(part(page, 'Desk', '.m')).toHaveText([
     'CPU 93%', 'GPU 98%', 'Heat 65 °C graphics card',
-    'RAM 16.0 of 32 GB 50%', 'VRAM 5.0 of 8 GB 62%', 'Power 186 W est. CPU and GPU',
+    'RAM 16.0 of 32 GB 50%', 'VRAM 5.0 of 8 GB 62%', 'Power 186 W est. 3.7 ¢/h est. CPU and GPU',
   ], LINE);
   await expect(part(page, 'Desk', '.foot')).toHaveText('GPU fan 1,200 rpm Up 2 h 0 min', LINE);
   await expect(part(page, 'Desk', '.more')).toHaveText('GPU 0%', LINE);
@@ -106,46 +68,6 @@ test('a name is text and never HTML', async ({ page, hub }) => {
   await expect(page.locator('img, h2 b')).toHaveCount(0);
   await expect.poll(() => hub.asked).toEqual([DEVICES, STREAM]);
 });
-
-/** Texts that leave their place or run into another one, and a page that is too wide. */
-function misplaced(): string[] {
-  const { scrollWidth, clientWidth } = document.documentElement;
-  const found = scrollWidth > clientWidth ? [`the page has ${scrollWidth} px`] : [];
-  for (const box of document.querySelectorAll('.card, .top, .sub, .box')) {
-    const { left, right, bottom } = box.getBoundingClientRect();
-    const { paddingLeft, paddingRight } = getComputedStyle(box);
-    const place = { left: left + parseFloat(paddingLeft) - 2, right: right - parseFloat(paddingRight) + 2, bottom };
-    const all: { node: Node; text: string; left: number; right: number; top: number; bottom: number }[] = [];
-    const nodes = document.createTreeWalker(box, NodeFilter.SHOW_TEXT);
-    while (nodes.nextNode()) {
-      const node = nodes.currentNode;
-      const text = node.textContent!.trim();
-      const range = document.createRange();
-      range.selectNodeContents(node);
-      for (const rect of range.getClientRects()) {
-        let { left, right } = rect;
-        // The part behind "…" is not there.
-        for (let one = node.parentElement!; one !== box; one = one.parentElement!) {
-          if (getComputedStyle(one).overflowX === 'visible') continue;
-          const clip = one.getBoundingClientRect();
-          [left, right] = [Math.max(left, clip.left), Math.min(right, clip.right)];
-        }
-        const [top, bottom] = [rect.top + 1, rect.bottom - 1];
-        if (right - left > 1) all.push({ node, text, left, right, top, bottom });
-      }
-    }
-    for (const [index, one] of all.entries()) {
-      if (one.left < place.left || one.right > place.right || one.bottom > place.bottom) {
-        found.push(`"${one.text}" leaves its place`);
-      }
-      for (const other of all.slice(index + 1)) {
-        if (one.node !== other.node && one.left < other.right - 1 && other.left < one.right - 1
-          && one.top < other.bottom && other.top < one.bottom) found.push(`"${one.text}" runs into "${other.text}"`);
-      }
-    }
-  }
-  return found;
-}
 
 test('nothing overlaps at any width, also with the longest values', async ({ page, hub }) => {
   await show(page, hub, extremes());
@@ -495,7 +417,7 @@ test('the head has room for every word of the connection', async ({ page, hub })
       expect(await page.evaluate(misplaced), `${word} at ${width} px`).toEqual([]);
     }
   };
-  await resize(page, 390);
+  await resize(page, 375);
   await expect(chip(page)).toHaveText(/^Live\s\d\d:\d\d$/, LINE);
   await resize(page, 1360);
   await expect(chip(page)).toHaveText('Live', LINE);
@@ -507,6 +429,8 @@ test('the head has room for every word of the connection', async ({ page, hub })
   expect(height).toBeGreaterThanOrEqual(44);
   hub.answers = [null];
   await page.getByRole('button', { name: 'Go on here' }).click();
+  // Otherwise it waits on a total and opens a note.
+  await page.mouse.move(5, 800);
   await seconds(page, 5);
   await fits('Reconnecting', 'stale');
   await seconds(page, 55);

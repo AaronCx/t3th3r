@@ -1,6 +1,6 @@
 # T3TH3R
 
-T3TH3R is an [MIT-licensed](LICENSE), local-first fleet monitor for people running models on their own machines. **The current build is a read-only Rust agent for one machine.** It prints hardware readings as JSON on macOS and Windows. It can also [run in the background](#run-it-in-the-background) all the time. If you [pair it with a hub](#pair-a-machine), it sends its readings there, and [the hub](#the-hub) stores the history of several machines. **On Apple Silicon it also sends [the names of the programs](#programs-on-apple-silicon) that use the most,** unless you [stop that](#send-no-names-of-programs). [A paired browser](#pair-a-browser) shows [the newest readings of all machines](#the-page) live. **The rest of the dashboard is not there yet.** An agent without a hub uses no network, and no agent needs elevated privileges.
+T3TH3R is an [MIT-licensed](LICENSE), local-first fleet monitor for people running models on their own machines. **The current build is a read-only Rust agent for one machine.** It prints hardware readings as JSON on macOS and Windows. It can also [run in the background](#run-it-in-the-background) all the time. If you [pair it with a hub](#pair-a-machine), it sends its readings there, and [the hub](#the-hub) stores the history of several machines. **On Apple Silicon it also sends [the names of the programs](#programs-on-apple-silicon) that use the most,** unless you [stop that](#send-no-names-of-programs). [A paired browser](#pair-a-browser) shows [the newest readings of all machines, their sums and the alerts](#the-page) live. **The rest of the dashboard is not there yet.** An agent without a hub uses no network, and no agent needs elevated privileges.
 
 | Reading | macOS | Windows |
 | --- | --- | --- |
@@ -183,7 +183,7 @@ The exit code is 0 for a pass, 1 for a value outside its limit, and 2 if the scr
 
 ## The hub
 
-The hub is the same program in another role. It runs on one computer and keeps the history of all your machines in one database. [Its page](#the-page) shows the newest readings of all machines in a paired browser. The browser can also read [their last 7 days](#read-the-history), but only as JSON. The interface between the agent and the hub is version 1 and can still change, so use the same build on all machines.
+The hub is the same program in another role. It runs on one computer and keeps the history of all your machines in one database. [Its page](#the-page) shows the newest readings of all machines and their sums in a paired browser. The browser can also read [their last 7 days](#read-the-history), but only as JSON. The interface between the agent and the hub is version 1 and can still change, so use the same build on all machines.
 
 | Command | What it does |
 | --- | --- |
@@ -250,10 +250,20 @@ A paired browser can read the names, the hardware, the newest readings and the l
 
 #### The page
 
-The page shows one card for each machine, with its newest readings, and gets new ones each second:
+The page gets new readings each second. At the top are the sums of all machines:
+
+- **Of the machines that are online:** cores, GPUs, memory, watts, and what these watts cost in an hour.
+- **Of all machines:** the energy since midnight and its cost. The head of the page has the same amount again. If you have set no price, there is no amount, only a dash.
+- **What is missing in a sum stands below it,** for example `1 of 2 machines`, `PCs: CPU and GPU only` or `partly measured`. On a phone some of it stands only in the note.
+
+**Every cost is an estimate, and the real one is higher.** See [what is in it and what is not](#what-it-costs). The cost of a month is what the watts of now would cost in 30 days, and no forecast.
+
+Click or tap a sum to open its note. It lists what each machine adds to it, also the machines that add nothing. Without a price, the one of the cost has only the command that sets it. The one of the alerts says what is wrong since when, and each alert leads to its machine. Two more notes are behind `Fleet Monitor` and `Live`: the other views, which are not there yet, and the connection to the hub.
+
+Below is one card for each machine, with its newest readings:
 
 - **The machine:** a picture of its kind, its name, its processor, cores and memory, and whether it is online.
-- **Six fields:** CPU, GPU, heat, RAM, VRAM on a PC or swap on a Mac, and watts. Below them are the speed of the fan and the uptime. A machine with more than one graphics card has a line for the others.
+- **Six fields:** CPU, GPU, heat, RAM, VRAM on a PC or swap on a Mac, and watts with their cost. A very narrow card leaves out that cost. Below them are the speed of the fan and the uptime. A machine with more than one graphics card has a line for the others.
 - **A dash** means that there is no reading, and never 0. A short text says why, for example `not measured`. "est." is an estimate.
 - **Orange** marks a reading at its limit, or something else that you should look at. A machine with [an alert](#the-alerts) has an orange frame.
 
@@ -261,7 +271,7 @@ If the hub is silent for 5 seconds, the readings turn gray and the page connects
 
 One browser can show the page four times. One more ends the oldest one. That one says `Open elsewhere` and goes on after a click on `Go on here`.
 
-**This is the first part of the dashboard.** These parts are still missing: the sums of all machines, the list of the alerts, graphs of the last minutes and days, the programs on each machine, the source and age of each reading, [what the electricity costs](#what-it-costs), and keys. "Active streams", "Decode" and "Models loaded" need adapters for your model servers, which come later. Until then they are dashes.
+**This is the first part of the dashboard.** These parts are still missing: graphs of the last minutes and days, the programs on each machine, the source and age of each reading on a card, and keys. "Active streams", "Decode" and "Models loaded" need adapters for your model servers, which come later. Until then they are dashes.
 
 #### Read the newest state
 
@@ -337,7 +347,7 @@ The hub uses it within a minute. Every paired browser can read it.
 
 `price` in the first and the third answer is the one of today, in US cents: `{"cents_per_kwh": 20.0, "from": "2026-01-01"}`. It is `null` if no price counts today, and until the first sum of the energy after a start of the hub. **If `price` is still missing after a minute, install the hub again.** The installed hub is a copy of the program, and an older one ignores the price without a word. On Windows, stop the hub instead and start the new program with `t3th3r hub run`.
 
-The hub computes no cost. In cents it is the value of `power` or `energy_today` times `cents_per_kwh`, divided by 1,000. At 20 cents, 100 W cost 2 cents an hour, and 500 Wh cost 10 cents.
+The hub sends no cost. [The page](#the-page) computes it. In cents it is the value of `power` or `energy_today` times `cents_per_kwh`, divided by 1,000. At 20 cents, 100 W cost 2 cents an hour, and 500 Wh cost 10 cents.
 
 **The real cost is higher.** These parts are missing in the number:
 
@@ -721,7 +731,7 @@ On Windows, run `py -3.12 -B scripts/capture_m1_accuracy.py --gpu-temperature` s
 
 ## What’s next
 
-M1, the agent for one machine, is finished, and work on M2, a hub with one dashboard for several machines, has started. The agent can already run in the background. It prints snapshot format 2 and can send it to a hub. The types of that format are in `crates/proto`. The hub is in `crates/hub`. It can pair machines, store what they send, and give the newest readings, the programs that use the most, alerts, the energy of today, the price of electricity and the history to a paired browser as JSON. Its page shows the newest readings of each machine. Next come the sums of all machines, the alerts and the graphs.
+M1, the agent for one machine, is finished, and work on M2, a hub with one dashboard for several machines, has started. The agent can already run in the background. It prints snapshot format 2 and can send it to a hub. The types of that format are in `crates/proto`. The hub is in `crates/hub`. It can pair machines, store what they send, and give the newest readings, the programs that use the most, alerts, the energy of today, the price of electricity and the history to a paired browser as JSON. Its page shows the newest readings of each machine, the sums with their cost, and the alerts. Next come the graphs.
 
 Linux collectors and adapters for oMLX, LM Studio, llama.cpp, Ollama and vLLM follow. Other planned work includes optional local inference routing, vendor API spending and estimates of the electricity cost per million tokens where measured power and throughput are available. The standalone agent has no provider or account integration. Planned subscription readings would use documented Claude Code and Codex interfaces. A versioned API for optional consumers is planned for M5.
 
