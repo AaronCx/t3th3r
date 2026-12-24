@@ -131,7 +131,9 @@ New-Item "$env:LOCALAPPDATA\T3TH3R\agent.pause"
 Remove-Item "$env:LOCALAPPDATA\T3TH3R\agent.pause"
 ```
 
-The first line of each pair begins the pause, and the second ends it. The log then says `paused` and `resumed`. After a pause of more than 10 seconds the first sample has no rates. A paired agent sends its last step when the pause begins, and then nothing until the end. If the hub did not answer at that moment or just before, or if older steps still wait, the rest stays in memory until the pause ends. It is lost if the agent ends before that. `--once` and `--count` ignore this file.
+The first line of each pair begins the pause, and the second ends it. The log then says `paused` and `resumed`. After a pause of more than 10 seconds the first sample has no rates. `--once` and `--count` ignore this file.
+
+**A paired agent sends one message each second also in a pause,** with its last snapshot from before the pause and the word that it is paused. It reads nothing new for that. So the hub shows the machine as `paused` and not as offline. The last step before the pause goes out with these messages too, and so do steps that still wait because the hub was away. The machine is `online` again with its first new sample. In a pause before its first sample the agent sends nothing. So if you restart it in a pause, the hub shows the machine as offline until the pause ends.
 
 ### Limits
 
@@ -170,6 +172,7 @@ The hub is the same program in another role. It runs on one computer and keeps t
 | `t3th3r hub run` | Runs the hub in this terminal, on macOS and Windows. If another hub is running, it waits until that one ends. |
 | `t3th3r hub install` | Runs it in the background, only on a Mac. It works like [the install of the agent](#install-and-uninstall), and both can be installed together. |
 | `t3th3r hub pair` | Prints a code for one machine. The code works once, within 10 minutes. After five wrong codes it stops working. |
+| `t3th3r hub pair --may-sleep` | The same for a machine that you often turn off or let sleep. It makes [no alert](#the-alerts) when it is silent. |
 | `t3th3r agent pair URL CODE` | Runs on the machine that you want to add. See [Pair a machine](#pair-a-machine). |
 | `t3th3r hub pair --viewer [NAME]` | Prints a link for one browser, with a code of the same kind. See [Pair a browser](#pair-a-browser). |
 | `t3th3r hub revoke NAME` | The machine can no longer send, or the browser can no longer read. The history of a machine stays. Put a name with spaces in quotation marks. |
@@ -196,7 +199,8 @@ Both computers need this program. If they are not the same computer, both also n
 4. If the answer also says `Now run: t3th3r agent install`, [install the agent](#install-and-uninstall). An agent that runs already begins to send within a second. If it is from an older build, install it again.
 
 - **The name** is the one in the settings of the computer, cut to 64 characters. If another machine already has it, the new one becomes `NAME (2)`.
-- **Pair again** if the machine got another Tailscale address. The log of the agent then says `address_changed`. The hub keeps the history of the machine, and the old token stops working.
+- **Pair again** if the machine got another Tailscale address. The log of the agent then says `address_changed`. The hub keeps the history of the machine, and the old token stops working. The machine gets the name that its computer has now.
+- **`--may-sleep` belongs to the code.** To change it later, pair the machine again, with or without this word. The last pairing counts, and nothing else changes.
 - **To change to another hub,** pair the machine with the new one. Steps that still wait go there too. The old hub keeps the history and still accepts the old token, so also run `t3th3r hub revoke NAME` there.
 - **If the command fails after it has sent the code,** make a new code. It never sends one twice.
 - **A copied disk has the same `agent.node`.** Then the hub takes both computers for one machine, and pairing the copy locks out the original. Delete `agent.node` on the copy before you pair it.
@@ -232,7 +236,34 @@ A paired browser can read the names, the hardware, the newest readings and the l
 
 The first two give JSON. **A page that reads the stream needs about 36 MB an hour with three machines,** by an estimate from a test with invented ones, in which each second brought almost 10 KB. That matters on a phone without Wi-Fi. The page at `http://127.0.0.1:7433` does not use the stream yet.
 
-A machine that has sent nothing for a minute is offline, and then the answer has only its hardware and its energy of today. Other programs will use the same paths without `/t3th3r`, with the token in an `Authorization: Bearer` header, but the hub gives no tokens for them yet. [docs/openapi.json](docs/openapi.json) describes the answers. **They can change in any way until M5,** the step that makes this interface stable.
+Each machine has a `state`:
+
+- **`online`:** its newest sample is less than 5 seconds old.
+- **`stale`:** less than a minute, or the hub [could not hear the machine](#the-alerts) until less than a minute ago.
+- **`offline`:** it has been silent for a minute, and the hub had enough time to [hear it](#the-alerts).
+- **`paused`:** somebody has [paused its agent](#pause).
+
+A machine that is offline or paused has only its hardware, the time of its last sample and its energy of today in the answer. Other programs will use the same paths without `/t3th3r`, with the token in an `Authorization: Bearer` header, but the hub gives no tokens for them yet. [docs/openapi.json](docs/openapi.json) describes the answers. **They can change in any way until M5,** the step that makes this interface stable.
+
+#### The alerts
+
+`alerts` in the same answers says what somebody should look at now. Each one has a `kind`, the `id` of the machine as `device`, and the time when it began as `since_ms`. The hub sends no message to a phone yet.
+
+| `kind` | From | Until | For |
+| --- | --- | --- | --- |
+| `stale` | The newest sample is 5 seconds old | A new sample or a pause, or it becomes `offline` | Desktops |
+| `offline` | It is a minute old | A new sample or a pause | Desktops |
+| `heat` | A sample with the thermal state 2 or 3 | A minute of samples below 2 | Macs, also laptops |
+| `memory_pressure` | A sample with level 2 | A minute of samples below 2 | Macs, also laptops |
+
+- **A silent laptop is no alert,** and neither is a desktop that you paired with `--may-sleep`, or a machine of which nobody knows whether it is a desktop.
+- **A pause is no alert.** If a desktop becomes silent in a pause, it is one after a minute.
+- **`heat` and `memory_pressure` also end** with a pause, and when the hub has got no value for a minute. A single failed reading changes nothing.
+- **`since_ms` is `null` if nobody knows the beginning.** That is so if the first value after a start of the hub, after a pause or after a minute without a value is already too high. For a desktop that was off already when the hub started, it is so if the hub does not know the time of its last sample.
+- **The hub does not blame a machine for its own breaks.** A machine that is silent gets a whole minute before it is an alert after the start of the hub, after more than about 2 seconds in which the hub hung, could not read its database or slept with its computer, and after a step that the hub could not store. The same is true after you have paired the machine. If a break was shorter than about 15 seconds, a machine that was silent before it gets no new minute.
+- **A lost network of the hub computer is no such break.** While that computer has no network, or while Tailscale is off on it, the other desktops become alerts, because the hub knows only that they are silent.
+- **A desktop that starts twice within a minute** can be a `stale` alert for up to 10 minutes although it sends, because its messages look late.
+- **An agent from an older build says nothing in a pause.** On a desktop that is an alert, so install the same build on all machines.
 
 #### The energy of today
 
@@ -270,7 +301,7 @@ The same browser can read the past of one machine at `http://127.0.0.1:7433/t3th
 | Up to 7 days | 5, 10 or 15 minutes, by the same rule |
 
 - **A line has a hole where nobody measured,** and another source or status begins another line. Never connect two pieces in a chart.
-- **`breaks` says why:** the computer started again (`restarted`), only the agent did (`stopped`), somebody paused it (`paused`), the computer slept (`asleep`), it was awake but was not measured (`missing`), or nothing newer has arrived yet (`no_data`). A short break inside of a long step is not in the list and does not cut a line. A break that began more than 8 days ago is not in the list once the machine is back, so the chart only begins later.
+- **`breaks` says why:** the computer started again (`restarted`), only the agent did (`stopped`), somebody paused it (`paused`), the computer slept (`asleep`), it was awake but was not measured (`missing`), or nothing newer has arrived yet (`no_data`, also in a pause that still lasts). A short break inside of a long step is not in the list and does not cut a line. A break that began more than 8 days ago is not in the list once the machine is back, so the chart only begins later.
 - **`power` is never a mix.** It has one `scope` for the whole answer, and only points at which every part of it had a value. If a graphics card came later, the line begins with the card. If a card with another PCI address took the place of one, there is no line until the old card is out of the range.
 - **After a time without the hub or the network** the agent sends the missing steps, and the next answer has them.
 
@@ -278,7 +309,7 @@ The same browser can read the past of one machine at `http://127.0.0.1:7433/t3th
 
 **A paired agent sends only to the hub that it was paired with.** It uses no other server, no proxy and follows no redirect.
 
-- **Each second:** the newest snapshot, with all the fields under [Read a snapshot](#read-a-snapshot). In a test on a Mac this was about 4 KB each time, so about a third of a gigabyte in a day.
+- **Each second:** the newest snapshot, with all the fields under [Read a snapshot](#read-a-snapshot). In a test on a Mac this was about 4 KB each time, so about a third of a gigabyte in a day. [In a pause](#pause) it is the last snapshot again and again.
 - **Every 10 seconds:** a step with the number, the sum, the lowest and the highest value of each reading, and when the samples were taken, how long the computer slept and how long the agent was paused. The hub stores these steps in its database. Of the snapshots it keeps the newest one and the values of the last 5 minutes, only in memory. The hardware in it also goes into the database, so that the hub still knows it after a restart: the model, the processor and the GPUs with their PCI addresses, the memory, the system version and the version of the agent.
 - **Once, when you pair:** the code, the name of the computer and the random ID from `agent.node`.
 - **Where to:** only `127.0.0.1` or an address in your Tailscale network. Before it sends anything, the agent checks that this machine still has the Tailscale address with which it paired. So the token does not go into another network with the same addresses.
@@ -289,8 +320,8 @@ To stop it:
 
 | What | How |
 | --- | --- |
-| For a while | [Pause the agent](#pause) |
-| For good, on the machine | Delete `agent.token` in the data folder. The agent stops sending with the next sample, and with the one after it forgets the steps that still wait. If the hub hangs, this can take 15 seconds longer. In a pause it happens only at the end. The token is still valid, so also use the next line. |
+| For a while | There is no switch for that. [In a pause](#pause) the agent takes no new samples, but it sends its last snapshot again each second. To send nothing, delete `agent.token` as in the next line, and pair the machine again later. |
+| For good, on the machine | Delete `agent.token` in the data folder. The agent stops sending with the next sample, and with the one after it forgets the steps that still wait. In a pause each second counts like a sample. If the hub hangs, this can take 15 seconds longer. The token is still valid, so also use the next line. |
 | For good, at the hub | `t3th3r hub revoke NAME`. The agent then asks every 10 seconds until you pair it again or delete `agent.token`. |
 
 ### What can reach it
@@ -594,7 +625,7 @@ On Windows, run `py -3.12 -B scripts/capture_m1_accuracy.py --gpu-temperature` s
 
 ## What’s next
 
-M1, the agent for one machine, is finished, and work on M2, a hub with one dashboard for several machines, has started. The agent can already run in the background. It prints snapshot format 2 and can send it to a hub. The types of that format are in `crates/proto`. The hub is in `crates/hub`. It can pair machines, store what they send, and give the newest readings, the energy of today and the history to a paired browser as JSON. Next comes a dashboard that shows them.
+M1, the agent for one machine, is finished, and work on M2, a hub with one dashboard for several machines, has started. The agent can already run in the background. It prints snapshot format 2 and can send it to a hub. The types of that format are in `crates/proto`. The hub is in `crates/hub`. It can pair machines, store what they send, and give the newest readings, alerts, the energy of today and the history to a paired browser as JSON. Next comes a dashboard that shows them.
 
 Linux collectors and adapters for oMLX, LM Studio, llama.cpp, Ollama and vLLM follow. Other planned work includes optional local inference routing, vendor API spending and electricity cost estimates where measured power and throughput are available. The standalone agent has no provider or account integration. Planned subscription readings would use documented Claude Code and Codex interfaces. A versioned API for optional consumers is planned for M5.
 

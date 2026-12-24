@@ -51,6 +51,22 @@ fn the_version_is_checked_first() {
     }
 }
 
+/// A hub from before this field ignores it, see `future_field` below.
+#[test]
+fn a_pause_is_only_in_the_message_while_there_is_one() {
+    assert!(!read(&example()).unwrap().0.paused);
+    let mut paused = example();
+    paused["paused"] = json!(true);
+    assert!(read(&paused).unwrap().0.paused);
+    assert_eq!(kept(&paused), (paused.clone(), 0));
+    paused["paused"] = json!(false);
+    assert_eq!(kept(&paused), (example(), 0));
+    for wrong in [json!(1), json!("true"), json!(null), json!([true])] {
+        paused["paused"] = wrong;
+        assert_eq!(read(&paused).err(), Some(ReadError::Invalid));
+    }
+}
+
 #[test]
 fn a_newer_agent_loses_only_what_nobody_knows() {
     fn add_unknown(value: &mut Value) {

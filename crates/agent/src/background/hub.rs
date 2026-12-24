@@ -80,9 +80,12 @@ fn open(files: &Files) -> Result<(Connection, u16), &'static str> {
     Ok((db, port.ok_or(NOT_YET)?))
 }
 
-/// Makes a code for one machine.
-pub fn pair() -> Result<String, String> {
-    show_code(pairing::new_code, pair_text)
+/// Makes a code for one machine. One that may sleep makes no alert when it is silent.
+pub fn pair(may_sleep: bool) -> Result<String, String> {
+    show_code(
+        |db, now| pairing::new_code(db, may_sleep, now),
+        |code, port, tailscale, is_running| pair_text(code, may_sleep, port, tailscale, is_running),
+    )
 }
 
 /// Makes a code for one browser, which gets this name if it is free.
@@ -98,7 +101,7 @@ pub fn pair_viewer(name: &str) -> Result<String, String> {
 
 fn show_code<E>(
     new_code: impl FnOnce(&mut Connection, u64) -> Result<String, E>,
-    text: fn(&str, u16, Option<Ipv4Addr>, bool) -> String,
+    text: impl FnOnce(&str, u16, Option<Ipv4Addr>, bool) -> String,
 ) -> Result<String, String> {
     let files = own_files(HUB)?;
     let (mut db, port) = open(&files)?;
@@ -108,10 +111,17 @@ fn show_code<E>(
     Ok(text(&code, port, tailscale, is_running))
 }
 
-fn pair_text(code: &str, port: u16, tailscale: Option<Ipv4Addr>, is_running: bool) -> String {
+fn pair_text(
+    code: &str,
+    may_sleep: bool,
+    port: u16,
+    tailscale: Option<Ipv4Addr>,
+    is_running: bool,
+) -> String {
+    let kind = if may_sleep { " that may sleep" } else { "" };
     let command = |address| format!("t3th3r agent pair http://{address}:{port} {code}");
     let mut lines = vec![
-        format!("Code: {code} (for one machine, valid for 10 minutes)"),
+        format!("Code: {code} (for one machine{kind}, valid for 10 minutes)"),
         format!("On this machine:     {}", command(Ipv4Addr::LOCALHOST)),
         match tailscale {
             Some(address) => format!("On another machine:  {}", command(address)),
@@ -172,14 +182,14 @@ mod tests {
     fn a_code_comes_with_the_command_for_each_machine() {
         let own = Some(Ipv4Addr::new(100, 64, 0, 1));
         assert_eq!(
-            pair_text("WDJB-MJHT", 7433, own, true),
+            pair_text("WDJB-MJHT", false, 7433, own, true),
             "Code: WDJB-MJHT (for one machine, valid for 10 minutes)
 On this machine:     t3th3r agent pair http://127.0.0.1:7433 WDJB-MJHT
 On another machine:  t3th3r agent pair http://100.64.0.1:7433 WDJB-MJHT"
         );
         assert_eq!(
-            pair_text("WDJB-MJHT", 7434, None, false),
-            "Code: WDJB-MJHT (for one machine, valid for 10 minutes)
+            pair_text("WDJB-MJHT", true, 7434, None, false),
+            "Code: WDJB-MJHT (for one machine that may sleep, valid for 10 minutes)
 On this machine:     t3th3r agent pair http://127.0.0.1:7434 WDJB-MJHT
 Tailscale was not found, so other machines cannot reach the hub.
 The hub is not running now."

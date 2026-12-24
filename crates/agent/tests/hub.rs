@@ -123,11 +123,15 @@ impl Home {
 
     /// Runs `hub pair`, checks all of its text and gives the code.
     fn code(&self, port: u16, is_running: bool) -> String {
-        let (exit, text, problem) = self.say(&["pair"]);
+        self.code_for(&["pair"], "one machine", port, is_running)
+    }
+
+    fn code_for(&self, words: &[&str], whom: &str, port: u16, is_running: bool) -> String {
+        let (exit, text, problem) = self.say(words);
         assert_eq!((exit, &*problem), (0, ""));
         let lines: Vec<_> = text.lines().collect();
         let code = lines[0].strip_prefix("Code: ").unwrap();
-        let code = code.strip_suffix(" (for one machine, valid for 10 minutes)");
+        let code = code.strip_suffix(&format!(" (for {whom}, valid for 10 minutes)"));
         let code = code.unwrap().to_string();
         assert!(code.len() == 9 && code.as_bytes()[4] == b'-', "{code}");
         let here = "On this machine:     t3th3r agent pair";
@@ -144,7 +148,10 @@ impl Home {
 
     /// Pairs an invented machine and gives its token.
     fn token(&self, port: u16, machine: u32, name: &str) -> String {
-        let code = self.code(port, true);
+        self.token_for(&self.code(port, true), port, machine, name)
+    }
+
+    fn token_for(&self, code: &str, port: u16, machine: u32, name: &str) -> String {
         let request = json!({"code": code, "node_id": format!("{machine:032x}"), "name": name});
         let (status, body) = ask(port, "POST /v1/pair", "", &request.to_string());
         assert_eq!(status, 200, "{body}");
@@ -397,6 +404,69 @@ fn the_commands_work_while_the_hub_stores() {
     drop(hub);
 }
 
+/// Uses the code of a browser. Gives its name and its token.
+fn show(port: u16, code: &str) -> (String, String) {
+    let origin = format!("POST /t3th3r/v1/pair/viewer HTTP/1.1\r\nOrigin: http://127.0.0.1:{port}");
+    let request = json!({ "code": code }).to_string();
+    let (head, body) = ask_for_all(port, &origin, "", &request);
+    assert!(head.starts_with("HTTP/1.1 200 "), "{body}");
+    let body: Value = serde_json::from_str(&body).unwrap();
+    let mut cookies = head
+        .lines()
+        .filter_map(|line| line.strip_prefix("set-cookie: t3th3r="));
+    let token = cookies.next().unwrap().split(';').next().unwrap();
+    (
+        body["name"].as_str().unwrap().to_string(),
+        token.to_string(),
+    )
+}
+
+/// Everything that the hub says about its machines now.
+fn devices(port: u16, token: &str) -> Value {
+    let (status, devices) = ask(port, "GET /v1/devices", token, "");
+    assert_eq!(status, 200, "{devices}");
+    serde_json::from_str(&devices).unwrap()
+}
+
+/// The code says it and not the machine, so each pairing decides anew.
+#[test]
+fn a_machine_may_sleep_if_its_last_code_says_so() {
+    let home = Home::new("may sleep");
+    let hub = home.start("hub", LOCAL);
+    let port = home.port(1);
+    let nodes = || -> Vec<(i64, String, bool, i64)> {
+        let db = open(&home.data("hub.db")).unwrap();
+        let text = "SELECT id, name, may_sleep, (SELECT count(*) FROM buckets WHERE node = id)
+                    FROM nodes ORDER BY id";
+        let mut query = db.prepare(text).unwrap();
+        let rows = query.query_map([], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+        });
+        rows.unwrap().map(Result::unwrap).collect()
+    };
+    let sleeper = || {
+        let words = ["pair", "--may-sleep"];
+        home.code_for(&words, "one machine that may sleep", port, true)
+    };
+    let first = home.token(port, 1, "A PC");
+    assert_eq!(ingest(port, &first, 1), stored());
+    home.token(port, 2, "A Mac");
+    let mac = (2, "A Mac".to_string(), false, 0);
+    assert_eq!(nodes(), [(1, "A PC".into(), false, 6), mac.clone()]);
+
+    let second = home.token_for(&sleeper(), port, 1, "The PC");
+    assert_eq!(nodes(), [(1, "The PC".into(), true, 6), mac.clone()]);
+    // Its history goes on with the new token, and the old one has stopped.
+    let refused = (401, r#"{"error":"unauthorized"}"#.into());
+    assert_eq!(ask(port, "POST /v1/ingest", &first, "{}"), refused);
+    assert_eq!(ingest(port, &second, 2), stored());
+    let third = home.token(port, 1, "The PC");
+    assert_eq!(nodes(), [(1, "The PC".into(), false, 12), mac]);
+    assert_eq!(ingest(port, &third, 2), stored());
+    assert_eq!(nodes()[0].3, 12);
+    drop(hub);
+}
+
 #[test]
 fn a_browser_gets_a_link_and_reads_until_it_is_revoked() {
     let home = Home::new("browser");
@@ -423,31 +493,11 @@ fn a_browser_gets_a_link_and_reads_until_it_is_revoked() {
         assert!(is_there || lines[2..] == [nowhere]);
         letters
     };
-    // Gives the name and the token.
-    let show = |code: &str| {
-        let origin =
-            format!("POST /t3th3r/v1/pair/viewer HTTP/1.1\r\nOrigin: http://127.0.0.1:{port}");
-        let request = json!({ "code": code }).to_string();
-        let (head, body) = ask_for_all(port, &origin, "", &request);
-        assert!(head.starts_with("HTTP/1.1 200 "), "{body}");
-        let body: Value = serde_json::from_str(&body).unwrap();
-        let mut cookies = head
-            .lines()
-            .filter_map(|line| line.strip_prefix("set-cookie: t3th3r="));
-        let token = cookies.next().unwrap().split(';').next().unwrap();
-        (
-            body["name"].as_str().unwrap().to_string(),
-            token.to_string(),
-        )
-    };
     let (first, second) = (pair(&[]), pair(&["A phone"]));
-    let (first, second) = (show(&first), show(&second));
+    let (first, second) = (show(port, &first), show(port, &second));
     assert_eq!([&*first.0, &*second.0], ["Browser", "A phone (2)"]);
     for (_, token) in [&first, &second] {
-        let (status, devices) = ask(port, "GET /v1/devices", token, "");
-        assert_eq!(status, 200, "{devices}");
-        let devices: Value = serde_json::from_str(&devices).unwrap();
-        assert_eq!(devices["devices"][0]["name"], "A phone");
+        assert_eq!(devices(port, token)["devices"][0]["name"], "A phone");
     }
 
     for name in ["", "two\nlines", &"ü".repeat(65)] {
@@ -507,6 +557,8 @@ fn wrong_words_give_only_the_usage() {
         &["pair", typed],
         &["pair", "--viewer", typed, typed],
         &["pair", "--viewer", "--synthetic-sensitive-input"],
+        &["pair", "--may-sleep", typed],
+        &["pair", "--may-sleep", "--viewer"],
         &["revoke"],
         &["revoke", typed, typed],
     ] {
@@ -674,14 +726,19 @@ impl Between {
     }
 }
 
-/// Passes on the requests of one connection. The first three with buckets end it in different ways.
+/// Passes on the requests of one connection. The first three with buckets end it in different ways, and
+/// another hub ends it too.
 fn pass_on(mut agent: TcpStream, state: &Mutex<Between>) {
     let mut open = None;
     while let Some((head, body)) = read_message(&mut agent) {
         let mut state = state.lock().unwrap();
-        let hub = open.get_or_insert_with(|| {
-            TcpStream::connect((Ipv4Addr::LOCALHOST, state.hub_port)).unwrap()
+        let (hub, start) = open.get_or_insert_with(|| {
+            let hub = TcpStream::connect((Ipv4Addr::LOCALHOST, state.hub_port)).unwrap();
+            (hub, state.starts)
         });
+        if *start != state.starts {
+            return;
+        }
         // The hub wants to see its own address.
         let host = |port| format!("\r\nHost: 127.0.0.1:{port}\r\n");
         let own = host(agent.local_addr().unwrap().port());
@@ -779,6 +836,55 @@ fn an_agent_and_a_hub_that_is_killed_lose_nothing_and_store_nothing_twice() {
     assert!(read("agent.node") == node && second_token != first_token);
     let new = format!("Authorization: Bearer {second_token}");
     eventually(|| (proxy.state().delivered == new).then_some(()));
+
+    // A pause is not the end of the machine, also for a hub that starts in the middle of it.
+    let port = proxy.state().hub_port;
+    let (_, text, _) = home.say(&["pair", "--viewer"]);
+    let code = text.split(' ').nth(1).unwrap();
+    let (_, viewer) = show(port, code);
+    let state = |answer: &Value| answer["devices"][0]["state"].as_str().unwrap().to_string();
+    let wait_for = |port, wanted: &str| {
+        eventually(|| {
+            let answer = devices(port, &viewer);
+            (state(&answer) == wanted).then_some(answer)
+        })
+    };
+    let has_no_values = |answer: &Value| {
+        let machine = &answer["devices"][0];
+        let metrics = machine["metrics"].as_object().unwrap();
+        assert!(metrics.contains_key("memory_total") && !metrics.contains_key("memory_used"));
+        assert!(machine["power"].is_null());
+        let seen = machine["last_seen_ms"].as_u64().unwrap();
+        assert!(seen <= answer["now_ms"].as_u64().unwrap());
+        assert_eq!(answer["alerts"], json!([]));
+        assert_eq!(answer["machines"]["offline"], 0);
+    };
+    let online = wait_for(port, "online");
+    fs::write(home.data("agent.pause"), "").unwrap();
+    let paused = wait_for(port, "paused");
+    has_no_values(&paused);
+    assert_eq!(paused["machines"]["paused"], 1);
+    assert_eq!(paused["devices"][0]["facts"], online["devices"][0]["facts"]);
+    let port = {
+        let mut state = proxy.state();
+        state.restart_hub();
+        state.hub_port
+    };
+    let first = devices(port, &viewer);
+    assert!(
+        ["stale", "paused"].contains(&&*state(&first)),
+        "{}",
+        state(&first)
+    );
+    has_no_values(&first);
+    assert_eq!(first["devices"][0]["facts"], online["devices"][0]["facts"]);
+    has_no_values(&wait_for(port, "paused"));
+    fs::remove_file(home.data("agent.pause")).unwrap();
+    let back = wait_for(port, "online");
+    assert!(back["devices"][0]["metrics"]["memory_used"].is_object());
+    let last_seen = |answer: &Value| answer["devices"][0]["last_seen_ms"].as_u64().unwrap();
+    assert!(last_seen(&back) > last_seen(&paused));
+
     assert!(agent.process.try_wait().unwrap().is_none());
     agent.kill();
     assert_eq!(agent.output(), "");
@@ -827,9 +933,16 @@ fn an_agent_and_a_hub_that_is_killed_lose_nothing_and_store_nothing_twice() {
 
     let connected = |line: &String| line.starts_with("hub connected waiting=");
     assert!(log.iter().any(connected), "{log:?}");
-    // On a slow computer the failures can take long enough for the log.
-    let is_known = |line: &String| connected(line) || line.starts_with("hub failed reason=");
+    // On a slow computer the failures can take long enough for the log, and the test itself too.
+    let is_known = |line: &String| {
+        let starts = ["hub failed reason=", "timing ", "paused", "resumed"];
+        connected(line) || starts.iter().any(|start| line.starts_with(start))
+    };
     assert!(log[1..].iter().all(is_known), "{log:?}");
+    let pauses = log
+        .iter()
+        .filter(|line| ["paused", "resumed"].contains(&&***line));
+    assert!(pauses.eq(["paused", "resumed"]), "{log:?}");
     let logs = [log, home.log()].concat().join("\n");
     for private in [
         &first_token,

@@ -253,6 +253,7 @@ fn machine() -> Known {
         name: "Example PC".into(),
         facts: None,
         last_seen_ms: None,
+        may_sleep: false,
     }
 }
 

@@ -18,6 +18,8 @@ pub struct Outbox {
 struct State {
     /// The newest sample.
     live: Option<Arc<Snapshot>>,
+    /// Whether the machine is in a pause, so that no newer sample comes.
+    is_paused: bool,
     /// The buckets that the hub does not have yet, the oldest first.
     waiting: VecDeque<Arc<Closed>>,
     /// The size of all of them.
@@ -31,11 +33,12 @@ struct State {
 }
 
 impl Outbox {
-    /// Adds what the sampling thread has: a sample, the bucket before it, or both. It never waits
-    /// for the network.
+    /// Adds what the sampling thread has: a sample, the bucket before it, or both. Without a sample the
+    /// machine is in a pause. It never waits for the network.
     pub fn put(&self, live: Option<Box<Snapshot>>, closed: Option<Closed>) {
         let mut guard = self.state.lock().unwrap();
         let state = &mut *guard;
+        state.is_paused = live.is_none();
         if let Some(live) = live {
             state.live = Some(live.into());
         }
@@ -75,14 +78,16 @@ impl Outbox {
         }
     }
 
-    /// The newest sample and the oldest buckets. They stay here. Only for a sender that has waited.
-    pub fn look(&self, most: usize) -> (Arc<Snapshot>, Vec<Arc<Closed>>) {
+    /// The newest sample, whether there is a pause since then, and the oldest buckets. They stay here.
+    /// Only for a sender that has waited.
+    pub fn look(&self, most: usize) -> (Arc<Snapshot>, bool, Vec<Arc<Closed>>) {
         let state = self.state.lock().unwrap();
         let live = state
             .live
             .clone()
             .expect("there is no news without a sample");
-        (live, state.waiting.iter().take(most).cloned().collect())
+        let waiting = state.waiting.iter().take(most).cloned().collect();
+        (live, state.is_paused, waiting)
     }
 
     /// How many buckets wait.
@@ -125,7 +130,7 @@ mod tests {
     }
 
     fn firsts(outbox: &Outbox, most: usize) -> Vec<u64> {
-        let (_, buckets) = outbox.look(most);
+        let (.., buckets) = outbox.look(most);
         buckets.iter().map(|one| one.first_seq()).collect()
     }
 
@@ -146,6 +151,12 @@ mod tests {
         // At the beginning of a pause there is only a bucket.
         outbox.put(None, bucket(&mut machine));
         assert_eq!((outbox.look(0).0.seq, outbox.waiting()), (6, 4));
+        assert!(outbox.look(0).1);
+        outbox.put(None, None);
+        assert!(outbox.look(0).1);
+        let next = Box::new(machine.next().clone());
+        outbox.put(Some(next), None);
+        assert_eq!((outbox.look(0).0.seq, outbox.look(0).1), (8, false));
         assert_eq!(firsts(&outbox, 0), [0; 0]);
         assert_eq!(firsts(&outbox, 2), [4, 5]);
         for _ in 0..2 {

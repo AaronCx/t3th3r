@@ -81,7 +81,7 @@ fn the_hub_has_every_path_of_the_file() {
     let (ip, now) = (peer.ip(), unix_ms());
     let (mut db, history, _file) = in_file();
     let request = PairRequest {
-        code: new_code(&mut db, now).unwrap(),
+        code: new_code(&mut db, false, now).unwrap(),
         node_id: ID.into(),
         name: "Example PC".into(),
     };

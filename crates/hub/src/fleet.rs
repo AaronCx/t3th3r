@@ -12,17 +12,23 @@ use std::fmt::Display;
 use std::iter::once;
 use std::mem;
 use t3th3r_proto::api::{
-    Device, Devices, Energy, Fact, Facts, Gpu, Machines, Metric, Power, Total, Totals, Value, Word,
+    Alert, Device, Devices, Energy, Fact, Facts, Gpu, Machines, Metric, Power, Total, Totals,
+    Value, Word,
 };
 use t3th3r_proto::v2::{
     self, DeviceFacts, Entry, Ingest, MAX_WHOLE, Reason, Status, Unit, WITHOUT_HISTORY,
 };
 
-/// So long a machine is online after its newest sample, and a reading counts after its last value.
+/// So long a machine is online after its newest sample or paused after its last word, and a reading counts
+/// after its last value.
 const CURRENT_MS: u64 = 5_000;
-/// So long the hub waits for a machine before it is offline, also after its own start.
+/// So long the hub waits for a machine before it is offline, also after a time in which it could not hear
+/// it. A high level needs as much time with lower ones to be over.
 const PATIENCE_MS: u64 = 60_000;
-/// The hub looks every 5 seconds. After so much time without a look it has slept.
+/// The hub shows once a second that it is awake. After so much time without that it was away for a moment,
+/// because it hung or its computer slept.
+const AWAY_MS: u64 = 2_500;
+/// After so much time without that it has really slept, and nobody knows what the machines did meanwhile.
 const SLEPT_MS: u64 = 15_000;
 /// The fastest way of a request is the one of the last 5 to 10 minutes.
 const WINDOW_MS: u64 = 300_000;
@@ -47,6 +53,12 @@ const MAX_WORD: usize = 32;
 const ONLINE: &str = "online";
 const STALE: &str = "stale";
 const OFFLINE: &str = "offline";
+const PAUSED: &str = "paused";
+/// The metrics that make an alert while they are high, and its kind.
+const LEVELS: [(&str, &str); 2] = [
+    ("thermal_state", "heat"),
+    ("memory_pressure", "memory_pressure"),
+];
 pub(crate) const MEASURED: &str = "measured";
 const ESTIMATED: &str = "estimated";
 /// No snapshot has this unit.
@@ -76,12 +88,26 @@ struct Age {
 }
 
 impl Age {
+    /// Also at a time before the request arrived.
     fn at(self, now: Now) -> u64 {
-        now.since(self.arrived) + self.ms
+        (now.boot_ms + self.ms).saturating_sub(self.arrived.boot_ms)
     }
 
     fn is_current(self, now: Now) -> bool {
         self.at(now) < CURRENT_MS
+    }
+
+    /// When it was, by the clock of the hub. This number stays the same from one answer to the next, unless
+    /// somebody has set that clock.
+    fn unix_ms(self, now: Now) -> u64 {
+        let noted = self.arrived.unix_ms.saturating_sub(self.ms);
+        let counted = now.unix_ms.saturating_sub(self.at(now));
+        // Two clocks are never equally fast, so a small difference is no news. But no time is later than now.
+        if noted > now.unix_ms || noted.abs_diff(counted) > MAX_WRONG_MS {
+            counted
+        } else {
+            noted
+        }
     }
 }
 
@@ -96,24 +122,27 @@ pub struct Known {
     pub facts: Option<String>,
     /// The end of its newest step.
     pub last_seen_ms: Option<u64>,
+    /// Paired with `--may-sleep`, so nobody has to know when it is away.
+    pub may_sleep: bool,
 }
 
 /// All machines with a token, in the order of their first pairing.
 pub fn known(db: &Connection) -> rusqlite::Result<Vec<Known>> {
     let mut query = db.prepare(
-        "SELECT id, node_id, name, facts,
+        "SELECT id, node_id, name, facts, may_sleep,
            (SELECT first_ms + last_boot_ms - first_boot_ms FROM buckets
             WHERE node = nodes.id ORDER BY first_ms DESC LIMIT 1)
          FROM nodes WHERE id IN (SELECT node FROM credentials WHERE role = 'machine') ORDER BY id",
     )?;
     let rows = query.query_map([], |row| {
-        let last_seen_ms: Option<i64> = row.get(4)?;
+        let last_seen_ms: Option<i64> = row.get(5)?;
         Ok(Known {
             node: row.get(0)?,
             id: row.get(1)?,
             name: row.get(2)?,
             facts: row.get(3)?,
             last_seen_ms: last_seen_ms.and_then(|ms| ms.try_into().ok()),
+            may_sleep: row.get(4)?,
         })
     })?;
     rows.collect()
@@ -126,8 +155,7 @@ pub fn write_facts(db: &Connection, node: i64, facts: &str) -> rusqlite::Result<
 
 /// All machines with a token.
 pub struct Fleet {
-    /// When the hub started or woke up. Until then it could not hear a machine.
-    awake: Now,
+    /// When the hub last showed that it is awake.
     looked: Now,
     machines: Vec<Machine>,
     /// None until the first sum, and after one that failed.
@@ -137,27 +165,49 @@ pub struct Fleet {
 impl Fleet {
     pub fn new(now: Now) -> Self {
         Self {
-            awake: now,
             looked: now,
             machines: Vec::new(),
             today: None,
         }
     }
 
+    /// Gives the machines another minute if the hub itself was away. Call it before `devices`, because the
+    /// first question after a sleep can come before the first `beat`. Then all of them would look offline.
+    pub fn notice(&mut self, now: Now) {
+        let away_ms = now.since(self.looked);
+        if away_ms <= AWAY_MS {
+            return;
+        }
+        for machine in &mut self.machines {
+            // After a short time one that was silent before gets nothing. Otherwise a hub that hangs again
+            // and again would never find a machine that is off.
+            let word = machine.last_word();
+            let was_here = word.is_some_and(|word| word.is_current(self.looked));
+            if was_here || away_ms > SLEPT_MS {
+                machine.can_be_heard = now;
+            }
+        }
+    }
+
+    /// The hub is awake and can take samples. It calls this once a second.
+    pub fn beat(&mut self, now: Now) {
+        self.notice(now);
+        self.looked = now;
+    }
+
     /// Takes over which machines are paired. The hub calls it every 5 seconds and after a pairing.
     pub fn look(&mut self, now: Now, known: Vec<Known>) {
-        if now.since(self.looked) > SLEPT_MS {
-            self.awake = now;
-        }
+        self.notice(now);
         self.looked = now;
         let old = self.machines.drain(..);
         let mut old: HashMap<_, _> = old.map(|one| (one.known.node, one)).collect();
         let machine = |known: Known| match old.remove(&known.node) {
             Some(mut machine) => {
                 machine.known.name = known.name;
+                machine.known.may_sleep = known.may_sleep;
                 machine
             }
-            None => Machine::new(known),
+            None => Machine::new(known, now),
         };
         self.machines = known.into_iter().map(machine).collect();
     }
@@ -166,6 +216,21 @@ impl Fleet {
     pub fn take(&mut self, node: i64, arrived: Now, ingest: &Ingest) {
         if let Some(machine) = self.machine(node) {
             machine.take(arrived, ingest);
+        }
+    }
+
+    /// The machine with this name has a new token. Its old one can have stopped long before.
+    pub fn paired(&mut self, name: &str, now: Now) {
+        let mut machines = self.machines.iter_mut();
+        if let Some(machine) = machines.find(|one| one.known.name == name) {
+            machine.can_be_heard = now;
+        }
+    }
+
+    /// The hub could not store what the machine sent. The agent then waits before it sends again.
+    pub fn not_stored(&mut self, node: i64, now: Now) {
+        if let Some(machine) = self.machine(node) {
+            machine.can_be_heard = now;
         }
     }
 
@@ -244,10 +309,11 @@ impl Fleet {
 
     /// The answer for everybody who may read.
     pub fn devices(&self, now: Now) -> Devices {
-        let is_new = now.since(self.awake) < PATIENCE_MS;
-        let device = |one: &Machine| one.device(now, is_new, self.energy_today(one, now));
+        let device = |one: &Machine| one.device(now, self.energy_today(one, now));
         let devices: Vec<_> = self.machines.iter().map(device).collect();
         let count = |state| devices.iter().filter(|one| one.state == state).count() as u64;
+        let both = self.machines.iter().zip(&devices);
+        let alerts = both.flat_map(|(one, device)| one.alerts(now, device));
         Devices {
             now_ms: now.unix_ms,
             hub_version: env!("CARGO_PKG_VERSION").into(),
@@ -255,9 +321,10 @@ impl Fleet {
                 online: count(ONLINE),
                 stale: count(STALE),
                 offline: count(OFFLINE),
-                paused: 0,
+                paused: count(PAUSED),
             },
             totals: totals(&devices),
+            alerts: alerts.collect(),
             devices,
         }
     }
@@ -279,8 +346,16 @@ fn is_hardware(metric: &str) -> bool {
 
 struct Machine {
     known: Known,
+    /// Since when the hub can hear it without a break of its own. Its silence before that says nothing.
+    can_be_heard: Now,
     hardware: Hardware,
+    /// The end of its newest step in the database when the hub got to know it. None if nobody knows it.
+    seen_before: Option<Age>,
     newest: Option<Sample>,
+    /// The last word of an agent in a pause. None as soon as there is a new sample.
+    paused: Option<Age>,
+    /// In the order of `LEVELS`. None if nobody knows the level, also in a pause.
+    levels: [Option<Level>; LEVELS.len()],
     recent: Recent,
     way: Option<Way>,
     has_other_version: bool,
@@ -292,6 +367,8 @@ struct Machine {
 struct Sample {
     run_id: String,
     seq: u64,
+    /// The boot clock of the machine in the request.
+    sent_boot_ms: u64,
     age: Age,
     has_wrong_clock: bool,
     /// When each GPU was in a sample.
@@ -332,14 +409,68 @@ impl Reading {
     }
 }
 
+/// A metric that is an alert while it is high.
+#[derive(Clone, Copy)]
+struct Level {
+    /// The last sample that had a value for it. A failed read says nothing.
+    last: Age,
+    high: Option<High>,
+}
+
+#[derive(Clone, Copy)]
+struct High {
+    /// The first high sample. None if it can have begun before.
+    since: Option<Age>,
+    /// The first lower sample after the last high one.
+    lower: Option<Age>,
+}
+
+impl Level {
+    /// After so much time nobody knows whether it is still true. The machine is off, the hub slept, or each
+    /// read fails.
+    fn is_known(&self, now: Now) -> bool {
+        self.last.at(now) < PATIENCE_MS
+    }
+
+    /// The level after another sample of this age.
+    fn next(before: Option<Self>, age: Age, is_high: bool) -> Self {
+        let before = before.filter(|before| before.is_known(age.arrived));
+        let high = match (before, is_high) {
+            (None, true) => Some(High {
+                since: None,
+                lower: None,
+            }),
+            (None, false) => None,
+            (Some(before), true) => Some(High {
+                since: before.high.map_or(Some(age), |high| high.since),
+                lower: None,
+            }),
+            (Some(before), false) => before.high.and_then(|high| {
+                let lower = high.lower.unwrap_or(age);
+                let is_over = lower.at(age.arrived) >= age.ms + PATIENCE_MS;
+                let lower = Some(lower);
+                (!is_over).then_some(High { lower, ..high })
+            }),
+        };
+        Self { last: age, high }
+    }
+}
+
 impl Machine {
-    fn new(known: Known) -> Self {
+    fn new(known: Known, now: Now) -> Self {
         // Another version of the hub can have written them in another way.
         let read = |facts: &String| serde_json::from_str(facts).ok();
+        // Somebody can have set the clock back since. Then the step would be later than now.
+        let seen_ms = known.last_seen_ms;
+        let seen_ago = seen_ms.and_then(|ms| now.unix_ms.checked_sub(ms));
         Self {
             hardware: known.facts.as_ref().and_then(read).unwrap_or_default(),
             known,
+            can_be_heard: now,
+            seen_before: seen_ago.map(|ms| Age { arrived: now, ms }),
             newest: None,
+            paused: None,
+            levels: [None; LEVELS.len()],
             recent: Recent::default(),
             way: None,
             has_other_version: false,
@@ -360,7 +491,10 @@ impl Machine {
             return;
         }
         let run_id = cut(&live.run_id, MAX_TEXT);
-        let is_newer = |newest: &Sample| newest.run_id == run_id && newest.seq > live.seq;
+        // In a pause the same sample comes again and again. Then the later request counts.
+        let this = (live.seq, ingest.sent_boot_ms);
+        let is_newer =
+            |newest: &Sample| newest.run_id == run_id && (newest.seq, newest.sent_boot_ms) > this;
         if self.newest.as_ref().is_some_and(is_newer) {
             return;
         }
@@ -373,6 +507,10 @@ impl Machine {
             ms: late + ingest.sent_boot_ms.saturating_sub(live.boot_ms),
         };
         let sent = arrived.unix_ms.saturating_sub(late);
+        // The agent reads it once in each run, and it does not change. So a failed read says nothing.
+        let mut facts = facts(&live.device);
+        let old = &mut self.hardware.facts.form_factor;
+        facts.form_factor = facts.form_factor.or_else(|| old.take());
         // What the same run said before. It says nothing about another one.
         let (mut known, mut before, mut seen, powers) = match self.newest.take() {
             Some(old) if old.run_id == run_id => {
@@ -384,6 +522,7 @@ impl Machine {
         let mut sample = Sample {
             run_id,
             seq: live.seq,
+            sent_boot_ms: ingest.sent_boot_ms,
             age,
             has_wrong_clock: sent.abs_diff(ingest.sent_at_unix_ms) > MAX_WRONG_MS,
             gpus: BTreeMap::new(),
@@ -393,7 +532,7 @@ impl Machine {
         let mut hardware = Hardware {
             agent_version: Some(cut(&live.agent_version, MAX_TEXT)),
             platform: Some(word(live.platform)),
-            facts: facts(&live.device),
+            facts,
             ..Hardware::default()
         };
         let taken = live.taken_at_unix_ms;
@@ -441,9 +580,16 @@ impl Machine {
         {
             self.recent.add(at_ms, sample.values());
         }
+        self.paused = ingest.paused.then_some(Age { arrived, ms: late });
+        for (level, (metric, _)) in self.levels.iter_mut().zip(LEVELS) {
+            if ingest.paused {
+                *level = None;
+            } else if let Some(is_high) = sample.is_high(metric) {
+                *level = Some(Level::next(*level, age, is_high));
+            }
+        }
         self.hardware = hardware;
         self.newest = Some(sample);
-        self.known.last_seen_ms = Some(arrived.unix_ms.saturating_sub(age.ms));
         self.has_other_version = false;
     }
 
@@ -459,11 +605,23 @@ impl Machine {
         Some(facts)
     }
 
-    fn device(&self, now: Now, hub_is_new: bool, energy_today: Option<Energy>) -> Device {
-        let state = match self.newest.as_ref().map(|newest| newest.age.at(now)) {
+    /// How old the last sign of the agent is. In a pause that is no sample.
+    fn last_word(&self) -> Option<Age> {
+        self.paused.or(Some(self.newest.as_ref()?.age))
+    }
+
+    /// Whether it is too early to say that it is silent.
+    fn has_time(&self, now: Now) -> bool {
+        now.since(self.can_be_heard) < PATIENCE_MS
+    }
+
+    fn device(&self, now: Now, energy_today: Option<Energy>) -> Device {
+        let is_paused = self.paused.is_some();
+        let state = match self.last_word().map(|word| word.at(now)) {
+            Some(..CURRENT_MS) if is_paused => PAUSED,
             Some(..CURRENT_MS) => ONLINE,
             Some(..PATIENCE_MS) => STALE,
-            _ if hub_is_new => STALE,
+            _ if self.has_time(now) => STALE,
             _ => OFFLINE,
         };
         let mut problems: Vec<Word> = Vec::new();
@@ -483,7 +641,11 @@ impl Machine {
             mut gpus,
         } = self.hardware.clone();
         let main_gpu = main_gpu(&gpus);
-        let live = self.newest.as_ref().filter(|_| state != OFFLINE);
+        let newest = self.newest.as_ref().map(|newest| newest.age);
+        let last_seen = newest.or(self.seen_before);
+        // The last values are from before the pause, however long that was.
+        let live = self.newest.as_ref();
+        let live = live.filter(|_| state != OFFLINE && !is_paused);
         if let Some(newest) = live {
             let memory = metrics.get("memory_total").and_then(|one| one.value);
             for ((gpu, name), reading) in &newest.readings {
@@ -507,8 +669,7 @@ impl Machine {
             id: self.known.id.clone(),
             name: self.known.name.clone(),
             state: state.into(),
-            // The clock of the hub can have been set back.
-            last_seen_ms: self.known.last_seen_ms.map(|ms| ms.min(now.unix_ms)),
+            last_seen_ms: last_seen.map(|age| age.unix_ms(now)),
             problems,
             agent_version,
             platform,
@@ -520,9 +681,44 @@ impl Machine {
             energy_today,
         }
     }
+
+    /// `device` is the answer for this machine.
+    fn alerts(&self, now: Now, device: &Device) -> Vec<Alert> {
+        let alert = |kind: &Word, since_ms| Alert {
+            kind: kind.clone(),
+            device: device.id.clone(),
+            since_ms,
+        };
+        let mut alerts = Vec::new();
+        let form_factor = device.facts.form_factor.as_ref();
+        let is_desktop = form_factor.is_some_and(|fact| fact.value == "desktop");
+        let should_be_on = is_desktop && !self.known.may_sleep;
+        // In a pause nobody expects a sample, so one lost message is no alert.
+        let is_silent = device.state == OFFLINE || device.state == STALE && self.paused.is_none();
+        if is_silent && should_be_on && !self.has_time(now) {
+            // Its last sample is from before the pause, but the agent was here after that.
+            let since_ms = self.paused.map(|word| word.unix_ms(now));
+            alerts.push(alert(&device.state, since_ms.or(device.last_seen_ms)));
+        }
+        for (level, (_, kind)) in self.levels.iter().zip(LEVELS) {
+            let level = level.filter(|level| level.is_known(now));
+            if let Some(high) = level.and_then(|level| level.high) {
+                let since_ms = high.since.map(|since| since.unix_ms(now));
+                alerts.push(alert(&kind.into(), since_ms));
+            }
+        }
+        alerts
+    }
 }
 
 impl Sample {
+    /// Whether this metric of the machine is high. None if this sample has no value for it.
+    fn is_high(&self, metric: &'static str) -> Option<bool> {
+        let reading = self.readings.get(&(None, metric));
+        let (last, _) = reading.filter(|one| one.is_newest)?.last.as_ref()?;
+        Some(is_high(metric, last.value?, None))
+    }
+
     /// Adds the readings of the machine or of one GPU, and gives its hardware. `known` and `before`
     /// are what the same run said earlier.
     fn add(
@@ -841,8 +1037,7 @@ fn is_high(metric: &str, value: Value, memory_total: Option<Value>) -> bool {
         ("cpu_usage", Value::Real(percent)) => percent >= 90.0,
         // Of a GPU in a PC.
         ("temperature", Value::Real(celsius)) => celsius >= 85.0,
-        ("thermal_state", Value::Whole(level)) => level >= 2,
-        ("memory_pressure", Value::Whole(level)) => level >= 1,
+        ("thermal_state" | "memory_pressure", Value::Whole(level)) => level >= 2,
         ("memory_used", Value::Whole(used)) => {
             matches!(memory_total, Some(Value::Whole(total)) if used * 10 >= total * 9)
         }

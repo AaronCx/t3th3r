@@ -5,7 +5,7 @@ use serde_json::{Value as Json, json};
 use t3th3r_hub::fleet::{Fleet, Known, Now, known, write_facts};
 use t3th3r_hub::history::energy::{Day, Today, Used};
 use t3th3r_hub::ingest::store;
-use t3th3r_proto::api::{Device, Devices, Metric as Shown, Total, Value};
+use t3th3r_proto::api::{Alert, Device, Devices, Metric as Shown, Total, Value};
 use t3th3r_proto::v2::{
     Gpu, GpuMetrics, Ingest, MAX_WHOLE, Metric, Metrics, Reason, Snapshot, Source, Unit,
 };
@@ -71,6 +71,7 @@ fn request(live: Snapshot) -> Ingest {
     Ingest {
         sent_at_unix_ms: live.taken_at_unix_ms,
         sent_boot_ms: live.boot_ms,
+        paused: false,
         live,
         buckets: Vec::new(),
     }
@@ -110,6 +111,36 @@ impl Hub {
         self.0.take(node, at(arrives), &request);
     }
 
+    /// The agent is in a pause since this sample, and says so.
+    fn send_paused(&mut self, node: i64, live: &Snapshot, sent: u64, arrives: u64) {
+        let mut request = request(live.clone());
+        request.sent_at_unix_ms = START + sent;
+        request.sent_boot_ms = BOOT + sent;
+        request.paused = true;
+        self.0.take(node, at(arrives), &request);
+    }
+
+    /// The hub is awake from one time to the other. It shows that once a second. Gives the next second.
+    fn run(&mut self, mut ms: u64, to: u64) -> u64 {
+        while ms <= to {
+            self.0.beat(at(ms));
+            ms += 1_000;
+        }
+        ms
+    }
+
+    /// The kind, the number of the machine, and since when after the start of the hub.
+    fn alerts(&self, ms: u64) -> Vec<(String, i64, Option<i64>)> {
+        let answer = self.0.devices(at(ms));
+        let alert = |one: Alert| {
+            let since = one.since_ms.map(|since| since as i64 - START as i64);
+            let node = i64::from_str_radix(&one.device, 16).unwrap();
+            assert!(answer.devices.iter().any(|device| device.id == one.device));
+            (one.kind.into(), node, since)
+        };
+        answer.alerts.iter().cloned().map(alert).collect()
+    }
+
     fn device(&self, node: i64, now: Now) -> Device {
         let id = machine(node).id;
         let mut devices = self.0.devices(now).devices.into_iter();
@@ -135,6 +166,7 @@ fn machine(node: i64) -> Known {
         name: format!("Machine {node}"),
         facts: None,
         last_seen_ms: None,
+        may_sleep: false,
     }
 }
 
@@ -196,17 +228,14 @@ fn a_wrong_clock_never_makes_a_value_younger() {
         };
         let now = at(100_700);
         assert_eq!(check(now, "online", 0), START + 100_000);
-        // Somebody sets the clock of the hub. No time is later than this clock.
-        let set_back = Now {
-            unix_ms: now.unix_ms - HOUR,
-            ..now
-        };
-        assert_eq!(check(set_back, "online", 0), set_back.unix_ms);
-        let set_forward = Now {
-            unix_ms: now.unix_ms + HOUR,
-            ..now
-        };
-        assert_eq!(check(set_forward, "online", 0), START + 100_000);
+        // Somebody sets the clock of the hub. The sample is 700 ms old by any clock.
+        for set in [now.unix_ms - HOUR, now.unix_ms + HOUR] {
+            let now = Now {
+                unix_ms: set,
+                ..now
+            };
+            assert_eq!(check(now, "online", 0), set - 700);
+        }
     }
 
     // Somebody sets it between two requests.
@@ -234,11 +263,14 @@ fn a_hub_that_slept_begins_like_a_new_one() {
     let mut hub = Hub::new(1);
     hub.send(1, pc_at(100_000));
     hub.0.look(at(100_000), vec![machine(1)]);
+    // The first answer after the sleep comes before the next look, and it must not say that all machines
+    // are off.
     let awake = 100_700 + HOUR;
-    assert_eq!(hub.state(1, awake), "offline");
-    assert_eq!(names(&hub.device(1, at(awake))), PC_HARDWARE);
+    hub.0.notice(at(awake - 4_900));
+    assert_eq!(hub.state(1, awake - 4_900), "stale");
     // The next look sees that much time is gone.
     hub.0.look(at(awake), vec![machine(1)]);
+    hub.0.notice(at(awake + 15_000));
     let pc = hub.device(1, at(awake + 59_999));
     assert_eq!(pc.state, "stale");
     let age = pc.metrics["memory_used"].age_ms;
@@ -512,6 +544,801 @@ fn every_state_ends_at_its_border() {
             _ => counted.offline - 1,
         };
         assert_eq!((own, counted.paused), (1, 0));
+    }
+}
+
+/// The values are from before the pause, so nobody may take them for new ones.
+#[test]
+fn a_paused_machine_has_only_its_hardware() {
+    let mut hub = Hub::new(2);
+    let last = pc_at(100_000);
+    hub.send(1, last.clone());
+    hub.send(2, mac_at(100_000));
+    hub.0
+        .set_today(sum_at(100_000, [(1, used(5.0, 1_000, &["windows_pdh"]))]));
+    // Half an hour, one message a second.
+    for second in 101..=1_900 {
+        let ms = second * 1_000;
+        hub.send_paused(1, &last, ms, ms);
+        if second % 100 != 1 {
+            continue;
+        }
+        let answer = hub.0.devices(at(ms + 999));
+        let pc = &answer.devices[0];
+        assert_eq!((&*pc.state, names(pc)), ("paused", PC_HARDWARE.to_vec()));
+        assert_eq!((&pc.power, pc.last_seen_ms), (&None, Some(START + 100_000)));
+        assert_eq!(pc.main_gpu.as_deref(), Some("0000:01:00.0"));
+        assert_eq!(pc.agent_version.as_deref(), Some("0.1.0"));
+        assert_eq!(real(pc.energy_today.as_ref().unwrap().value), 5.0);
+        let others = answer.machines.online + answer.machines.stale + answer.machines.offline;
+        assert_eq!((answer.machines.paused, others), (1, 1));
+        let vram = answer.totals.vram;
+        assert_eq!((vram, answer.totals.other_gpus), (None, None));
+        assert_eq!(answer.totals.energy_today.unwrap().machines, 1);
+    }
+    // Then its agent is silent. Nobody knows more than before, so there are still no values.
+    for (ms, state) in [
+        (4_999, "paused"),
+        (5_000, "stale"),
+        (59_999, "stale"),
+        (60_000, "offline"),
+    ] {
+        let pc = hub.device(1, at(1_900_000 + ms));
+        assert_eq!((&*pc.state, names(&pc)), (state, PC_HARDWARE.to_vec()));
+        assert_eq!(pc.last_seen_ms, Some(START + 100_000));
+        assert_eq!(pc.power, None);
+    }
+    // The first new sample ends the pause, also in another run.
+    for run in ["same", "new"] {
+        hub.send_paused(1, &last, 1_990_000, 1_990_000);
+        assert_eq!(hub.state(1, 1_990_000), "paused", "{run}");
+        let mut next = pc_at(1_991_000);
+        next.run_id = run.into();
+        hub.send(1, next);
+        let pc = hub.device(1, at(1_991_000));
+        assert_eq!(
+            (&*pc.state, pc.last_seen_ms),
+            ("online", Some(START + 1_991_000))
+        );
+        assert_eq!(pc.metrics["memory_used"].age_ms, Some(0));
+    }
+}
+
+#[test]
+fn a_request_that_comes_late_neither_begins_nor_ends_a_pause() {
+    let mut hub = Hub::new(1);
+    let last = pc_at(100_000);
+    hub.send(1, last.clone());
+    hub.send_paused(1, &last, 101_000, 101_000);
+    // The agent gave up an older request, and the hub gets it only now.
+    hub.send_late(1, last.clone(), 100_100, 101_500);
+    assert_eq!(hub.state(1, 101_500), "paused");
+    hub.send(1, pc_at(102_000));
+    hub.send_paused(1, &last, 101_900, 102_500);
+    assert_eq!(hub.state(1, 102_500), "online");
+    // One that needed 5 seconds says nothing about now.
+    let last = pc_at(102_000);
+    hub.send_paused(1, &last, 110_000, 114_999);
+    assert_eq!(hub.state(1, 114_999), "paused");
+    hub.send_paused(1, &last, 111_000, 116_000);
+    assert_eq!(hub.state(1, 116_000), "stale");
+}
+
+#[test]
+fn a_new_hub_and_one_that_slept_see_a_pause_at_its_next_message() {
+    let last = pc_at(100_000);
+    let mut hub = Hub::new(1);
+    // The hub started again in the middle of the pause, which began long before.
+    hub.send_paused(1, &last, 9_000_000, 1_000);
+    let pc = hub.device(1, at(1_000));
+    assert_eq!((&*pc.state, names(&pc)), ("paused", PC_HARDWARE.to_vec()));
+    let seen = pc.last_seen_ms.unwrap();
+    assert_eq!(START as i64 - seen as i64, 8_900_000 - 1_000);
+    // Then it slept for an hour. Until the next message the machine is not off.
+    hub.0.look(at(1_000), vec![machine(1)]);
+    hub.0.notice(at(HOUR));
+    let pc = hub.device(1, at(HOUR));
+    assert_eq!((&*pc.state, names(&pc)), ("stale", PC_HARDWARE.to_vec()));
+    hub.send_paused(1, &last, 9_000_000 + HOUR, 2_000 + HOUR);
+    assert_eq!(hub.state(1, 2_000 + HOUR), "paused");
+}
+
+/// An agent from before the pauses in the message is only silent, and an older hub sees a new agent like
+/// this too: the same sample again and again, which gets old.
+#[test]
+fn without_the_word_a_repeated_sample_only_gets_old() {
+    let mut hub = Hub::new(1);
+    let last = pc_at(100_000);
+    for (second, state) in [
+        (100, "online"),
+        (104, "online"),
+        (105, "stale"),
+        (160, "offline"),
+    ] {
+        hub.send_late(1, last.clone(), second * 1_000, second * 1_000);
+        assert_eq!(hub.state(1, second * 1_000), state, "{second}");
+    }
+}
+
+fn alert(kind: &str, node: i64, since: impl Into<Option<i64>>) -> (String, i64, Option<i64>) {
+    (kind.into(), node, since.into())
+}
+
+#[test]
+fn a_silent_desktop_is_an_alert_from_its_border_to_its_next_sample() {
+    let mut hub = Hub::new(3);
+    let ms = 100_000;
+    let mut next = hub.run(300, ms);
+    // The way takes no time for the first one and 40 ms for the third one.
+    hub.send(1, pc_at(ms));
+    hub.send(2, mac_at(ms));
+    hub.send_late(3, pc_at(ms - 10_000), ms - 10_000, ms - 10_000);
+    hub.send_late(3, pc_at(ms), ms + 10, ms + 50);
+    for (later, first, third) in [
+        (4_999, None, None),
+        (5_000, Some("stale"), Some("stale")),
+        (59_999, Some("stale"), Some("stale")),
+        (60_000, Some("offline"), Some("offline")),
+        (199_999, Some("offline"), Some("offline")),
+    ] {
+        let first = first.map(|kind| alert(kind, 1, 100_000));
+        let third = third.map(|kind| alert(kind, 3, 100_000));
+        let expected: Vec<_> = first.into_iter().chain(third).collect();
+        next = hub.run(next, ms + later);
+        assert_eq!(hub.alerts(ms + later), expected, "{later}");
+    }
+    let answer = hub.0.devices(at(ms + 199_999));
+    for (alert, device) in [(0, 0), (1, 2)] {
+        assert_eq!(
+            answer.alerts[alert].since_ms,
+            answer.devices[device].last_seen_ms
+        );
+        assert_eq!(answer.alerts[alert].kind, answer.devices[device].state);
+    }
+    hub.send(1, pc_at(300_000));
+    assert_eq!(hub.alerts(300_000), [alert("offline", 3, 100_000)]);
+    // A pause ends the other one, from its first message on.
+    hub.send_paused(3, &pc_at(ms), 300_500, 300_500);
+    assert_eq!(hub.alerts(300_500), []);
+}
+
+#[test]
+fn only_a_desktop_that_should_be_on_is_an_alert_when_it_is_silent() {
+    type Change = fn(&mut Json);
+    let changes: [(&str, Change); 5] = [
+        ("desktop", |_| ()),
+        ("laptop", |facts| {
+            facts["form_factor"]["value"] = json!("laptop")
+        }),
+        ("other", |facts| {
+            facts["form_factor"]["value"] = json!("future")
+        }),
+        ("unknown", |facts| facts["form_factor"] = Json::Null),
+        ("may sleep", |_| ()),
+    ];
+    let mut hub = Hub::new(5);
+    let mut next = hub.run(0, 100_000);
+    for (node, (_, change)) in (1..).zip(&changes) {
+        let mut live = json!(pc_at(100_000));
+        change(&mut live["device"]);
+        hub.send(node, serde_json::from_value(live).unwrap());
+    }
+    let machines = |may_sleep: i64| -> Vec<_> {
+        let known = (1..=5).map(|node| Known {
+            may_sleep: node == may_sleep,
+            ..machine(node)
+        });
+        known.collect()
+    };
+    for (ms, kind) in [(105_000, "stale"), (160_000, "offline")] {
+        next = hub.run(next, ms);
+        hub.0.look(at(ms), machines(5));
+        assert_eq!(hub.alerts(ms), [alert(kind, 1, 100_000)]);
+        assert_eq!(hub.state(5, ms), kind);
+        // Another pairing decides anew.
+        hub.0.look(at(ms), machines(1));
+        assert_eq!(hub.alerts(ms), [alert(kind, 5, 100_000)]);
+    }
+}
+
+/// The hub did not hear the machines, because it was not there itself.
+#[test]
+fn a_hub_that_was_away_makes_no_alert() {
+    // It has just started, and knows the machine from its database.
+    let mut hub = Hub(Fleet::new(at(0)));
+    let mut old = Hub::new(1);
+    old.send(1, pc_at(1_000));
+    let known = Known {
+        facts: old.0.new_facts(1, at(1_000)),
+        last_seen_ms: Some(START - 7_000),
+        ..machine(1)
+    };
+    hub.0.look(at(0), vec![known]);
+    let next = hub.run(0, 59_999);
+    assert_eq!(hub.alerts(59_999), []);
+    hub.run(next, 60_000);
+    assert_eq!(hub.alerts(60_000), [alert("offline", 1, -7_000)]);
+
+    // The same if a sample came at first.
+    let mut hub = Hub::new(1);
+    hub.send(1, pc_at(1_000));
+    let next = hub.run(0, 59_999);
+    assert_eq!(
+        (&*hub.state(1, 59_999), hub.alerts(59_999)),
+        ("stale", vec![])
+    );
+    hub.run(next, 60_000);
+    assert_eq!(hub.alerts(60_000), [alert("stale", 1, 1_000)]);
+
+    // It hangs or sleeps: for a moment, for longer than the time between two looks, and for hours. Then
+    // the first thing is an answer, its own work, or a request that waited in the network.
+    for slept in [2_000, 5_000, 8_000, 14_400, 14_500, 55_000, 8 * HOUR] {
+        for first in ["answer", "beat", "request"] {
+            // An agent gives up a request after 10 seconds and needs a moment for the next one.
+            for back in [100, 3_500, 10_000, 15_000, 59_900, HOUR] {
+                let text = format!("{slept} {first} {back}");
+                let mut hub = Hub::new(3);
+                hub.run(300, 200_300);
+                hub.send(1, pc_at(200_000));
+                // These two are really away.
+                hub.send(2, pc_at(100_000));
+                hub.send(3, pc_at(194_000));
+                let answer = |hub: &mut Hub, ms| {
+                    hub.0.notice(at(ms));
+                    hub.alerts(ms)
+                };
+                let away = [alert("offline", 2, 100_000), alert("stale", 3, 194_000)];
+                assert_eq!(answer(&mut hub, 200_900), away);
+
+                let awake = 200_900 + slept;
+                let mut last = 200_000;
+                match first {
+                    "beat" => hub.0.beat(at(awake)),
+                    "request" => {
+                        last = 201_000;
+                        hub.send_late(1, pc_at(last), last, awake);
+                    }
+                    _ => (),
+                }
+                // Nobody knows what the others did in a long time. In a short one they did nothing.
+                let away_at = |ms| match ms {
+                    // The hub showed 600 ms before that it was awake.
+                    _ if slept > 14_400 && ms < awake + 60_000 => vec![],
+                    ..254_000 => away.to_vec(),
+                    _ => vec![away[0].clone(), alert("offline", 3, 194_000)],
+                };
+                let mut next = awake;
+                for ms in (awake..awake + back.min(60_000)).step_by(500) {
+                    assert_eq!(answer(&mut hub, ms), away_at(ms), "{text} {ms}");
+                    next = hub.run(next, ms);
+                }
+                let border = awake + 60_000;
+                if back > 60_000 {
+                    // It is really off, too. The hub needs a minute to be sure.
+                    hub.run(next, border);
+                    let mut all = vec![alert("offline", 1, last as i64)];
+                    all.extend(away_at(border));
+                    assert_eq!(answer(&mut hub, border), all, "{text}");
+                    continue;
+                }
+                last = awake + back;
+                hub.send(1, pc_at(last));
+                assert_eq!(answer(&mut hub, last), away_at(last), "{text}");
+                assert_eq!(hub.state(1, last), "online", "{text}");
+                // If it goes away now, the same minute counts.
+                let border = border.max(last + 5_000);
+                next = hub.run(next, border - 1);
+                assert_eq!(answer(&mut hub, border - 1), away_at(border - 1), "{text}");
+                hub.run(next, border);
+                let mut all = vec![alert("stale", 1, last as i64)];
+                all.extend(away_at(border));
+                assert_eq!(answer(&mut hub, border), all, "{text}");
+            }
+        }
+    }
+}
+
+/// Otherwise a computer that is too busy could hide a machine that is off for as long as it is.
+#[test]
+fn a_hub_that_hangs_again_and_again_still_finds_a_machine_that_is_off() {
+    // Half a second more than two normal steps is nothing.
+    for (step, border, kind) in [(2_500, 105_300, "stale"), (5_000, 165_300, "offline")] {
+        let mut hub = Hub::new(1);
+        hub.send(1, pc_at(100_000));
+        hub.run(300, 100_300);
+        for ms in (100_300 + step..=border).step_by(step as usize) {
+            hub.0.beat(at(ms));
+            assert_eq!(hub.state(1, ms) == "offline", ms >= 165_300, "{ms}");
+            let expected: Vec<_> = (ms == border)
+                .then(|| alert(kind, 1, 100_000))
+                .into_iter()
+                .collect();
+            assert_eq!(hub.alerts(ms), expected, "{ms}");
+        }
+    }
+}
+
+/// The hub could not hear it before, so its minute begins with the pairing.
+#[test]
+fn a_machine_that_is_paired_again_gets_a_minute_for_its_next_sample() {
+    for has_looked in [true, false] {
+        let mut hub = Hub::new(1);
+        let mut next = hub.run(0, 100_000);
+        hub.send(1, pc_at(100_000));
+        let again = Known {
+            facts: hub.0.new_facts(1, at(100_000)),
+            last_seen_ms: Some(START + 99_000),
+            ..machine(1)
+        };
+        let mut last = 100_000;
+        if has_looked {
+            // It has no token any more, so the hub forgets it.
+            hub.0.look(at(102_000), vec![]);
+            assert_eq!(hub.0.devices(at(102_000)).devices, []);
+            last = 99_000;
+        }
+        let paired = 107_300;
+        next = hub.run(next, paired);
+        hub.0.look(at(paired), vec![again]);
+        hub.0.paired("Machine 1", at(paired));
+        for ms in (paired..paired + 60_000).step_by(100) {
+            next = hub.run(next, ms);
+            assert_eq!((&*hub.state(1, ms), hub.alerts(ms)), ("stale", vec![]));
+        }
+        hub.run(next, paired + 60_000);
+        let off = [alert("offline", 1, last)];
+        assert_eq!(hub.alerts(paired + 60_000), off, "{has_looked}");
+        hub.send(1, pc_at(168_000));
+        assert_eq!(hub.alerts(168_000), []);
+    }
+}
+
+/// An agent waits up to 10 seconds after an answer that the hub could not store its steps.
+#[test]
+fn a_hub_that_cannot_store_makes_no_alert() {
+    let mut hub = Hub::new(2);
+    let mut next = hub.run(0, 100_000);
+    hub.send(2, pc_at(100_000));
+    let mut last = 0;
+    // Each try has a request without a step first, and that one works.
+    for second in (100..400).step_by(11) {
+        last = second * 1_000;
+        hub.send(1, pc_at(last - 1_000));
+        hub.send(1, pc_at(last));
+        hub.0.not_stored(1, at(last));
+        for ms in (last..last + 10_000).step_by(500) {
+            next = hub.run(next, ms);
+            let alerts = hub.alerts(ms);
+            // The other one is really off.
+            assert!(alerts.iter().all(|(_, node, _)| *node == 2), "{ms}");
+            assert_eq!(!alerts.is_empty(), ms >= 105_000, "{ms}");
+        }
+    }
+    // Then this one is off too.
+    hub.run(next, last + 60_000);
+    assert_eq!(hub.alerts(last + 59_999), [alert("offline", 2, 100_000)]);
+    let both = [
+        alert("offline", 1, last as i64),
+        alert("offline", 2, 100_000),
+    ];
+    assert_eq!(hub.alerts(last + 60_000), both);
+}
+
+/// An agent reads it once in each run. If that fails, the machine is still a desktop.
+#[test]
+fn a_form_factor_that_nobody_could_read_stays_known() {
+    let unknown = |ms| {
+        let mut live = pc_at(ms);
+        live.run_id = "new".into();
+        live.device.form_factor = None;
+        live.device.cpu_name = None;
+        live
+    };
+    let mut old = Hub::new(1);
+    old.send(1, pc_at(1_000));
+    let facts = old.0.new_facts(1, at(1_000));
+    assert!(facts.is_some());
+    for is_new_hub in [true, false] {
+        let mut hub = Hub(Fleet::new(at(0)));
+        let known = Known {
+            facts: facts.clone().filter(|_| is_new_hub),
+            ..machine(1)
+        };
+        hub.0.look(at(0), vec![known]);
+        if !is_new_hub {
+            hub.send(1, pc_at(99_000));
+        }
+        let next = hub.run(0, 101_000);
+        for ms in [100_000, 101_000] {
+            hub.send(1, unknown(ms));
+        }
+        let facts = hub.device(1, at(101_000)).facts;
+        assert_eq!(facts.form_factor.unwrap().value, "desktop");
+        // The rest is what this run says.
+        assert_eq!(facts.cpu_name, None);
+        hub.run(next, 106_000);
+        assert_eq!(hub.alerts(106_000), [alert("stale", 1, 101_000)]);
+    }
+}
+
+/// Somebody sets the clock of the hub by so much.
+const CLOCK_STEPS: [i64; 4] = [-3 * HOUR as i64, -90_000, 90_000, 3 * HOUR as i64];
+
+/// The clocks of the hub after that.
+fn set_by(by_ms: i64, ms: u64) -> Now {
+    Now {
+        unix_ms: at(ms).unix_ms.saturating_add_signed(by_ms),
+        ..at(ms)
+    }
+}
+
+/// That is no time in which a machine was silent.
+#[test]
+fn a_new_clock_of_the_hub_makes_no_alert() {
+    for by_ms in CLOCK_STEPS {
+        let mut hub = Hub::new(2);
+        let next = hub.run(0, 100_000);
+        let set = |ms| set_by(by_ms, ms);
+        hub.send(1, pc_at(100_000));
+        hub.send(2, mac_at(100_000));
+        let mut hot = mac_at(101_000);
+        hot.metrics.thermal_state = level(2);
+        hub.send(2, hot);
+        for ms in (next..=105_000).step_by(1_000) {
+            hub.0.beat(set(ms));
+        }
+        let answer = hub.0.devices(set(104_000));
+        // It began 3 seconds ago, by any clock.
+        let since = answer.alerts.iter().map(|one| one.since_ms);
+        assert!(since.eq([Some(set(101_000).unix_ms)]), "{by_ms}");
+        // So is the last sample of the silent one.
+        for (ms, kind) in [(105_000, "stale"), (160_000, "offline")] {
+            for ms in (106_000..=ms).step_by(1_000) {
+                hub.0.beat(set(ms));
+            }
+            let answer = hub.0.devices(set(ms));
+            let silent = &answer.alerts[0];
+            assert_eq!((&*silent.kind, &silent.device), (kind, &machine(1).id));
+            assert_eq!(silent.since_ms, Some(set(100_000).unix_ms), "{by_ms}");
+            assert_eq!(answer.devices[0].last_seen_ms, silent.since_ms);
+        }
+    }
+}
+
+/// The database has the time by the clock from before.
+#[test]
+fn a_new_clock_moves_the_time_of_a_machine_that_was_off_already() {
+    let mut old = Hub::new(1);
+    old.send(1, pc_at(1_000));
+    let facts = old.0.new_facts(1, at(1_000));
+    // Somebody has set the clock back before the start, if the time is later than that. Then nobody knows
+    // the real one.
+    for (last_seen_ms, before_ms) in [(START - 7_000, Some(7_000)), (START + 1, None)] {
+        for by_ms in CLOCK_STEPS {
+            let mut hub = Hub(Fleet::new(at(0)));
+            let known = Known {
+                facts: facts.clone(),
+                last_seen_ms: Some(last_seen_ms),
+                ..machine(1)
+            };
+            hub.0.look(at(0), vec![known]);
+            hub.run(0, 200_000);
+            for ms in [150_000, 200_000] {
+                let now = set_by(by_ms, ms);
+                let answer = hub.0.devices(now);
+                let since = before_ms.map(|before| now.unix_ms - ms - before);
+                assert_eq!(&*answer.alerts[0].kind, "offline");
+                assert_eq!(answer.alerts[0].since_ms, since, "{by_ms} {ms}");
+                assert_eq!(answer.devices[0].last_seen_ms, since);
+            }
+        }
+    }
+}
+
+/// Otherwise one alert would look like a new one each second.
+#[test]
+fn an_alert_keeps_its_time_although_two_clocks_are_not_equally_fast() {
+    let mut hub = Hub::new(1);
+    hub.send(1, mac_at(100_000));
+    let mut hot = mac_at(101_000);
+    hot.metrics.thermal_state = level(2);
+    hub.send(1, hot);
+    for (by_ms, since) in [
+        (1, 101_000),
+        (-1, 101_000),
+        (60_000, 101_000),
+        // It is never later than now, and it was 2 seconds ago.
+        (-2_001, 98_999),
+        (-60_000, 41_000),
+        // This is no slow clock any more.
+        (60_001, 161_001),
+        (-60_001, 40_999),
+    ] {
+        let mut now = at(103_000);
+        now.unix_ms = now.unix_ms.saturating_add_signed(by_ms);
+        let alerts = hub.0.devices(now).alerts;
+        assert_eq!(alerts[0].since_ms, Some(START + since), "{by_ms}");
+    }
+}
+
+fn level(value: u64) -> Option<Metric<u64>> {
+    let source = Source::MACOS_SYSCTL;
+    Some(Metric::measured(value, Unit::Level, source, START))
+}
+
+/// `heat` and `memory_pressure` have the same rule. Each step is a sample at this second, with its level or
+/// with a failed read, and since when there is an alert then.
+#[test]
+fn a_high_level_is_an_alert_until_a_minute_of_lower_ones() {
+    const FAILED: u64 = 99;
+    // Nobody knows since when.
+    const UNKNOWN: i64 = -1;
+    type Step = (u64, u64, Option<i64>);
+    let steps: [(&str, &[Step]); 8] = [
+        // The border from both sides.
+        (
+            "levels",
+            &[
+                (100, 0, None),
+                (101, 1, None),
+                (102, 2, Some(102)),
+                (103, 3, Some(102)),
+                (104, 2, Some(102)),
+            ],
+        ),
+        // It was there before the first sample.
+        (
+            "first",
+            &[
+                (100, 2, Some(UNKNOWN)),
+                (101, 3, Some(UNKNOWN)),
+                (102, 1, Some(UNKNOWN)),
+            ],
+        ),
+        // The last high one is at 101, and the first low one at 102.
+        (
+            "end",
+            &[
+                (100, 0, None),
+                (101, 2, Some(101)),
+                (102, 1, Some(101)),
+                (132, 0, Some(101)),
+                (161, 1, Some(101)),
+                (162, 1, None),
+                (163, 2, Some(163)),
+            ],
+        ),
+        // A dip begins the minute again.
+        (
+            "dip",
+            &[
+                (100, 0, None),
+                (101, 2, Some(101)),
+                (102, 0, Some(101)),
+                (130, 0, Some(101)),
+                (160, 2, Some(101)),
+                (161, 0, Some(101)),
+                (200, 0, Some(101)),
+                (220, 0, Some(101)),
+                (221, 0, None),
+            ],
+        ),
+        // A failed read says nothing, whatever was before.
+        (
+            "failed",
+            &[
+                (100, FAILED, None),
+                (101, 0, None),
+                (102, FAILED, None),
+                (103, 2, Some(103)),
+                (104, FAILED, Some(103)),
+                (105, 0, Some(103)),
+                (130, 0, Some(103)),
+                (164, FAILED, Some(103)),
+                (165, FAILED, Some(103)),
+                (166, 0, None),
+            ],
+        ),
+        (
+            "failed first",
+            &[(100, FAILED, None), (101, 2, Some(UNKNOWN))],
+        ),
+        // After a minute without a value nobody knows whether it is still true.
+        (
+            "only failed",
+            &[
+                (100, 0, None),
+                (101, 2, Some(101)),
+                (130, FAILED, Some(101)),
+                (160, FAILED, Some(101)),
+                (161, FAILED, None),
+                (162, 2, Some(UNKNOWN)),
+            ],
+        ),
+        (
+            "away",
+            &[
+                (100, 0, None),
+                (101, 2, Some(101)),
+                (160, 2, Some(101)),
+                (220, 2, Some(UNKNOWN)),
+                (221, 0, Some(UNKNOWN)),
+                (281, 0, None),
+            ],
+        ),
+    ];
+    for kind in ["heat", "memory_pressure"] {
+        for (name, steps) in steps {
+            let mut hub = Hub::new(1);
+            for (second, value, expected) in steps {
+                let ms = second * 1_000;
+                let mut live = mac_at(ms);
+                let metric = if *value == FAILED {
+                    unavailable(Unit::Level, Source::MACOS_SYSCTL, ms)
+                } else {
+                    level(*value)
+                };
+                match kind {
+                    "heat" => live.metrics.thermal_state = metric,
+                    _ => live.metrics.memory_pressure = metric,
+                }
+                hub.send(1, live);
+                let since = |second: &i64| (*second != UNKNOWN).then_some(second * 1_000);
+                let expected = expected
+                    .as_ref()
+                    .map(|second| alert(kind, 1, since(second)));
+                let expected: Vec<_> = expected.into_iter().collect();
+                assert_eq!(hub.alerts(ms), expected, "{kind} {name} {second}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_high_level_ends_with_the_machine_and_with_a_pause() {
+    let hot = |ms| {
+        let mut live = mac_at(ms);
+        live.metrics.thermal_state = level(3);
+        live.metrics.memory_pressure = level(2);
+        live
+    };
+    let both =
+        |since: Option<i64>| vec![alert("heat", 1, since), alert("memory_pressure", 1, since)];
+    let start = || {
+        let mut hub = Hub::new(1);
+        hub.send(1, mac_at(100_000));
+        hub.send(1, hot(101_000));
+        hub
+    };
+    // While it is only stale, that is the last thing that anybody knows.
+    let mut hub = start();
+    assert_eq!(hub.alerts(101_000), both(Some(101_000)));
+    assert_eq!(hub.alerts(160_999), both(Some(101_000)));
+    assert_eq!(hub.alerts(161_000), []);
+    // It is hot when it comes back, and nobody knows since when.
+    hub.send(1, hot(170_000));
+    assert_eq!(hub.alerts(170_000), both(None));
+
+    // The agent started again. That says nothing about the heat.
+    let mut hub = start();
+    let mut next = hot(110_000);
+    (next.run_id, next.seq) = ("new".into(), 1);
+    hub.send(1, next);
+    assert_eq!(hub.alerts(110_000), both(Some(101_000)));
+
+    let mut hub = start();
+    hub.send_paused(1, &hot(101_000), 102_000, 102_000);
+    assert_eq!(hub.alerts(102_000), []);
+    // Also after its agent became silent in the pause.
+    assert_eq!(hub.alerts(110_000), []);
+    hub.send(1, hot(111_000));
+    assert_eq!(hub.alerts(111_000), both(None));
+
+    // The hub slept, so the heat is an hour old.
+    let mut hub = start();
+    hub.0.look(at(101_000), vec![machine(1)]);
+    hub.0.notice(at(HOUR));
+    assert_eq!((&*hub.state(1, HOUR), hub.alerts(HOUR)), ("stale", vec![]));
+    // A new hub knows nothing about the time before.
+    let mut hub = Hub::new(1);
+    hub.send(1, hot(1_000));
+    assert_eq!(hub.alerts(1_000), both(None));
+
+    // All three of a desktop, in this order.
+    let mut hub = Hub::new(1);
+    let next = hub.run(0, 101_000);
+    for ms in [100_000, 101_000] {
+        let mut live = json!(if ms == 100_000 { mac_at(ms) } else { hot(ms) });
+        live["device"]["form_factor"]["value"] = json!("desktop");
+        hub.send(1, serde_json::from_value(live).unwrap());
+    }
+    let next = hub.run(next, 106_000);
+    let mut three = vec![alert("stale", 1, 101_000)];
+    three.extend(both(Some(101_000)));
+    assert_eq!(hub.alerts(106_000), three);
+    hub.run(next, 161_000);
+    assert_eq!(hub.alerts(161_000), [alert("offline", 1, 101_000)]);
+}
+
+/// A machine that becomes silent in a pause was here a moment ago, although its last sample is old. And
+/// nobody expects a new one, so it is only an alert when it is offline.
+#[test]
+fn a_pause_is_no_alert_until_its_agent_is_silent_for_a_minute() {
+    let mut hub = Hub::new(1);
+    let last = pc_at(100_000);
+    hub.send(1, last.clone());
+    hub.run(500, 99_500);
+    for second in 101..=400 {
+        hub.0.beat(at(second * 1_000 - 500));
+        // One message a minute is lost.
+        if second % 60 != 0 {
+            hub.send_paused(1, &last, second * 1_000, second * 1_000);
+        }
+        assert_eq!(hub.alerts(second * 1_000 + 499), [], "{second}");
+    }
+    let mut next = 400_500;
+    for (ms, expected) in [
+        (404_999, None),
+        (405_000, None),
+        (459_999, None),
+        (460_000, Some("offline")),
+        (500_000, Some("offline")),
+    ] {
+        next = hub.run(next, ms);
+        let expected: Vec<_> = expected
+            .map(|kind| alert(kind, 1, 400_000))
+            .into_iter()
+            .collect();
+        assert_eq!(hub.alerts(ms), expected, "{ms}");
+    }
+}
+
+/// One stolen token must not make many alerts, and none of them in the future.
+#[test]
+fn a_machine_that_lies_has_three_alerts_at_most() {
+    let honest = |hub: &mut Hub, ms| {
+        let mut live = mac_at(ms);
+        live.metrics.memory_pressure = level(2);
+        hub.send(2, live);
+    };
+    let mut hub = Hub::new(2);
+    let mut alone = Hub::new(2);
+    let clocks = [0, 1, BOOT, BOOT + 90_000_000, MAX_WHOLE];
+    let levels = [0, 1, 2, 3, 99, MAX_WHOLE, u64::MAX];
+    for second in 100..1_100 {
+        let ms = second * 1_000;
+        for hub in [&mut hub, &mut alone] {
+            honest(hub, ms);
+            hub.0.beat(at(ms));
+        }
+        let number = second as usize;
+        let mut live = pc_at(ms);
+        live.metrics.thermal_state = level(levels[number % 7]);
+        live.metrics.memory_pressure = level(levels[number / 3 % 7]);
+        live.run_id = (number / 11 % 3).to_string();
+        live.boot_ms = clocks[number % 5];
+        live.taken_at_unix_ms = clocks[number / 2 % 5];
+        let mut request = request(live);
+        request.sent_boot_ms = clocks[number / 5 % 5];
+        request.sent_at_unix_ms = clocks[number / 7 % 5];
+        request.paused = number % 4 == 1 || number / 100 % 3 == 1;
+        hub.0.take(1, at(ms), &request);
+        for later in [0, 7_000, 61_000] {
+            let (answer, expected) = (
+                hub.0.devices(at(ms + later)),
+                alone.0.devices(at(ms + later)),
+            );
+            let of = |answer: &Devices, node: i64| -> Vec<Alert> {
+                let id = machine(node).id;
+                let own = answer.alerts.iter().filter(|one| one.device == id);
+                own.cloned().collect()
+            };
+            assert!(of(&answer, 1).len() <= 3);
+            let is_past = |one: &Alert| one.since_ms.is_none_or(|since| since <= answer.now_ms);
+            assert!(answer.alerts.iter().all(is_past), "{second}");
+            assert_eq!(of(&answer, 2), of(&expected, 2));
+            assert_eq!(answer.devices[1], expected.devices[1]);
+        }
     }
 }
 
@@ -1560,8 +2387,8 @@ fn a_value_that_needs_a_look_is_high() {
         "mac.thermal_state",
     );
     check(
-        |i| i.metrics.memory_pressure = level(0),
         |i| i.metrics.memory_pressure = level(1),
+        |i| i.metrics.memory_pressure = level(2),
         "mac.memory_pressure",
     );
     check(
@@ -1625,19 +2452,31 @@ fn only_paired_machines_are_in_the_list() {
     assert_eq!(hub.device(1, at(100_000)).last_seen_ms, None);
 }
 
-/// The answer for a Mac that is on, a PC with a card and a warm processor, and a laptop that went
-/// off. Everybody who reads the hub can test with this file.
+/// The answer for a Mac that is hot and short of memory, a PC with a card and a warm processor, a laptop
+/// that went off, and a machine in a pause. Everybody who reads the hub can test with this file.
 #[test]
 fn the_frozen_answer_is_exactly_what_the_hub_says() {
     let mut hub = Hub(Fleet::new(at(0)));
-    let known = [(1, "Example Mac"), (2, "Example PC"), (3, "Example Laptop")];
+    let known = [
+        (1, "Example Mac"),
+        (2, "Example PC"),
+        (3, "Example Laptop"),
+        (4, "Example Desktop"),
+    ];
     let known = known.map(|(node, name)| Known {
         name: name.into(),
         ..machine(node)
     });
     hub.0.look(at(0), known.into());
     hub.send(3, mac_at(6_800_000));
-    hub.send_late(1, mac_at(9_999_400), 9_999_410, 9_999_410);
+    // It was hot already when the hub started, and its memory became tight later.
+    for (ms, pressure) in [(9_950_000, 1), (9_960_000, 2), (9_999_400, 1)] {
+        let mut live = mac_at(ms);
+        let level = |value, source| Metric::measured(value, Unit::Level, source, START + ms);
+        live.metrics.thermal_state = Some(level(2, Source::MACOS_PROCESS_INFO));
+        live.metrics.memory_pressure = Some(level(pressure, Source::MACOS_SYSCTL));
+        hub.send_late(1, live, ms + 10, ms + 10);
+    }
     hub.send(2, pc_at(9_998_200));
     let mut newest = pc_at(9_999_200);
     // The card gives no watts this time.
@@ -1656,7 +2495,13 @@ fn the_frozen_answer_is_exactly_what_the_hub_says() {
     let pc = used(462.345, 8_990_000, &["windows_nvml", "windows_pdh"]);
     let laptop = used(7.7, 1_500_000, &["macos_smc"]);
     let mac = used(51.25, 9_969_000, &["macos_smc"]);
-    let machines = [(1, mac), (2, pc), (3, laptop)];
+    // It was paused ten minutes ago.
+    let mut paused = json!(mac_at(9_400_000));
+    paused["device"]["form_factor"]["value"] = json!("desktop");
+    let paused = serde_json::from_value(paused).unwrap();
+    hub.send_paused(4, &paused, 9_999_500, 9_999_500);
+    let desktop = used(20.5, 9_390_000, &["macos_smc"]);
+    let machines = [(1, mac), (2, pc), (3, laptop), (4, desktop)];
     hub.0.set_today(sum_at(9_969_000, machines));
     let mut answer = hub.0.devices(at(10_000_000));
     // Another version of the hub does not change the file.

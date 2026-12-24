@@ -22,8 +22,36 @@ pub struct Devices {
     pub hub_version: String,
     pub machines: Machines,
     pub totals: Totals,
+    /// What somebody should look at now. They are in the order of `devices`, and at most three are of one
+    /// machine: `stale` or `offline`, then `heat`, then `memory_pressure`.
+    #[serde(default)]
+    #[schema(required = true)]
+    pub alerts: Vec<Alert>,
     /// In the order in which they were paired.
     pub devices: Vec<Device>,
+}
+
+/// One thing that somebody should look at. It is here for as long as it lasts.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct Alert {
+    /// `stale` and `offline`: the `state` of a desktop that should be on. A laptop has no such alert, and
+    /// neither has a machine that was paired with `--may-sleep`, or one of which nobody knows the
+    /// `form_factor`. They also wait until the hub could hear the machine for 60 seconds: after its own
+    /// start, sleep or hang, after a step that it could not store, and after the pairing. A machine that
+    /// becomes silent in a pause is only an alert when it is offline.
+    ///
+    /// `heat`: `thermal_state` is 2 or more. `memory_pressure`: the metric with this name is 2 or more. Both
+    /// last until all samples of 60 seconds were lower, until nobody knows a value for 60 seconds, or until
+    /// a pause.
+    pub kind: Cow<'static, str>,
+    /// The `id` of the machine.
+    pub device: String,
+    /// `last_seen_ms` of the machine for `stale` and `offline`, or the last message of a pause if it became
+    /// silent in it. For the others the first sample that was so high. It is null if that was the
+    /// first one that the hub got at all, or the first one after a minute without a value or after a pause.
+    /// Then it began at an unknown time before.
+    #[schema(required = true)]
+    pub since_ms: Option<u64>,
 }
 
 /// One machine of `Devices`.
@@ -95,11 +123,13 @@ pub struct Device {
     /// Stays the same for good, also after another pairing.
     pub id: String,
     pub name: String,
-    /// `online`: the newest sample is less than 5 seconds old. `stale`: less than 60 seconds, or the
-    /// hub itself has run for less than that. `offline`: everything else, and then only the hardware
-    /// and `energy_today` are here.
+    /// `paused`: somebody has paused the agent, and it said so less than 5 seconds ago. `online`: the newest
+    /// sample is less than 5 seconds old. `stale`: less than 60 seconds, or the hub could not hear the
+    /// machine for that long, because the hub itself was away or has just paired it. `offline`: everything
+    /// else. A machine that is paused or offline has only its hardware and `energy_today` here. That is also
+    /// so for one that became silent in a pause.
     pub state: Cow<'static, str>,
-    /// The time of the newest sample by the clock of the hub.
+    /// The time of the newest sample by the clock of the hub. It is null if the hub does not know it.
     #[schema(required = true)]
     pub last_seen_ms: Option<u64>,
     /// `unsupported_version`: the agent needs an update. `wrong_clock`: the time of day of the
@@ -179,7 +209,7 @@ pub struct Metric {
     #[schema(nullable = false)]
     pub age_ms: Option<u64>,
     /// Whether somebody should look at it. The hub decides that for `cpu_usage` and `memory_used`
-    /// from 90%, `temperature` from 85 °C, `thermal_state` from 2 and `memory_pressure` from 1.
+    /// from 90%, `temperature` from 85 °C, and `thermal_state` and `memory_pressure` from 2.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub high: bool,
 }
@@ -331,9 +361,10 @@ fn pieces() -> Array {
 pub struct Break {
     /// `restarted`: the machine was started again. `stopped`: only its agent was. `paused`: somebody
     /// paused the agent. `asleep`: the machine slept. `missing`: it was awake and nobody measured it.
-    /// `no_data`: nothing newer has arrived. The machine can be off, asleep or away, or it still has to
-    /// send the rest. If more than one is true, this is the first one in this order. A break that ends in
-    /// the last 10 seconds before the agent stops can have the kind `stopped` or `restarted` too.
+    /// `no_data`: nothing newer has arrived. The machine can be off, asleep, away or still paused, or it
+    /// still has to send the rest. If more than one is true, this is the first one in this order. A break
+    /// that ends in the last 10 seconds before the agent stops can have the kind `stopped` or `restarted`
+    /// too.
     pub kind: Cow<'static, str>,
     /// The time of the last sample before it, or `from_ms` of the answer if it began earlier. For more than
     /// 5 minutes only stored samples count, and the last one of them can be 20 seconds older. For a short

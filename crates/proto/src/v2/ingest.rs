@@ -14,6 +14,10 @@ pub struct Ingest {
     pub sent_at_unix_ms: u64,
     /// The boot clock when this request was built.
     pub sent_boot_ms: u64,
+    /// The agent takes no samples right now, so `live` is the last one from before. A hub that does not
+    /// know this field sees only that `live` gets old.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub paused: bool,
     /// The newest one. All buckets belong to its run.
     pub live: Snapshot,
     pub buckets: Vec<Bucket>,
@@ -115,6 +119,8 @@ impl Ingest {
             sent_at_unix_ms: u64,
             #[serde(deserialize_with = "read_number")]
             sent_boot_ms: u64,
+            #[serde(default, deserialize_with = "read_flag")]
+            paused: bool,
             buckets: Readable<Bucket>,
         }
         // Another version can have any other shape, so the snapshot checks its version first.
@@ -124,11 +130,18 @@ impl Ingest {
         let ingest = Self {
             sent_at_unix_ms: envelope.sent_at_unix_ms,
             sent_boot_ms: envelope.sent_boot_ms,
+            paused: envelope.paused,
             live,
             buckets: envelope.buckets.items,
         };
         Ok((ingest, envelope.buckets.broken))
     }
+}
+
+/// Without this the error would repeat a text that is no `true` and no `false`.
+fn read_flag<'de, D: Deserializer<'de>>(json: D) -> Result<bool, D::Error> {
+    let flag = <&RawValue>::deserialize(json)?.get();
+    flag.parse().map_err(D::Error::custom)
 }
 
 /// Leaves out the series that it cannot read, such as one with a newer unit.

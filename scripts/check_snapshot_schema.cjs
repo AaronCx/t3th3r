@@ -161,6 +161,9 @@ const mistakes = [
   ["energy without its time", (d) => { delete d.devices[0].energy_today.covered_ms; }],
   ["a sum without the energy", (d) => { delete d.totals.energy_today; }],
   ["a text as energy", (d) => { d.devices[0].energy_today.value = "51.25"; }],
+  ["an answer without alerts", (d) => { delete d.alerts; }],
+  ["an alert without a time", (d) => { delete d.alerts[0].since_ms; }],
+  ["an alert with a text", (d) => { d.alerts[0].text = "Example"; }],
   ["an age as null", (d) => { d.devices[0].metrics.memory_total.age_ms = null; }],
 ];
 const mistakesOfHistory = [

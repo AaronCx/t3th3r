@@ -26,6 +26,7 @@ struct Got {
     token: String,
     bytes: usize,
     sent_boot_ms: u64,
+    paused: bool,
     /// The number of the newest sample.
     live: u64,
     /// The first and the last sample of each bucket.
@@ -128,6 +129,7 @@ impl System for Fake {
             token: token.into(),
             bytes: body.len(),
             sent_boot_ms: ingest.sent_boot_ms,
+            paused: ingest.paused,
             live: ingest.live.seq,
             buckets: ingest
                 .buckets
@@ -285,6 +287,19 @@ impl<S: System> Agent<S> {
             self.last = closed.to_wire().last_seq;
         }
         self.outbox.put(Some(Box::new(sample.clone())), closed);
+    }
+
+    /// So many seconds of a pause, with what the sampling thread does in each.
+    fn pause(&mut self, count: u64) {
+        for _ in 0..count {
+            self.clock.fetch_add(1_000, SeqCst);
+            let closed = self.buckets.close();
+            if let Some(closed) = &closed {
+                self.last = closed.to_wire().last_seq;
+            }
+            self.outbox.put(None, closed);
+            self.turn();
+        }
     }
 
     fn turn(&mut self) {
@@ -603,7 +618,7 @@ fn buckets_that_go_while_a_request_is_out_do_not_take_others_along() {
     let (mut agent, fake) = Agent::start("by number");
     agent.seconds(1);
     // One sample for each bucket, until the oldest one has to go.
-    let oldest = |outbox: &Outbox| outbox.look(1).1.first().map(|one| one.first_seq());
+    let oldest = |outbox: &Outbox| outbox.look(1).2.first().map(|one| one.first_seq());
     while oldest(&agent.outbox).is_none_or(|first| first == 1) {
         agent.sample(10_000, 0);
     }
@@ -991,7 +1006,7 @@ fn a_hub_that_hangs_never_stops_the_samples() {
 }
 
 #[test]
-fn a_pause_sends_the_last_bucket_and_then_nothing() {
+fn a_pause_sends_the_last_bucket_and_then_only_that_it_lasts() {
     let (home, file) = new_home("pause");
     pair(&file, hub(), OWN, 'a');
     let fake = Fake::new(Arc::default());
@@ -1002,30 +1017,64 @@ fn a_pause_sends_the_last_bucket_and_then_nothing() {
     let mut arrives = || {
         requests += 1;
         eventually(|| fake.got().len() == requests);
+        fake.got().pop().unwrap()
     };
-    // A pause before the first sample is nothing for the hub.
-    sending.paused();
+    // A pause before the first sample is nothing for the hub. If it were, its request would be the first
+    // one, without a sample or with the wrong one.
+    for _ in 0..3 {
+        sending.paused().unwrap();
+    }
     sending.resumed(5_000);
-    for _ in 0..15 {
+    for seq in 1..=15 {
         let sample = machine.next();
         fake.clock.store(sample.boot_ms, SeqCst);
         sending.sample(Box::new(sample.clone())).unwrap();
-        arrives();
+        let got = arrives();
+        assert_eq!((got.live, got.paused), (seq, false));
     }
-    sending.paused();
-    arrives();
-    assert_eq!(joined(&fake.got()), [(1, 15)]);
-    fake.clock.fetch_add(3_600_000, SeqCst);
+    // One request for each second, all over the same connection and only the first one with a bucket.
+    for second in 0..30 {
+        fake.clock.fetch_add(1_000, SeqCst);
+        sending.paused().unwrap();
+        let got = arrives();
+        assert_eq!((got.live, got.paused, got.connection), (15, true, 1));
+        assert_eq!(got.sent_boot_ms, fake.clock.load(SeqCst));
+        assert_eq!(got.buckets.is_empty(), second > 0);
+        assert_eq!(joined(&fake.got()), [(1, 15)]);
+    }
     thread::sleep(Duration::from_millis(100));
-    assert_eq!(fake.got().len(), 16);
+    assert_eq!(fake.got().len(), 45);
 
-    sending.resumed(3_600_000);
-    let sample = machine.after(3_601_000, 0);
+    sending.resumed(30_000);
+    let sample = machine.after(31_000, 0);
     fake.clock.store(sample.boot_ms, SeqCst);
     sending.sample(Box::new(sample.clone())).unwrap();
-    arrives();
-    assert_eq!(fake.got()[16].connection, 2);
+    let got = arrives();
+    assert_eq!((got.live, got.paused, got.connection), (16, false, 1));
     assert_eq!(log_lines(&home), ["hub connected waiting=0"]);
+}
+
+#[test]
+fn a_hub_that_is_away_gets_the_last_bucket_still_in_the_pause() {
+    let (mut agent, fake) = Agent::start("away in a pause");
+    agent.seconds(15);
+    let last = agent.machine.0.seq;
+    fake.network.lock().unwrap().is_up = false;
+    agent.pause(60);
+    let (tries, before) = {
+        let network = fake.network.lock().unwrap();
+        (network.tries, network.got.len())
+    };
+    // The waits are 1, 2, 4, 8 and then 10 seconds, as without a pause.
+    assert!((7..=9).contains(&tries), "{tries}");
+    assert_eq!((before, agent.outbox.waiting()), (15, 1));
+    fake.network.lock().unwrap().is_up = true;
+    agent.pause(15);
+    assert_eq!((agent.last, agent.outbox.waiting()), (last, 0));
+    let got = fake.got();
+    assert_eq!(joined(&got), [(1, last)]);
+    assert!(got.len() > 17);
+    assert!(got[15..].iter().all(|one| one.paused && one.live == last));
 }
 
 #[test]
@@ -1155,6 +1204,7 @@ fn the_largest_honest_bucket_and_sample_stay_below_the_limit_of_the_hub() {
     let ingest = Ingest {
         sent_at_unix_ms: unix_ms(),
         sent_boot_ms: machine.0.boot_ms,
+        paused: true,
         live: machine.0.clone(),
         buckets: Vec::new(),
     };
@@ -1207,7 +1257,7 @@ fn the_real_hub_stores_the_buckets_of_the_sender() {
     // As `agent pair` does it.
     let mut db = database::open(&database).unwrap();
     let request = PairRequest {
-        code: new_code(&mut db, unix_ms()).unwrap(),
+        code: new_code(&mut db, false, unix_ms()).unwrap(),
         node_id: "0123456789abcdef".repeat(2),
         name: "Invented".into(),
     };

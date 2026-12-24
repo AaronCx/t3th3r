@@ -26,6 +26,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::{Duration, Instant};
 use stream::Streams;
+use t3th3r_proto::api::Devices;
 use t3th3r_proto::v2::unix_ms;
 use tokio::net::TcpListener;
 use tokio::task::{AbortHandle, JoinError, spawn_blocking};
@@ -76,7 +77,11 @@ pub async fn serve(
     log: impl Fn(&str) + Send + Sync + 'static,
 ) -> Result<Infallible, StartError> {
     let history = reader(&db).map_err(StartError::Database)?;
-    let hub = Arc::new(Hub::new(db, history, boot_ms, log));
+    work(Arc::new(Hub::new(db, history, boot_ms, log)), listen).await
+}
+
+/// Everything that a hub does.
+async fn work(hub: Arc<Hub>, listen: Listen) -> Result<Infallible, StartError> {
     let (fixed, tailscale) = match listen {
         Listen::Standard { port, tailscale } => {
             let local = SocketAddrV4::new(Ipv4Addr::LOCALHOST, port);
@@ -111,6 +116,7 @@ pub async fn serve(
     tokio::spawn(delete_every_hour(hub.clone()));
     tokio::spawn(keep_the_log_short(hub.clone()));
     tokio::spawn(add_up_every_minute(hub.clone()));
+    tokio::spawn(beat_every_second(hub.clone()));
     let mut following = Following {
         port,
         open: HashMap::new(),
@@ -144,7 +150,8 @@ struct Hub {
     streams: Streams,
     /// A caller that takes nothing of its answer for so long loses its connection.
     patience: Duration,
-    /// The time between two events of a stream, and between two looks at the age of the energy.
+    /// The time between two events of a stream, between two looks at the age of the energy, and between two
+    /// calls of `beat`.
     step: Duration,
     boot_ms: Box<dyn Fn() -> u64 + Send + Sync>,
     log: Log,
@@ -190,6 +197,27 @@ impl Hub {
             self.log.count(line, 1, Instant::now());
         }
         done.ok()
+    }
+
+    /// The answer for everybody who may read. None after a fault.
+    fn devices(&self) -> Option<Devices> {
+        self.with_fleet(|fleet| {
+            let now = self.now();
+            fleet.notice(now);
+            fleet.devices(now)
+        })
+    }
+
+    /// Tells the fleet that the hub is awake. It waits for the database and needs the tokens like every
+    /// sample, so it does not come while something holds up the samples or the hub has to refuse them.
+    async fn beat(&self) {
+        let read = |db: &mut Connection| {
+            let count = "SELECT count(*) FROM credentials";
+            db.query_row(count, [], |_| Ok(()))
+        };
+        if self.with_db(read).await.is_ok() {
+            self.with_fleet(|fleet| fleet.beat(self.now()));
+        }
     }
 
     /// Looks which machines and browsers are paired.
@@ -319,6 +347,14 @@ async fn add_up_every_minute(hub: Arc<Hub>) {
         if hub.with_fleet(|fleet| fleet.needs_sum(now)) == Some(true) {
             hub.add_up(now).await;
         }
+        sleep(hub.step).await;
+    }
+}
+
+/// Without this the hub knows of no silent machine, because it could be the one that hangs.
+async fn beat_every_second(hub: Arc<Hub>) {
+    loop {
+        hub.beat().await;
         sleep(hub.step).await;
     }
 }
@@ -464,10 +500,10 @@ mod tests {
     use crate::pairing::{Pairing, new_code, new_viewer_code, pair, pair_viewer, revoke};
     use std::io::{BufRead, BufReader, Read, Write};
     use std::net::{SocketAddr, TcpStream};
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
     use std::sync::mpsc::{Receiver, channel};
     use std::thread;
-    use t3th3r_proto::v2::{PairRequest, Paired};
+    use t3th3r_proto::v2::{Ingest, PairRequest, Paired};
     use tokio::net::TcpSocket;
     use tokio::runtime::Handle;
     use tokio::sync::oneshot;
@@ -564,7 +600,7 @@ mod tests {
             let runtime = runtime.enable_all().build().unwrap();
             runtime.block_on(async {
                 let local = IpAddr::from(Ipv4Addr::LOCALHOST);
-                let code = new_code(&mut db, unix_ms()).unwrap();
+                let code = new_code(&mut db, false, unix_ms()).unwrap();
                 let machine = PairRequest {
                     code,
                     node_id: "0".repeat(32),
@@ -887,6 +923,106 @@ mod tests {
             assert!(hub.read::<()>(fault).await.is_err());
             hub.add_up(now).await;
             assert_eq!(energy(&hub, now), ([GOOD; 3], 3));
+        });
+    }
+
+    /// A hub with one desktop, which has not sent anything yet, and its boot clock.
+    async fn hub_with_desktop() -> (Arc<Hub>, Arc<AtomicU64>) {
+        let db = in_memory();
+        let machine = "INSERT INTO nodes(node_id, name) VALUES ('a', 'Example PC');
+                       INSERT INTO credentials(hash, role, node) VALUES (x'01', 'machine', 1)";
+        db.execute_batch(machine).unwrap();
+        let clock = Arc::new(AtomicU64::new(1_000_000));
+        let of_hub = clock.clone();
+        let boot_ms = move || of_hub.load(Ordering::SeqCst);
+        let mut hub = Hub::new(db, in_memory(), boot_ms, |_| ());
+        hub.step = Duration::from_millis(1);
+        let hub = Arc::new(hub);
+        hub.look().await;
+        (hub, clock)
+    }
+
+    /// The desktop sends a sample now.
+    fn send(hub: &Hub) {
+        let mut request: serde_json::Value = serde_json::from_str(EXAMPLE).unwrap();
+        request["live"]["device"]["form_factor"] =
+            serde_json::json!({"value": "desktop", "source": "windows_power"});
+        request["sent_boot_ms"] = request["live"]["boot_ms"].clone();
+        let request = Ingest::read(request.to_string().as_bytes()).unwrap().0;
+        let now = hub.now();
+        hub.with_fleet(|fleet| fleet.take(1, now, &request))
+            .unwrap();
+    }
+
+    /// Its state and its alerts.
+    fn state(hub: &Hub) -> (String, Vec<String>) {
+        let answer = hub.devices().unwrap();
+        let kinds = answer.alerts.iter().map(|one| one.kind.to_string());
+        (answer.devices[0].state.to_string(), kinds.collect())
+    }
+
+    /// A database that hangs is no silent machine, because all samples wait for it.
+    #[test]
+    fn a_hub_that_hangs_makes_no_alert() {
+        block_on(async {
+            let (hub, clock) = hub_with_desktop().await;
+            let second = async || {
+                clock.fetch_add(1_000, Ordering::SeqCst);
+                hub.beat().await;
+            };
+            let is = |state: &str, alerts: &[&str]| {
+                let alerts: Vec<_> = alerts.iter().map(|kind| kind.to_string()).collect();
+                (state.to_string(), alerts)
+            };
+            for _ in 0..60 {
+                second().await;
+            }
+            send(&hub);
+            assert_eq!(state(&hub), is("online", &[]));
+
+            // Something holds up the database for 10 seconds. The hub tries to go on in each of them.
+            let held = hub.db.clone().lock_owned().await;
+            let mut beats = Vec::new();
+            for second in 1..=10 {
+                clock.fetch_add(1_000, Ordering::SeqCst);
+                let own = hub.clone();
+                beats.push(tokio::spawn(async move { own.beat().await }));
+                for _ in 0..5 {
+                    yield_now().await;
+                }
+                let expected = if second < 5 { "online" } else { "stale" };
+                assert_eq!(state(&hub), is(expected, &[]), "{second}");
+            }
+            drop(held);
+            for beat in beats {
+                beat.await.unwrap();
+            }
+            // A machine that has no more excuse is off.
+            for _ in 0..60 {
+                assert_eq!(state(&hub), is("stale", &[]));
+                second().await;
+            }
+            assert_eq!(state(&hub), is("offline", &["offline"]));
+        });
+    }
+
+    /// Without its regular work the hub would never know that it could hear the machine.
+    #[test]
+    fn a_running_hub_finds_a_machine_that_is_off() {
+        block_on(async {
+            let (hub, clock) = hub_with_desktop().await;
+            send(&hub);
+            let listen = Listen::Only(vec![SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0)]);
+            let work = tokio::spawn(work(hub.clone(), listen));
+            let start = Instant::now();
+            // If this computer is too slow for the clock, the hub only needs longer.
+            while state(&hub).1 != ["offline"] {
+                assert!(start.elapsed() < Duration::from_secs(20));
+                assert!(!work.is_finished());
+                clock.fetch_add(1_000, Ordering::SeqCst);
+                sleep(Duration::from_millis(5)).await;
+            }
+            work.abort();
         });
     }
 
