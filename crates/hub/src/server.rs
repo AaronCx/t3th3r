@@ -7,9 +7,9 @@ mod openapi;
 mod routes;
 mod stream;
 
-use crate::database::{delete_old, set_port};
+use crate::database::{delete_old, reader, set_port, shorten_log};
 use crate::fleet::{Fleet, Now, known};
-use crate::pairing::viewers;
+use crate::pairing::{Hash, viewers};
 use connection::Line;
 use hyper::server::conn::http1;
 use hyper_util::rt::TokioTimer;
@@ -22,7 +22,7 @@ use std::convert::Infallible;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddrV4};
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::{Duration, Instant};
 use stream::Streams;
 use t3th3r_proto::v2::unix_ms;
@@ -74,7 +74,8 @@ pub async fn serve(
     boot_ms: impl Fn() -> u64 + Send + Sync + 'static,
     log: impl Fn(&str) + Send + Sync + 'static,
 ) -> Result<Infallible, StartError> {
-    let hub = Arc::new(Hub::new(db, boot_ms, log));
+    let history = reader(&db).map_err(StartError::Database)?;
+    let hub = Arc::new(Hub::new(db, history, boot_ms, log));
     let (fixed, tailscale) = match listen {
         Listen::Standard { port, tailscale } => {
             let local = SocketAddrV4::new(Ipv4Addr::LOCALHOST, port);
@@ -107,6 +108,7 @@ pub async fn serve(
         tokio::spawn(accept(listener, hub.clone()));
     }
     tokio::spawn(delete_every_hour(hub.clone()));
+    tokio::spawn(keep_the_log_short(hub.clone()));
     let mut following = Following {
         port,
         open: HashMap::new(),
@@ -128,8 +130,13 @@ pub async fn serve(
 }
 
 struct Hub {
-    /// One connection for everything, so there is one call at a time.
+    /// One connection for everything else than the history, so there is one call at a time.
     db: Arc<tokio::sync::Mutex<Connection>>,
+    /// Only for `with_history`. A long answer must not hold up the agents and the logins.
+    history: Arc<tokio::sync::Mutex<Connection>>,
+    /// The browsers that wait for the history or read it now. The requests of one wait here for each
+    /// other.
+    queues: Mutex<HashMap<Hash, Weak<tokio::sync::Mutex<()>>>>,
     /// Only for `with_fleet`.
     fleet: Mutex<Fleet>,
     streams: Streams,
@@ -144,6 +151,7 @@ struct Hub {
 impl Hub {
     fn new(
         db: Connection,
+        history: Connection,
         boot_ms: impl Fn() -> u64 + Send + Sync + 'static,
         log: impl Fn(&str) + Send + Sync + 'static,
     ) -> Self {
@@ -153,6 +161,8 @@ impl Hub {
         };
         Self {
             db: Arc::new(tokio::sync::Mutex::new(db)),
+            history: Arc::new(tokio::sync::Mutex::new(history)),
+            queues: Mutex::default(),
             fleet: Mutex::new(Fleet::new(now)),
             streams: Streams::default(),
             patience: Duration::from_secs(30),
@@ -208,6 +218,39 @@ impl Hub {
         spawn_blocking(move || work(&mut db)).await.unwrap()
     }
 
+    /// The same with the second connection. The requests of one browser wait for each other first, so
+    /// only one of them can be before the request of another one.
+    async fn with_history<T: Send + 'static>(
+        &self,
+        viewer: Hash,
+        work: impl FnOnce(&mut Connection) -> T + Send + 'static,
+    ) -> T {
+        let queue = {
+            let mut queues = self.queues.lock().unwrap();
+            queues.retain(|_, queue| queue.strong_count() > 0);
+            let known = queues.get(&viewer).and_then(Weak::upgrade);
+            let queue = known.unwrap_or_default();
+            queues.insert(viewer, Arc::downgrade(&queue));
+            queue
+        };
+        let turn = queue.lock_owned().await;
+        let mut db = self.history.clone().lock_owned().await;
+        let work = move || {
+            // A caller that is gone keeps its place until the end of its read.
+            let _turn = turn;
+            work(&mut db)
+        };
+        spawn_blocking(work).await.unwrap()
+    }
+
+    /// Waits for the end of an answer, and the next one waits for this.
+    async fn shorten_log(&self) {
+        let _nobody_reads = self.history.lock().await;
+        if self.with_db(|db| shorten_log(db)).await.is_err() {
+            self.log_failure();
+        }
+    }
+
     fn log_address(&self, port: u16, tailscale: bool) {
         let tailscale = if tailscale { "yes" } else { "no" };
         self.log
@@ -232,6 +275,13 @@ async fn delete_every_hour(hub: Arc<Hub>) {
             hub.log_failure();
         }
         sleep(Duration::from_secs(3_600)).await;
+    }
+}
+
+async fn keep_the_log_short(hub: Arc<Hub>) {
+    loop {
+        sleep(Duration::from_secs(5)).await;
+        hub.shorten_log().await;
     }
 }
 
@@ -364,14 +414,18 @@ impl Drop for Place {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::database::in_memory;
+    use crate::database::{in_file, in_memory, open};
     use crate::pairing::{Pairing, new_code, new_viewer_code, pair, pair_viewer, revoke};
     use std::io::{BufRead, BufReader, Read, Write};
     use std::net::{SocketAddr, TcpStream};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::mpsc::{Receiver, channel};
     use std::thread;
     use t3th3r_proto::v2::{PairRequest, Paired};
     use tokio::net::TcpSocket;
     use tokio::runtime::Handle;
+    use tokio::sync::oneshot;
+    use tokio::task::yield_now;
 
     /// Six buckets of one run.
     const EXAMPLE: &str = include_str!("../../proto/tests/fixtures/ingest-v2.json");
@@ -421,7 +475,7 @@ mod tests {
             .unwrap();
         runtime.block_on(async {
             let db = Connection::open_in_memory().unwrap();
-            let hub = Arc::new(Hub::new(db, || 0, |_| ()));
+            let hub = Arc::new(Hub::new(db, in_memory(), || 0, |_| ()));
             let local = Ipv4Addr::LOCALHOST;
             let free = std::net::TcpListener::bind((local, 0)).unwrap();
             let port = free.local_addr().unwrap().port();
@@ -459,11 +513,11 @@ mod tests {
         /// The streams of this hub are fast. It also knows so many machines that the system holds only
         /// a few events for a slow reader.
         fn run(patience: Duration, work: impl FnOnce(&Network) + Send + 'static) {
+            let (mut db, history, _file) = in_file();
             let mut runtime = tokio::runtime::Builder::new_current_thread();
             let runtime = runtime.enable_all().build().unwrap();
             runtime.block_on(async {
                 let local = IpAddr::from(Ipv4Addr::LOCALHOST);
-                let mut db = in_memory();
                 let code = new_code(&mut db, unix_ms()).unwrap();
                 let machine = PairRequest {
                     code,
@@ -485,7 +539,7 @@ mod tests {
                      INSERT INTO credentials(hash, role, node)
                      SELECT randomblob(32), 'machine', id FROM nodes WHERE name LIKE 'Other %'";
                 db.execute_batch(others).unwrap();
-                let mut hub = Hub::new(db, || 0, |_| ());
+                let mut hub = Hub::new(db, history, || 0, |_| ());
                 (hub.patience, hub.step) = (patience, Duration::from_millis(50));
                 let hub = Arc::new(hub);
                 hub.look().await;
@@ -567,6 +621,227 @@ mod tests {
                 self.hub.look().await;
             });
         }
+    }
+
+    #[test]
+    fn a_greedy_browser_holds_up_nobody_for_longer_than_one_read() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let hub = Arc::new(Hub::new(in_memory(), in_memory(), || 0, |_| ()));
+            let order = Arc::new(Mutex::new(Vec::new()));
+            let ask = |viewer: u8, wait: Option<(oneshot::Sender<()>, Receiver<()>)>| {
+                let (hub, order) = (hub.clone(), order.clone());
+                let read = move |_: &mut Connection| {
+                    // The first one goes on when the test says it.
+                    if let Some((at_work, wait)) = wait {
+                        at_work.send(()).unwrap();
+                        wait.recv().unwrap();
+                    }
+                    order.lock().unwrap().push(viewer);
+                };
+                tokio::spawn(async move { hub.with_history([viewer; 32], read).await })
+            };
+            let ((go, wait), (at_work, is_at_work)) = (channel(), oneshot::channel());
+            let first = ask(1, Some((at_work, wait)));
+            let mut others: Vec<_> = (1..16).map(|_| ask(1, None)).collect();
+            is_at_work.await.unwrap();
+            // With one thread every task gets its turn before this one again.
+            yield_now().await;
+            others.push(ask(2, None));
+            yield_now().await;
+            // Its caller goes away, but its read still counts.
+            first.abort();
+            yield_now().await;
+            // Storing and the login do not wait for any of them.
+            hub.with_db(|_| ()).await;
+            assert!(order.lock().unwrap().is_empty());
+            go.send(()).unwrap();
+            for other in others {
+                other.await.unwrap();
+            }
+            let order = order.lock().unwrap().clone();
+            assert_eq!((order.len(), &order[..3]), (17, &[1, 2, 1][..]));
+            // No browser stays in the list.
+            hub.with_history([3; 32], |_| ()).await;
+            assert_eq!(hub.queues.lock().unwrap().len(), 1);
+        });
+    }
+
+    /// The largest answer that there is, again and again. One of its 32 series comes from the agent.
+    #[test]
+    fn long_answers_do_not_hold_up_an_agent_and_a_login() {
+        Network::run(Duration::from_secs(3_600), |network| {
+            let last = unix_ms() / 10_000 * 10 - 10;
+            let fill = format!(
+                "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 31)
+                 INSERT INTO series SELECT i, 1, 'core_power', i, 'a', 'watts', 'measured' FROM n;
+                 WITH RECURSIVE slot(t) AS (
+                   SELECT {last} UNION ALL SELECT t - 120 FROM slot WHERE t > {last} - 118000)
+                 INSERT INTO p10 SELECT t, id, 10, 1234.5, 100.25, 199.75 FROM slot, series;"
+            );
+            let fill = network.hub.with_db(move |db| db.execute_batch(&fill));
+            network.runtime.block_on(fill).unwrap();
+
+            let id = "0".repeat(32);
+            let line = format!("GET /v1/history?device={id}&metric=core_power&range=33h");
+            let ask = |viewer: usize| {
+                let mut client = BufReader::new(network.connect());
+                let request = network.request(&line, &network.viewers[viewer], "");
+                client.get_mut().write_all(request.as_bytes()).unwrap();
+                client
+            };
+            let read = |mut client: BufReader<TcpStream>| {
+                let (mut head, mut length) = (String::new(), 0);
+                while head != "\r\n" {
+                    head.clear();
+                    client.read_line(&mut head).unwrap();
+                    assert!(
+                        !head.starts_with("HTTP/1.1") || head.contains(" 200 "),
+                        "{head}"
+                    );
+                    if let Some(text) = head.strip_prefix("content-length: ") {
+                        length = text.trim().parse().unwrap();
+                    }
+                }
+                let mut body = vec![0; length];
+                client.read_exact(&mut body).unwrap();
+                assert!(length > 500_000);
+            };
+            let done = AtomicUsize::new(0);
+            thread::scope(|threads| {
+                let greedy: Vec<_> = (0..8).map(|_| ask(0)).collect();
+                for client in greedy {
+                    threads.spawn(|| {
+                        read(client);
+                        done.fetch_add(1, Ordering::SeqCst);
+                    });
+                }
+                // The first one of them has its turn now.
+                let start = Instant::now();
+                while network.hub.history.try_lock().is_ok() {
+                    assert!(start.elapsed() < Duration::from_secs(5));
+                }
+                let before = done.load(Ordering::SeqCst);
+                let other = ask(1);
+                let mut agent = 0;
+                while agent < 5 || done.load(Ordering::SeqCst) == before {
+                    assert!(start.elapsed() < Duration::from_secs(20));
+                    let sent = Instant::now();
+                    network.ingest();
+                    network.revoke("Third");
+                    assert!(sent.elapsed() < Duration::from_secs(1));
+                    agent += 1;
+                }
+                read(other);
+                // It waits for one read, but this side can see the end of another one late.
+                assert!(done.load(Ordering::SeqCst) <= before + 3);
+            });
+        });
+    }
+
+    #[test]
+    fn a_browser_that_is_revoked_while_it_waits_gets_no_history() {
+        Network::run(Duration::from_secs(3_600), |network| {
+            let id = "0".repeat(32);
+            let line = format!("GET /v1/history?device={id}&metric=cpu_usage&range=5m");
+            let history = network.hub.history.clone();
+            let another = network.runtime.block_on(history.lock_owned());
+            let clients = [0, 1].map(|viewer| {
+                let mut client = network.connect();
+                let request = network.request(&line, &network.viewers[viewer], "");
+                client.write_all(request.as_bytes()).unwrap();
+                client
+            });
+            // Both tokens are good, so both requests wait for the other read now.
+            let start = Instant::now();
+            while network.hub.queues.lock().unwrap().len() < 2 {
+                assert!(start.elapsed() < Duration::from_secs(5));
+                thread::sleep(Duration::from_millis(1));
+            }
+            network.revoke("First");
+            drop(another);
+            let status = clients.map(|mut client| {
+                let mut status = [0; 12];
+                client.read_exact(&mut status).unwrap();
+                String::from_utf8(status.into()).unwrap()
+            });
+            assert_eq!(status, ["HTTP/1.1 401", "HTTP/1.1 200"]);
+        });
+    }
+
+    /// SQLite alone writes the log from its beginning again only while nobody reads.
+    #[test]
+    fn the_log_of_the_database_stays_short_while_browsers_read() {
+        const LIMIT: u64 = 8 * 1024 * 1024;
+        let (db, history, file) = in_file();
+        let mut runtime = tokio::runtime::Builder::new_current_thread();
+        let runtime = runtime.enable_all().build().unwrap();
+        runtime.block_on(async {
+            let hub = Arc::new(Hub::new(db, history, || 0, |_| ()));
+            let store = async || {
+                let store = "CREATE TABLE IF NOT EXISTS many(x BLOB) STRICT;
+                             INSERT INTO many SELECT zeroblob(1000000)";
+                hub.with_db(|db| db.execute_batch(store)).await.unwrap();
+            };
+            let count = |db: &Connection| {
+                let count = "SELECT count(*) FROM many";
+                db.query_row(count, [], |row| row.get::<_, i64>(0)).unwrap()
+            };
+            store().await;
+            let ((go, wait), (at_work, is_at_work)) = (channel::<()>(), oneshot::channel());
+            let own = hub.clone();
+            let first = tokio::spawn(async move {
+                let read = move |db: &mut Connection| {
+                    let read = db.transaction().unwrap();
+                    count(&read);
+                    at_work.send(()).unwrap();
+                    wait.recv().unwrap();
+                };
+                own.with_history([1; 32], read).await
+            });
+            is_at_work.await.unwrap();
+            for _ in 0..10 {
+                store().await;
+            }
+            assert!(file.log_size() > LIMIT);
+            let own = hub.clone();
+            let shorten = tokio::spawn(async move { own.shorten_log().await });
+            yield_now().await;
+            // This one comes directly after the first one, but the log has its turn before.
+            let own = hub.clone();
+            let second = async move { own.with_history([2; 32], move |db| count(db)).await };
+            let second = tokio::spawn(second);
+            yield_now().await;
+            go.send(()).unwrap();
+            assert_eq!(second.await.unwrap(), 11);
+            assert_eq!(file.log_size(), 0);
+            first.await.unwrap();
+            shorten.await.unwrap();
+
+            // A short log stays. SQLite needs no new file for it.
+            store().await;
+            let short = file.log_size();
+            hub.shorten_log().await;
+            assert_eq!((file.log_size(), short > 0), (short, true));
+
+            // Another program makes a copy. The agents do not wait for its end.
+            let mut other = open(&file.0).unwrap();
+            let copy = other.transaction().unwrap();
+            count(&copy);
+            for _ in 0..10 {
+                store().await;
+            }
+            let start = Instant::now();
+            hub.shorten_log().await;
+            assert!(start.elapsed() < Duration::from_secs(2));
+            assert!(file.log_size() > LIMIT);
+            drop(copy);
+            hub.shorten_log().await;
+            assert_eq!(file.log_size(), 0);
+        });
     }
 
     /// Everything that comes until the hub ends the connection. Events can come all the time, so the

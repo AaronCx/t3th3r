@@ -1,6 +1,39 @@
 {
   "components": {
     "schemas": {
+      "Break": {
+        "description": "A time in which nobody measured the machine.",
+        "properties": {
+          "from_ms": {
+            "description": "The time of the last sample before it, or `from_ms` of the answer if it began earlier. For more than\n5 minutes only stored samples count, and the last one of them can be 20 seconds older. For a short\nbreak that is `missing` it can be wrong by up to 5 seconds.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "kind": {
+            "description": "`restarted`: the machine was started again. `stopped`: only its agent was. `paused`: somebody\npaused the agent. `asleep`: the machine slept. `missing`: it was awake and nobody measured it.\n`no_data`: nothing newer has arrived. The machine can be off, asleep or away, or it still has to\nsend the rest. If more than one is true, this is the first one in this order. A break that ends in\nthe last 10 seconds before the agent stops can have the kind `stopped` or `restarted` too.",
+            "type": "string"
+          },
+          "ms": {
+            "description": "The whole length, also of the part before `from_ms`.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "to_ms": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "kind",
+          "from_ms",
+          "to_ms",
+          "ms"
+        ],
+        "type": "object"
+      },
       "Device": {
         "properties": {
           "agent_version": {
@@ -233,6 +266,56 @@
         ],
         "type": "object"
       },
+      "History": {
+        "description": "The past of one machine, from `from_ms` to `to_ms`.",
+        "properties": {
+          "breaks": {
+            "description": "When nobody measured the machine, the oldest first. A break is longer than 5 seconds and at least\nhalf a step long. These are the newest 1,000 at most. The time before the first sample of a\nmachine is no break, but one that never sent a sample has `no_data` for the whole range. A break\nthat began more than 8 days ago is not in the list once the machine is back. Then the lines only\nbegin later.",
+            "items": {
+              "$ref": "#/components/schemas/Break"
+            },
+            "type": "array"
+          },
+          "device": {
+            "description": "The `id` of the machine.",
+            "type": "string"
+          },
+          "from_ms": {
+            "description": "The beginning of the first step. That can be up to one step before the range that was asked\nfor, and up to 10 seconds before it for the steps of one second.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "series": {
+            "description": "In the order of the metrics in the question, and then by GPU. A metric without a value in this\ntime has no series.",
+            "items": {
+              "$ref": "#/components/schemas/Series"
+            },
+            "type": "array"
+          },
+          "step_ms": {
+            "description": "The time between two points. With 1,000 a point is one sample. Where the hub missed some, it is the\nstored step of 10 seconds that has them. It is left out if a late request has put samples from before\nand after a break into it, or if somebody has set the clock of the hub by more than a minute since\nthen.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "to_ms": {
+            "description": "The clock of the hub, which is the end of the range.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "device",
+          "from_ms",
+          "to_ms",
+          "step_ms",
+          "series",
+          "breaks"
+        ],
+        "type": "object"
+      },
       "Machines": {
         "description": "How many machines are in each state.",
         "properties": {
@@ -378,6 +461,67 @@
         },
         "required": [
           "error"
+        ],
+        "type": "object"
+      },
+      "Series": {
+        "description": "One metric from one source. A metric with another source, unit or status has another series, which\nbegins where this one ends. They belong to one line in a chart only if it shows the difference.",
+        "properties": {
+          "gpu": {
+            "description": "The key of the GPU. It is null for a metric of the whole machine.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "metric": {
+            "description": "By the names of snapshot format 2, or `power` for what the machine draws.",
+            "type": "string"
+          },
+          "pieces": {
+            "description": "Lines without a hole. Never join two of them, because nobody measured the time between them.\n\nA point is `[seconds after from_ms, value, lowest, highest]`. Its time is the middle of its step, or of the part of the step before `to_ms`. If `step_ms` is 1,000, it is the time of the sample, and for a stored step the middle between its first and its last sample. The value is the average of all samples, and for a `level` the highest one. A point with only two numbers is one sample, or a sum of the watts of more than one part. Bytes, counts, levels and rpm are whole numbers. The others have at most two decimals.",
+            "items": {
+              "items": {
+                "items": {
+                  "format": "double",
+                  "type": "number"
+                },
+                "maxItems": 4,
+                "minItems": 2,
+                "type": "array"
+              },
+              "minItems": 1,
+              "type": "array"
+            },
+            "type": "array"
+          },
+          "scope": {
+            "description": "Only for `power`. It is the same for the whole answer. See `scope` of `Power`.",
+            "type": "string"
+          },
+          "sources": {
+            "description": "Only `power` can have more than one.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "status": {
+            "description": "`measured` or `estimated`.",
+            "type": "string"
+          },
+          "unit": {
+            "description": "See `unit` of `Metric`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "metric",
+          "gpu",
+          "sources",
+          "unit",
+          "status",
+          "pieces"
         ],
         "type": "object"
       },
@@ -596,6 +740,96 @@
           }
         },
         "summary": "One machine with its newest readings",
+        "tags": []
+      }
+    },
+    "/v1/history": {
+      "get": {
+        "description": "The lines of a chart, with a hole wherever nobody measured. For the last days they come from sums of\n10 seconds or 5 minutes, and for 5 minutes or less from single samples in the memory of the hub.\n\n- **`power` is what the machine draws,** like `power` in `/v1/devices`. It has one `scope` for the whole\n  answer, and only times in which every part of it has a value. If one GPU goes and another one comes\n  with another key, no time has both, so there is no `power` while the range contains the first one.\n- **The newest stored values are up to 20 seconds old.** So a line of more than 5 minutes ends that much\n  before `to_ms`, and `breaks` says nothing about it.\n- **After a time without the hub or the network** the agent sends what the hub missed. Ask again to\n  see it.\n- **The requests of one browser wait for each other.** Ask for the metrics of a machine in one request\n  instead of many.",
+        "operationId": "history",
+        "parameters": [
+          {
+            "description": "The `id` of the machine",
+            "example": "00000000000000000000000000000001",
+            "in": "query",
+            "name": "device",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "`power`, or a name from snapshot format 2 that changes with time, but not `uptime`. For a metric of the GPUs the answer has all GPUs. Use the parameter again for each metric, each one once. All of them together can have 32 series, and `power` counts as all the series of watts that it can come from",
+            "example": [
+              "cpu_usage"
+            ],
+            "in": "query",
+            "name": "metric",
+            "required": true,
+            "schema": {
+              "items": {
+                "type": "string"
+              },
+              "maxItems": 8,
+              "minItems": 1,
+              "type": "array"
+            }
+          },
+          {
+            "description": "How far back: a whole number with `m`, `h` or `d`, from `1m` to `7d`",
+            "example": "5m",
+            "in": "query",
+            "name": "range",
+            "required": true,
+            "schema": {
+              "pattern": "^[0-9]{1,5}[mhd]$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/History"
+                }
+              }
+            },
+            "description": "What is known about this time"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "A parameter is wrong, unknown or missing, or comes twice, or the answer has too many series"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "No token, or it is not valid"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "No paired machine has this ID"
+          }
+        },
+        "summary": "The past of one machine",
         "tags": []
       }
     },

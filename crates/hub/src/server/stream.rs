@@ -201,7 +201,7 @@ mod tests {
                 assert!(ms != BROKEN, "a fault");
                 ms
             };
-            let mut hub = Hub::new(in_memory(), boot_ms, |_| ());
+            let mut hub = Hub::new(in_memory(), in_memory(), boot_ms, |_| ());
             hub.step = STEP;
             Self {
                 runtime: runtime.enable_time().build().unwrap(),

@@ -9,12 +9,13 @@ use super::Hub;
 use super::connection::Line;
 use super::stream::Events;
 use crate::fleet::write_facts;
+use crate::history::{self, Question};
 use crate::ingest::store;
 use crate::pairing::{Pairing, hash, is_valid, node, pair, pair_viewer, viewer};
 use axum::Router;
 use axum::body::{Body, HttpBody};
 use axum::extract::rejection::PathRejection;
-use axum::extract::{Path, Request, State};
+use axum::extract::{Path, RawQuery, Request, State};
 use axum::http::StatusCode;
 use axum::http::header::{
     AUTHORIZATION, CACHE_CONTROL, CONNECTION, CONTENT_SECURITY_POLICY, CONTENT_TYPE, COOKIE, HOST,
@@ -31,7 +32,7 @@ use std::net::SocketAddr;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use t3th3r_proto::api::{Devices, OneDevice};
+use t3th3r_proto::api::{Devices, History, OneDevice};
 use t3th3r_proto::v2::{Ingest, PairRequest, Paired, Problem, ReadError, Stored, unix_ms};
 use tokio::time::timeout;
 
@@ -118,6 +119,7 @@ pub fn routes(caller: Caller) -> Router {
     let for_viewers = Router::new()
         .route("/v1/devices", get(devices))
         .route("/v1/devices/{id}", get(device))
+        .route("/v1/history", get(history))
         .route("/v1/stream", get(stream))
         .route("/v1/pair/viewer", post(pair_browser));
     let html = async || file("text/html", include_str!("page.html"));
@@ -316,6 +318,66 @@ async fn device(
     let device = devices.into_iter().find(|device| device.id == id);
     let device = device.ok_or(NOT_FOUND)?;
     Ok(json(StatusCode::OK, &OneDevice { now_ms, device }))
+}
+
+/// The past of one machine
+///
+/// The lines of a chart, with a hole wherever nobody measured. For the last days they come from sums of
+/// 10 seconds or 5 minutes, and for 5 minutes or less from single samples in the memory of the hub.
+///
+/// - **`power` is what the machine draws,** like `power` in `/v1/devices`. It has one `scope` for the whole
+///   answer, and only times in which every part of it has a value. If one GPU goes and another one comes
+///   with another key, no time has both, so there is no `power` while the range contains the first one.
+/// - **The newest stored values are up to 20 seconds old.** So a line of more than 5 minutes ends that much
+///   before `to_ms`, and `breaks` says nothing about it.
+/// - **After a time without the hub or the network** the agent sends what the hub missed. Ask again to
+///   see it.
+/// - **The requests of one browser wait for each other.** Ask for the metrics of a machine in one request
+///   instead of many.
+#[cfg_attr(test, utoipa::path(
+    get,
+    path = "/v1/history",
+    params(
+        ("device" = String, Query, description = "The `id` of the machine",
+            example = "00000000000000000000000000000001"),
+        ("metric" = Vec<String>, Query, min_items = 1, max_items = 8, example = json!(["cpu_usage"]),
+            description = "`power`, or a name from snapshot format 2 that changes with time, but not \
+                `uptime`. For a metric of the GPUs the answer has all GPUs. Use the parameter again for \
+                each metric, each one once. All of them together can have 32 series, and `power` counts \
+                as all the series of watts that it can come from"),
+        ("range" = String, Query, pattern = "^[0-9]{1,5}[mhd]$", example = "5m",
+            description = "How far back: a whole number with `m`, `h` or `d`, from `1m` to `7d`"),
+    ),
+    responses(
+        (status = 200, description = "What is known about this time", body = History),
+        (status = 400, description = "A parameter is wrong, unknown or missing, or comes twice, or the \
+            answer has too many series", body = Problem),
+        (status = 401, description = "No token, or it is not valid", body = Problem),
+        (status = 404, description = "No paired machine has this ID", body = Problem),
+    ),
+))]
+async fn history(
+    State(caller): State<Caller>,
+    RawQuery(query): RawQuery,
+    headers: HeaderMap,
+) -> Result<Response, Refusal> {
+    let token = viewer_token(&caller, &headers).await?;
+    let question = Question::read(&query.unwrap_or_default()).ok_or(BAD_REQUEST)?;
+    let Caller { hub, peer, .. } = caller;
+    let (own, queue) = (hub.clone(), hash(&token));
+    let read = move |db: &mut Connection| {
+        // It can have waited, so the token can be gone by now, and the time begins only here.
+        viewer(db, vec![token], peer.ip())?.ok_or(UNAUTHORIZED)?;
+        let latest = own.with_fleet(|fleet| {
+            let now = own.now();
+            fleet.latest(now, &question).map(|latest| (now, latest))
+        });
+        let (now, latest) = latest.ok_or(FAULT)?.ok_or(NOT_FOUND)?;
+        let history: History = history::read(db, now, &question, latest)?.ok_or(BAD_REQUEST)?;
+        // A long answer takes some time, and the network must not wait for it.
+        Ok(json(StatusCode::OK, &history))
+    };
+    hub.with_history(queue, read).await
 }
 
 /// All machines with their newest readings, again each second
@@ -544,7 +606,7 @@ mod tests {
             let mut test = Self {
                 runtime: runtime.unwrap(),
                 clock,
-                hub: Arc::new(Hub::new(in_memory(), boot_ms, log)),
+                hub: Arc::new(Hub::new(in_memory(), in_memory(), boot_ms, log)),
                 lines,
                 token: String::new(),
             };

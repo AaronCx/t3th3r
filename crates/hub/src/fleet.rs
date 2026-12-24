@@ -1,6 +1,7 @@
-//! What the hub knows about each machine right now. The readings are only in memory, and the
-//! hardware is also in the database. No function here reads a clock.
+//! What the hub knows about each machine right now, and its last 5 minutes. The readings are only in
+//! memory, and the hardware is also in the database. No function here reads a clock.
 
+use crate::history::{Key as SeriesKey, Latest, Question, Recent};
 use crate::ingest::{MAX_NUMBER, MAX_SERIES};
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
@@ -183,6 +184,23 @@ impl Fleet {
         self.machines.iter_mut().find(|one| one.known.node == node)
     }
 
+    /// What the answer to this question needs from here. None if no machine has this ID.
+    pub fn latest(&self, now: Now, question: &Question) -> Option<Latest> {
+        let mut machines = self.machines.iter();
+        let machine = machines.find(|one| one.known.id == question.device)?;
+        let newest = machine.newest.as_ref();
+        let recent = Some(&machine.recent).filter(|_| question.has_seconds());
+        let way = machine.way.as_ref().filter(|_| question.has_seconds());
+        Some(Latest {
+            node: machine.known.node,
+            is_online: newest.is_some_and(|newest| newest.age.is_current(now)),
+            first_ms: machine.recent.first(now),
+            began_ms: way.map(|way| now.unix_ms as i64 - now.boot_ms as i64 + way.fastest()),
+            samples: recent.map_or(Vec::new(), |recent| recent.samples(now)),
+            values: recent.map_or(Vec::new(), |recent| recent.values(now, &question.sources())),
+        })
+    }
+
     /// The answer for everybody who may read.
     pub fn devices(&self, now: Now) -> Devices {
         let is_new = now.since(self.awake) < PATIENCE_MS;
@@ -222,6 +240,7 @@ struct Machine {
     known: Known,
     hardware: Hardware,
     newest: Option<Sample>,
+    recent: Recent,
     way: Option<Way>,
     has_other_version: bool,
     /// When somebody last got the hardware for the database.
@@ -280,6 +299,7 @@ impl Machine {
             hardware: known.facts.as_ref().and_then(read).unwrap_or_default(),
             known,
             newest: None,
+            recent: Recent::default(),
             way: None,
             has_other_version: false,
             facts_given: None,
@@ -373,6 +393,13 @@ impl Machine {
             }
         }
 
+        // If the request is later than any can be, nobody knows when its sample was. A chart must not show
+        // it at a wrong time.
+        if late <= MAX_LATE_MS
+            && let Some(at_ms) = arrived.boot_ms.checked_sub(age.ms)
+        {
+            self.recent.add(at_ms, sample.values());
+        }
         self.hardware = hardware;
         self.newest = Some(sample);
         self.known.last_seen_ms = Some(arrived.unix_ms.saturating_sub(age.ms));
@@ -501,7 +528,7 @@ impl Sample {
             } else {
                 (before.and_then(|before| before.last), Some((metric, age)))
             };
-            if is_newest && is_power(entry.metric) && self.powers.len() < MAX_SERIES {
+            if is_newest && POWERS.contains(&entry.metric) && self.powers.len() < MAX_SERIES {
                 self.powers.insert(key.clone());
             }
             let reading = Reading {
@@ -514,26 +541,36 @@ impl Sample {
         hardware
     }
 
-    /// What the machine draws. The first line that fits is used, because each one contains the next.
-    /// It fits if this run had a value for it. So a failed reading never makes the watts smaller.
-    fn power(&self, now: Now) -> Option<Power> {
-        let of = |name| self.powers.iter().filter(move |key| key.1 == name);
-        let has = |name| of(name).next().is_some();
-        let (scope, parts): (_, Vec<_>) = if has(SYSTEM) {
-            ("machine", of(SYSTEM).collect())
-        } else if has(CHIP) {
-            ("chip", of(CHIP).collect())
-        } else {
-            let scope = match (has(PROCESSOR), has(BOARD)) {
-                (true, true) => "processor_and_gpus",
-                (true, false) => "processor",
-                _ => "gpus",
+    /// The values that this sample has for the history, each with how much older than it. A value from an
+    /// earlier sample, which stays after a failed read, is not in here.
+    fn values(&self) -> impl Iterator<Item = (SeriesKey, u64, f64)> {
+        let readings = self
+            .readings
+            .iter()
+            .filter(|(_, reading)| reading.is_newest);
+        readings.filter_map(|((gpu, name), reading)| {
+            let (metric, age) = reading.last.as_ref()?;
+            let key = SeriesKey {
+                metric: name,
+                gpu: gpu.clone(),
+                source: metric.source.clone(),
+                unit: metric.unit.clone(),
+                status: metric.status.clone(),
             };
-            (scope, of(PROCESSOR).chain(of(BOARD)).collect())
-        };
+            let value = metric.value.filter(|_| !WITHOUT_HISTORY.contains(name))?;
+            Some((key, age.ms - self.age.ms, real(value)))
+        })
+    }
+
+    /// What the machine draws. A scope counts if this run had a value for it. So a failed reading never
+    /// makes the watts smaller.
+    fn power(&self, now: Now) -> Option<Power> {
+        let has = |name: &str| self.powers.iter().any(|key| key.1 == name);
+        let (scope, metrics) = power_scope(has);
+        let parts = self.powers.iter().filter(|key| metrics.contains(&key.1));
         let part = |key: &Key| Sum::of(&self.readings.get(key)?.at(now)?);
         // One missing part is enough for no answer.
-        let parts: Option<Vec<_>> = parts.into_iter().map(part).collect();
+        let parts: Option<Vec<_>> = parts.map(part).collect();
         let sum = parts?.into_iter().reduce(Sum::plus)?;
         let is_estimated = sum.is_estimated || scope != "machine";
         Some(Power {
@@ -552,8 +589,23 @@ const CHIP: &str = "chip_power";
 const PROCESSOR: &str = "processor_power";
 const BOARD: &str = "board_power";
 
-fn is_power(metric: &str) -> bool {
-    [SYSTEM, CHIP, PROCESSOR, BOARD].contains(&metric)
+/// Everything that the watts of a machine can come from.
+pub(crate) const POWERS: [&str; 4] = [SYSTEM, CHIP, PROCESSOR, BOARD];
+
+/// What the watts of a machine contain, and the metrics to add for them. The first one that fits is
+/// used, because each one contains the next.
+pub(crate) fn power_scope(has: impl Fn(&str) -> bool) -> (&'static str, &'static [&'static str]) {
+    if has(SYSTEM) {
+        ("machine", &[SYSTEM])
+    } else if has(CHIP) {
+        ("chip", &[CHIP])
+    } else {
+        match (has(PROCESSOR), has(BOARD)) {
+            (true, true) => ("processor_and_gpus", &[PROCESSOR, BOARD]),
+            (true, false) => ("processor", &[PROCESSOR]),
+            _ => ("gpus", &[BOARD]),
+        }
+    }
 }
 
 /// How long the requests of a machine are on their way, compared with the fastest one. Each number
@@ -576,12 +628,18 @@ impl Way {
         }
     }
 
+    /// Where the boot clock of the machine began, by the one of the hub.
+    fn fastest(&self) -> i64 {
+        let [current, before] = self.lowest;
+        current.min(before)
+    }
+
     /// How much later than the fastest one this request is.
     fn late(&mut self, arrived: Now, sent_ms: u64) -> u64 {
         let number = arrived.boot_ms as i64 - sent_ms as i64;
         let (last, last_sent_ms) = mem::replace(&mut self.last, (number, sent_ms));
-        let [current, before] = self.lowest;
-        let late = (number - current.min(before)).max(0) as u64;
+        let late = (number - self.fastest()).max(0) as u64;
+        let [current, _] = self.lowest;
         if late > MAX_LATE_MS {
             // Its boot clock went back, so the machine itself has started again. It did that after it
             // sent the last request, which took a minute at most. Otherwise this is an older one.
@@ -727,7 +785,7 @@ fn is_high(metric: &str, value: Value, memory_total: Option<Value>) -> bool {
     }
 }
 
-fn real(value: Value) -> f64 {
+pub(crate) fn real(value: Value) -> f64 {
     match value {
         Value::Whole(value) => value as f64,
         Value::Real(value) => value,
@@ -735,7 +793,7 @@ fn real(value: Value) -> f64 {
 }
 
 /// With two decimals at most.
-fn rounded(value: Value) -> Value {
+pub(crate) fn rounded(value: Value) -> Value {
     match value {
         Value::Whole(value) => Value::Whole(value),
         Value::Real(value) => Value::Real((value * 100.0).round() / 100.0),
@@ -779,7 +837,7 @@ fn fact<T: Display>(fact: &Option<v2::Fact<T>>) -> Option<Fact> {
     })
 }
 
-fn word(text: impl Display) -> Word {
+pub(crate) fn word(text: impl Display) -> Word {
     cut(&text.to_string(), MAX_WORD).into()
 }
 

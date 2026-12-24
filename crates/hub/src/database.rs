@@ -2,12 +2,18 @@
 
 pub use rusqlite::Connection;
 use rusqlite::{OpenFlags, OptionalExtension, TransactionBehavior};
+use std::fs;
 use std::path::Path;
 use std::time::Duration;
 
 /// Step 1 makes version 1 out of an empty file, step 2 makes version 2, and so on. Never change a
 /// step that was in use.
 const STEPS: [&str; 2] = [include_str!("schema-1.sql"), include_str!("schema-2.sql")];
+
+/// So long a command waits for another connection.
+const PATIENCE: Duration = Duration::from_secs(5);
+/// Twice the size that the log of SQLite has while nobody reads the history.
+const MAX_LOG: u64 = 8 * 1024 * 1024;
 
 #[derive(Debug)]
 pub enum OpenError {
@@ -54,11 +60,38 @@ pub fn open(file: &Path) -> Result<Connection, OpenError> {
     }
 }
 
+/// A second connection to the database of the hub, for the history. It can only read. The log of SQLite
+/// lets it read while the first one writes, and neither waits for the other.
+pub(crate) fn reader(db: &Connection) -> rusqlite::Result<Connection> {
+    let file = Path::new(db.path().unwrap_or_default());
+    if file.as_os_str().is_empty() {
+        return Err(rusqlite::Error::InvalidPath(file.into()));
+    }
+    let reader = connect(file)?;
+    reader.pragma_update(None, "query_only", true)?;
+    Ok(reader)
+}
+
+/// Empties the log of SQLite if it is too large. SQLite writes it from its beginning again only if nobody
+/// reads at that moment, and long answers one after the other leave no such moment. So the caller makes
+/// sure that nobody reads the history now.
+pub(crate) fn shorten_log(db: &Connection) -> rusqlite::Result<()> {
+    let log = format!("{}-wal", db.path().unwrap_or_default());
+    if fs::metadata(log).map_or(0, |log| log.len()) <= MAX_LOG {
+        return Ok(());
+    }
+    // Another program can read too, for example to make a copy. The agents must not wait for it.
+    db.busy_timeout(Duration::ZERO)?;
+    let done = db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
+    db.busy_timeout(PATIENCE)?;
+    done
+}
+
 fn connect(file: &Path) -> rusqlite::Result<Connection> {
     // Without the flag that creates a file, no command can leave an empty database behind.
     let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     let db = Connection::open_with_flags(file, flags)?;
-    db.busy_timeout(Duration::from_secs(5))?;
+    db.busy_timeout(PATIENCE)?;
     // An agent forgets a bucket after the answer of the hub, so it must be on the disk by then.
     db.pragma_update(None, "synchronous", "FULL")?;
     // On a Mac only this reaches the disk itself. The other systems ignore it.
@@ -115,6 +148,44 @@ pub(crate) fn in_memory() -> Connection {
     db
 }
 
+/// A database in a file, with the two connections of the hub. The last part deletes the file, so it must
+/// live longer than the others.
+#[cfg(test)]
+pub(crate) fn in_file() -> (Connection, Connection, TestFile) {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static NUMBER: AtomicU32 = AtomicU32::new(0);
+    let number = NUMBER.fetch_add(1, Ordering::Relaxed);
+    // A name that is hard to quote.
+    let name = format!("t3th3r & 'hub' {} {number}.db", std::process::id());
+    let file = TestFile(std::env::temp_dir().join(name));
+    fs::File::create(&file.0).unwrap();
+    let db = open_and_migrate(&file.0).unwrap();
+    // Only for the speed of the tests.
+    db.pragma_update(None, "synchronous", "OFF").unwrap();
+    let reader = reader(&db).unwrap();
+    (db, reader, file)
+}
+
+#[cfg(test)]
+pub(crate) struct TestFile(pub(crate) std::path::PathBuf);
+
+#[cfg(test)]
+impl TestFile {
+    pub(crate) fn log_size(&self) -> u64 {
+        let log = format!("{}-wal", self.0.display());
+        fs::metadata(log).unwrap().len()
+    }
+}
+
+#[cfg(test)]
+impl Drop for TestFile {
+    fn drop(&mut self) {
+        for end in ["", "-wal", "-shm"] {
+            let _ = fs::remove_file(format!("{}{end}", self.0.display()));
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -122,6 +193,22 @@ mod tests {
     fn tables(db: &Connection) -> i64 {
         let query = "SELECT count(*) FROM sqlite_schema WHERE type = 'table'";
         db.query_row(query, [], |row| row.get(0)).unwrap()
+    }
+
+    #[test]
+    fn the_connection_for_the_history_only_reads() {
+        let (db, reader, _file) = in_file();
+        // It reads what the other one has just stored, also while that one stores more.
+        set_port(&db, 7).unwrap();
+        db.execute_batch("BEGIN IMMEDIATE; DELETE FROM settings;")
+            .unwrap();
+        assert_eq!(port(&reader).unwrap(), Some(7));
+        db.execute_batch("COMMIT").unwrap();
+        assert_eq!(port(&reader).unwrap(), None);
+        assert!(set_port(&reader, 8).is_err());
+        assert_eq!(port(&db).unwrap(), None);
+        // A database without a file has no second connection.
+        assert!(super::reader(&in_memory()).is_err());
     }
 
     #[test]

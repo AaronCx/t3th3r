@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use t3th3r_hub::database::{self, open, open_and_migrate};
 use t3th3r_hub::pairing::{Role, names, new_code, new_viewer_code, revoke};
 use t3th3r_hub::server::{Listen, StartError, run, serve};
+use t3th3r_proto::api::History;
 use t3th3r_proto::v2::unix_ms;
 use tokio::sync::oneshot;
 
@@ -1042,7 +1043,17 @@ fn only_a_browser_that_is_paired_can_read() {
     let check = |what: &str, headers: &str| {
         for path in BOTH {
             let one = format!("/devices/{FIRST}");
-            for rest in ["/devices", "/devices/unknown", &one, "/stream"] {
+            let past = format!("/history?device={FIRST}&metric=cpu_usage&range=5m");
+            let paths = [
+                "/devices",
+                "/devices/unknown",
+                &one,
+                "/stream",
+                &past,
+                "/history",
+                "/history?device=unknown&metric=cpu_usage&range=5m",
+            ];
+            for rest in paths {
                 let head = format!("GET {path}{rest}\nHost: HOST\n{headers}");
                 let reply = hub.ask(&head, b"");
                 assert_eq!(reply.status, 401, "{what} {path}{rest}");
@@ -1089,6 +1100,98 @@ fn only_a_browser_that_is_paired_can_read() {
     assert_eq!(client.reply().unwrap().error(), "401 unauthorized");
     check("revoked", &cookie(&token));
     check("revoked", &bearer(&token));
+}
+
+#[test]
+fn a_browser_reads_the_history() {
+    let hub = Hub::start("history");
+    let machine = hub.token(FIRST, "First");
+    hub.token(SECOND, "Second");
+    let ways = [cookie(&hub.viewer("Browser")), bearer(&hub.viewer("Tool"))];
+    let ask = |query: &str| {
+        let replies = BOTH.map(|path| {
+            ways.each_ref().map(|way| {
+                let head = format!("GET {path}/history{query}\nHost: HOST\n{way}");
+                hub.ask(&head, b"")
+            })
+        });
+        let [first, others @ ..] = replies.as_flattened() else {
+            panic!("there are four");
+        };
+        let without = |head: &[String]| -> Vec<_> {
+            let head = head.iter();
+            head.filter(|line| !line.starts_with("content-length"))
+                .cloned()
+                .collect()
+        };
+        assert!(others.iter().all(|one| one.status == first.status));
+        assert_eq!(
+            without(&first.head),
+            [
+                "content-type: application/json",
+                "cache-control: no-store",
+                "x-content-type-options: nosniff",
+                "cross-origin-resource-policy: same-origin",
+                "content-security-policy: frame-ancestors 'none'",
+            ]
+        );
+        let is_same = |one: &Reply| without(&one.head) == without(&first.head);
+        assert!(others.iter().all(is_same));
+        replies
+            .into_iter()
+            .next()
+            .unwrap()
+            .into_iter()
+            .next()
+            .unwrap()
+    };
+    let good = format!("?device={FIRST}&metric=memory_used&metric=cpu_usage&range=1h");
+    let empty = ask(&good).json();
+    assert_eq!(empty["series"], json!([]));
+    assert_eq!(empty["breaks"][0]["kind"], "no_data");
+
+    // Its buckets are there at once.
+    assert_eq!(hub.ingest(&machine, EXAMPLE).status, 200);
+    let answer = ask(&good).json();
+    let history: History = serde_json::from_value(answer.clone()).unwrap();
+    assert_eq!(json!(history), answer);
+    assert_eq!((&*history.device, history.step_ms), (FIRST, 10_000));
+    assert!(history.to_ms.abs_diff(unix_ms()) < 60_000);
+    let metrics: Vec<_> = history.series.iter().map(|one| &*one.metric).collect();
+    assert_eq!(metrics, ["memory_used", "cpu_usage"]);
+    let kinds: Vec<_> = history.breaks.iter().map(|one| &*one.kind).collect();
+    assert_eq!(kinds, ["paused", "asleep"]);
+    let power = ask(&format!("?device={FIRST}&metric=power&range=7d")).json();
+    assert_eq!(power["step_ms"], 900_000);
+
+    for bad in [
+        "".into(),
+        "?".into(),
+        format!("?device={FIRST}"),
+        format!("{good}&metric=cpu_usage"),
+        format!("{good}&"),
+        format!("?device={FIRST}&metric=unknown&range=5m"),
+        format!("?device={FIRST}&metric=cpu_usage&range=8d"),
+        format!("?device={FIRST}&metric=cpu_usage&range=%FF"),
+        // Also for a machine that nobody knows.
+        "?device=unknown&metric=cpu_usage&range=0m".into(),
+    ] {
+        assert_eq!(ask(&bad).error(), "400 bad_request", "{bad}");
+    }
+    let unknown = format!("?device={}&metric=cpu_usage&range=5m", "3".repeat(32));
+    assert_eq!(ask(&unknown).error(), "404 not_found");
+    for path in BOTH {
+        let head = format!("POST {path}/history{good}\nHost: HOST\n{}", ways[0]);
+        assert_eq!(hub.ask(&head, b"").error(), "405 wrong_method");
+    }
+
+    // A revoked machine is unknown, also if its rows are still there.
+    assert_eq!(revoke(&hub.folder.db(), "First"), Ok(Some(Role::Machine)));
+    // Only one request at a time, because the hub can notice it between two of the four.
+    let head = format!("GET /v1/history{good}\nHost: HOST\n{}", ways[1]);
+    eventually(|| (hub.ask(&head, b"").status == 404).then_some(()));
+    assert_eq!(ask(&good).error(), "404 not_found");
+    assert_ne!(hub.rows("SELECT count(*) FROM p10"), ["0"]);
 }
 
 #[test]
