@@ -137,11 +137,18 @@ pub mod tests {
         pub fn new(test: &str) -> Self {
             // Two tests with the same name can run at the same time.
             static HOMES: AtomicUsize = AtomicUsize::new(0);
-            let number = HOMES.fetch_add(1, SeqCst);
-            let name = format!("t3th3r & {test} {} {number}", std::process::id());
-            let home = Self(std::env::temp_dir().join(name));
-            fs::create_dir_all(&home.0).unwrap();
-            home
+            loop {
+                let number = HOMES.fetch_add(1, SeqCst);
+                let name = format!("t3th3r & {test} {} {number}", std::process::id());
+                let home = std::env::temp_dir().join(name);
+                match fs::create_dir(&home) {
+                    Ok(()) => return Self(home),
+                    // Windows cannot delete a folder with an open file, and it soon gives a new process
+                    // the number of an old one. So this can be the folder of an earlier run.
+                    Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
+                    Err(error) => panic!("{error}"),
+                }
+            }
         }
 
         pub fn files(&self) -> Files {
