@@ -123,7 +123,7 @@ const NEW_CODE = {
 export const QUESTION: Said = {
   title: 'Pair this browser with the hub?',
   text: 'It can then read the names, the hardware, the newest readings and the last 7 days of all your machines, '
-    + 'and your price of electricity.',
+    + 'the names of the programs that use the most there, and your price of electricity.',
 };
 export const ANSWERLESS: Said = {
   title: 'The hub does not answer.',

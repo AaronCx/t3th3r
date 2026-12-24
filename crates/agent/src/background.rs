@@ -20,7 +20,7 @@ use files::{Files, create_folder, private_file};
 use job::{Native, User};
 use log::Log;
 use sender::Sending;
-use std::fs::{File, OpenOptions, TryLockError};
+use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io;
 use std::process;
 use std::time::{Duration, Instant};
@@ -116,8 +116,11 @@ fn sample(
         || (),
         (now, wait),
         || files.pause.exists(),
-        // The background agent does not list programs yet.
-        || None,
+        // Names leave this machine only if there is surely no such file, and also no link to a missing one.
+        || {
+            let found = fs::symlink_metadata(&files.no_programs);
+            Some(found.is_err_and(|error| error.kind() == io::ErrorKind::NotFound))
+        },
         |event| {
             match event {
                 Event::Started { run_id } => {
@@ -164,7 +167,10 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
     use std::thread;
-    use t3th3r_proto::v2::{Clocks, Collected, Ingest, Platform};
+    use t3th3r_proto::v2::{
+        Clocks, Collected, Ingest, Moment, Pass, Platform, Process, ProgramList, Programs, Scope,
+        Source,
+    };
 
     #[test]
     fn a_held_lock_is_seen_from_outside_and_ends_with_the_file() {
@@ -192,14 +198,21 @@ mod tests {
         }
     }
 
+    /// The name of the only program that `Fake` can list.
+    const PROGRAM: &str = "Markerword";
+
     /// A collector without readings. Only the loop moves its clock.
-    #[derive(Clone, Default)]
+    #[derive(Default)]
     struct Fake {
         now_ms: Arc<AtomicU64>,
         slept_ms: Arc<AtomicU64>,
         /// The clocks fail at this time. Nothing else ends the loop.
         end_ms: u64,
         collected_ms: Vec<u64>,
+        /// The real rules for the list of the programs. Without them there is none, as on Linux.
+        programs: Option<ProgramList>,
+        /// When it read the processes.
+        read_ms: Vec<u64>,
     }
 
     impl Collector for Fake {
@@ -217,14 +230,45 @@ mod tests {
             self.collected_ms.push(self.now_ms.load(SeqCst));
             Collected::default()
         }
+
+        fn programs(&mut self, now: Moment, wanted: bool) -> Option<Programs> {
+            let list = self.programs.as_mut()?;
+            // The real wall clock does not follow the invented ones.
+            let unix_ms = 1_800_000_000_000 + now.clocks.boot_ms;
+            let read = || {
+                self.read_ms.push(now.clocks.awake_ms);
+                Some(Pass {
+                    processes: vec![Process {
+                        number: 1,
+                        start: 1,
+                        name: Some(PROGRAM.into()),
+                        cpu_time: Duration::ZERO,
+                        memory_bytes: 1,
+                    }],
+                    took: Duration::ZERO,
+                    logical_cpus: 1,
+                })
+            };
+            Some(list.sample(Moment { unix_ms, ..now }, wanted, read))
+        }
     }
 
     impl Fake {
+        fn with_programs(end_ms: u64) -> Self {
+            Self {
+                end_ms,
+                programs: Some(ProgramList::new(Source::MACOS_LIBPROC, Scope::ACCOUNT)),
+                ..Self::default()
+            }
+        }
+
         /// Samples until the clocks fail. `at` hears each new time before the loop goes on.
         fn run(&mut self, files: &Files, at: impl Fn(u64)) -> Result<(), &'static str> {
             let clock = Self {
+                now_ms: self.now_ms.clone(),
+                slept_ms: self.slept_ms.clone(),
                 end_ms: u64::MAX,
-                ..self.clone()
+                ..Self::default()
             };
             let log = Log::new(&files.log);
             let sending = Sending::start(files.token.clone(), log.clone(), || sender::Native {
@@ -294,10 +338,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_paired_agent_sends_each_sample_and_the_last_bucket_before_a_pause() {
-        let home = TestHome::new("sends");
-        let files = home.files();
+    /// An invented hub that stores everything, with which the agent is paired.
+    fn paired_hub(files: &Files) -> FakeHub {
         create_folder(&files.data).unwrap();
         let hub = FakeHub::start(|_| Answer::Bytes(answer(200, r#"{"rejected":0}"#)));
         let pairing = Pairing {
@@ -307,14 +349,23 @@ mod tests {
         };
         let file = Replacement::new(&files.token).unwrap();
         pairing.write(file).unwrap();
-        // The time stands still until so many requests are there.
-        let arrive = |count| {
-            let start = Instant::now();
-            while hub.requests().len() < count {
-                assert!(start.elapsed() < Duration::from_secs(20), "it never came");
-                thread::sleep(Duration::from_millis(1));
-            }
-        };
+        hub
+    }
+
+    /// Waits until so many requests are there. Until then the invented time stands still.
+    fn arrive(hub: &FakeHub, count: usize) {
+        let start = Instant::now();
+        while hub.requests().len() < count {
+            assert!(start.elapsed() < Duration::from_secs(20), "it never came");
+            thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    #[test]
+    fn a_paired_agent_sends_each_sample_and_the_last_bucket_before_a_pause() {
+        let home = TestHome::new("sends");
+        let files = home.files();
+        let hub = paired_hub(&files);
         let mut collector = Fake {
             end_ms: 13_000,
             ..Fake::default()
@@ -322,7 +373,7 @@ mod tests {
         // The samples come at 1 to 4, 9 and 10 seconds, and the pauses begin at 5 and 11. The end
         // of a pause needs the clocks. Each second has one request.
         let result = collector.run(&files, |now_ms| {
-            arrive(now_ms as usize / 1_000 - 1);
+            arrive(&hub, now_ms as usize / 1_000 - 1);
             match now_ms {
                 5_000 | 11_000 => fs::write(&files.pause, "").unwrap(),
                 9_000 | 13_000 => fs::remove_file(&files.pause).unwrap(),
@@ -360,6 +411,121 @@ mod tests {
                 "error Could not read the system clocks.",
             ]
         );
+    }
+
+    #[test]
+    fn a_file_stops_the_names_of_programs_and_no_pause_has_them() {
+        let home = TestHome::new("programs");
+        let files = home.files();
+        let hub = paired_hub(&files);
+        let mut collector = Fake::with_programs(22_000);
+        fs::write(&files.no_programs, "").unwrap();
+        let result = collector.run(&files, |now_ms| {
+            arrive(&hub, now_ms as usize / 1_000 - 1);
+            match now_ms {
+                // In the second pause somebody creates it.
+                7_000 | 16_000 => fs::write(&files.no_programs, "").unwrap(),
+                3_000 | 9_000 | 20_000 => fs::remove_file(&files.no_programs).unwrap(),
+                _ => {}
+            }
+            match now_ms {
+                11_000 | 15_000 => fs::write(&files.pause, "").unwrap(),
+                13_000 | 18_000 => fs::remove_file(&files.pause).unwrap(),
+                _ => {}
+            }
+        });
+        assert_eq!(result, Err("Could not read the system clocks."));
+        let requests = hub.requests();
+        let said = requests.iter().map(|request| {
+            let (ingest, _) = Ingest::read(&request.body).unwrap();
+            let said = match ingest.live.programs {
+                None => "nothing".into(),
+                Some(Programs::Measured { .. }) => "a list".into(),
+                Some(Programs::Unavailable { reason, .. }) => reason.to_string(),
+            };
+            let body = str::from_utf8(&request.body).unwrap();
+            assert_eq!(body.contains(PROGRAM), said == "a list");
+            assert_eq!(ingest.paused, said == "nothing");
+            said
+        });
+        let expected = [
+            (2, "switched_off"),
+            (1, "no_window"),
+            (3, "a list"),
+            (2, "switched_off"),
+            (1, "no_window"),
+            (1, "a list"),
+            (2, "nothing"),
+            // The pause was short, so the list goes on.
+            (2, "a list"),
+            (3, "nothing"),
+            (2, "switched_off"),
+            (1, "no_window"),
+            (1, "a list"),
+        ];
+        let expected = expected.map(|(count, said)| vec![said; count]).concat();
+        assert_eq!(said.collect::<Vec<_>>(), expected);
+        // While nobody wants a list, the agent looks at no process.
+        let seconds = [3, 4, 9, 10, 20, 21];
+        assert_eq!(collector.read_ms, seconds.map(|second| second * 1_000));
+
+        // The name was in both lists, and it is in no file.
+        let (mut folders, mut searched) = (vec![home.0.clone()], Vec::new());
+        while let Some(folder) = folders.pop() {
+            for entry in fs::read_dir(folder).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    folders.push(path);
+                    continue;
+                }
+                let text = String::from_utf8_lossy(&fs::read(&path).unwrap()).into_owned();
+                assert!(!text.contains(PROGRAM), "{path:?}");
+                searched.push(path);
+            }
+        }
+        assert!(searched.contains(&files.log) && searched.contains(&files.token));
+    }
+
+    /// The target of the link can be on a disk that is away.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_to_a_missing_file_stops_the_names_too() {
+        let home = TestHome::new("link");
+        let files = home.files();
+        create_folder(&files.data).unwrap();
+        std::os::unix::fs::symlink(home.0.join("missing"), &files.no_programs).unwrap();
+        let mut collector = Fake::with_programs(4_000);
+        let result = collector.run(&files, |now_ms| {
+            if now_ms == 2_000 {
+                fs::remove_file(&files.no_programs).unwrap();
+            }
+        });
+        assert_eq!(result, Err("Could not read the system clocks."));
+        assert_eq!(collector.read_ms, [2_000, 3_000]);
+    }
+
+    /// The agent sends names only if the file is surely not there. For root this test fails, because root
+    /// can read every folder.
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_that_cannot_be_read_stops_the_names_too() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = TestHome::new("closed");
+        let files = home.files();
+        create_folder(&files.data).unwrap();
+        let mut collector = Fake::with_programs(12_000);
+        let rights = |mode| {
+            let rights = fs::Permissions::from_mode(mode);
+            fs::set_permissions(&files.data, rights).unwrap();
+        };
+        let result = collector.run(&files, |now_ms| match now_ms {
+            3_000 => rights(0o000),
+            10_000 => rights(0o700),
+            _ => {}
+        });
+        assert_eq!(result, Err("Could not read the system clocks."));
+        let seconds = [0, 1, 10, 11];
+        assert_eq!(collector.read_ms, seconds.map(|second| second * 1_000));
     }
 
     #[test]

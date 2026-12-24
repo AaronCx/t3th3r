@@ -1,6 +1,6 @@
 # T3TH3R
 
-T3TH3R is an [MIT-licensed](LICENSE), local-first fleet monitor for people running models on their own machines. **The current build is a read-only Rust agent for one machine.** It prints hardware readings as JSON on macOS and Windows. It can also [run in the background](#run-it-in-the-background) all the time. If you [pair it with a hub](#pair-a-machine), it sends its readings there, and [the hub](#the-hub) stores the history of several machines. [A paired browser](#pair-a-browser) shows [the newest readings of all machines](#the-page) live. **The rest of the dashboard is not there yet.** An agent without a hub uses no network, and no agent needs elevated privileges.
+T3TH3R is an [MIT-licensed](LICENSE), local-first fleet monitor for people running models on their own machines. **The current build is a read-only Rust agent for one machine.** It prints hardware readings as JSON on macOS and Windows. It can also [run in the background](#run-it-in-the-background) all the time. If you [pair it with a hub](#pair-a-machine), it sends its readings there, and [the hub](#the-hub) stores the history of several machines. **On Apple Silicon it also sends [the names of the programs](#programs-on-apple-silicon) that use the most,** unless you [stop that](#send-no-names-of-programs). [A paired browser](#pair-a-browser) shows [the newest readings of all machines](#the-page) live. **The rest of the dashboard is not there yet.** An agent without a hub uses no network, and no agent needs elevated privileges.
 
 | Reading | macOS | Windows |
 | --- | --- | --- |
@@ -11,7 +11,7 @@ T3TH3R is an [MIT-licensed](LICENSE), local-first fleet monitor for people runni
 | Power in watts | The whole Mac and the GPU (estimated), on Apple Silicon. CPU, Neural Engine and the whole chip (all estimated), on base M1 to M4 with macOS 27 | Each NVIDIA GPU, with a current driver. Processor package and its cores (both estimated), where Windows offers the counters |
 | Heat and fans | Thermal state. System fan speed, on Apple Silicon. Hottest CPU or GPU die sensor, on base M1 to M4 | For each GPU: main temperature and main fan speed, on supported WDDM hardware |
 | Uptime | Yes | Yes |
-| Programs | Only [with `--programs`](#programs-on-apple-silicon): the names, CPU usage and memory of the five that use the most of each, on Apple Silicon | No |
+| Programs | [The names](#programs-on-apple-silicon), CPU usage and memory of the five that use the most of each, on Apple Silicon. You can [stop that](#send-no-names-of-programs) | Not yet |
 
 On Linux the agent runs and prints a snapshot, but there are no readings in it yet.
 
@@ -56,13 +56,13 @@ The first read only begins the windows, so the first output comes about one seco
 
 Sources that take long to open stay open for the whole run. If one fails in three samples in a row, the agent closes it and opens it again. It waits at least a minute between two openings, then twice as long each time, up to one hour. So a counter that is missing right after sign-in can still appear later. A read that only takes too long, because every processor is busy, does not count as a failure. Opening again needs much more computing than a read, so on a busy computer it could cost several samples.
 
-With `--once` and `--count` the agent stores and sends nothing. The background agent keeps [a small log](#the-log) without readings, and it sends snapshots only to [the hub that you paired it with](#what-an-agent-sends). **A snapshot names your hardware:** the model of the computer, the processor and the GPUs, the system version and, on Windows, the PCI address of each GPU. It has no computer name, account, serial number, process list or network data. **Only if you ask with `--programs` does it also have [names of programs](#programs-on-apple-silicon).** Its `run_id` is random and new at every start. The clocks still show when the machine was last started, so outputs of the same machine can be matched. Readings and timestamps can still reveal patterns of activity. Keep any redirected output private.
+With `--once` and `--count` the agent stores and sends nothing. The background agent keeps [a small log](#the-log) without readings, and it sends snapshots only to [the hub that you paired it with](#what-an-agent-sends). **A snapshot names your hardware:** the model of the computer, the processor and the GPUs, the system version and, on Windows, the PCI address of each GPU. It has no computer name, account, serial number or network data. **What a paired agent sends also has [the names of up to ten programs](#programs-on-apple-silicon) with their CPU usage and memory:** five by CPU and five by memory. It has no arguments, paths, window titles or names of documents. You can [stop these names](#send-no-names-of-programs). So far only a Mac with Apple Silicon sends them. With `--once` and `--count` they are there only if you ask with `--programs`. The `run_id` of a snapshot is random and new at every start. The clocks still show when the machine was last started, so outputs of the same machine can be matched. Readings and timestamps can still reveal patterns of activity. Keep any redirected output private.
 
 ## Run it in the background
 
 `agent install` sets up the agent on a Mac or a Windows PC, so that it runs all the time. It starts when you sign in. If it ends, the system starts it again, within about 10 seconds on a Mac and within about a minute on Windows.
 
-The background agent takes one sample each second. After you [pair it with a hub](#pair-a-machine), it sends the samples there. The hub stores them and shows them on [its page](#the-page). Without a hub it holds only the newest sample and the sums of the last 10 seconds in memory, writes no reading to the disk and sends nothing.
+The background agent takes one sample each second. After you [pair it with a hub](#pair-a-machine), it sends the samples there. The hub stores them and shows them on [its page](#the-page). Without a hub it holds only the newest sample, the sums of the last 10 seconds and, on Apple Silicon, the names and counters of the running programs in memory, writes no reading to the disk and sends nothing.
 
 ### Install and uninstall
 
@@ -106,6 +106,7 @@ If you no longer have the source checkout, run the installed program from the ta
 | --- | --- |
 | `agent.lock` | An empty file that makes sure that only one agent takes samples. Do not delete it while an agent runs. |
 | `agent.node` | Only after pairing: a random ID, by which the hub knows this machine again. If you delete it, the hub takes the machine for a new one after the next pairing. |
+| `agent.no-programs` | Only if you create it: the agent then [sends no names of programs](#send-no-names-of-programs). |
 | `agent.token` | Only after pairing: the address of the hub, the address that this machine had when it paired, and the token. **Keep it private.** On a Mac only your account can read it. |
 
 ### The log
@@ -114,7 +115,7 @@ The log has at most two files of 1 MB each: `agent.log` and the older `agent.old
 
 - **It holds:** when the agent started, its version, a random ID and its process number, pauses and errors. After the first minute and then every 10 minutes awake, a `timing` line says how regular the samples were, how long the computer slept, and which readings were missing how often and why.
 - **After pairing it also holds** lines that begin with `hub`: when the hub took something for the first time and again after a failure (`connected`), why it did not (`failed`, only after 10 seconds, and once for each reason until the hub answers or you pair again), and how many steps of 10 seconds were lost in a long outage (`dropped`) or refused by the hub (`rejected`). These two numbers can be a little too high, because a step can count although the hub has stored it. `waiting` is the number of steps that the hub does not have yet.
-- **It does not hold:** readings, names of hardware or people, paths, addresses, codes or tokens.
+- **It does not hold:** readings, names of programs, hardware or people, paths, addresses, codes or tokens.
 - **It can still show when the computer was in use.** Keep that in mind before you share it.
 
 ### Pause
@@ -135,7 +136,22 @@ Remove-Item "$env:LOCALAPPDATA\T3TH3R\agent.pause"
 
 The first line of each pair begins the pause, and the second ends it. The log then says `paused` and `resumed`. After a pause of more than 10 seconds the first sample has no rates. `--once` and `--count` ignore this file.
 
-**A paired agent sends one message each second also in a pause,** with its last snapshot from before the pause and the word that it is paused. It reads nothing new for that. So the hub shows the machine as `paused` and not as offline. The last step before the pause goes out with these messages too, and so do steps that still wait because the hub was away. The machine is `online` again with its first new sample. In a pause before its first sample the agent sends nothing. So if you restart it in a pause, the hub shows the machine as offline until the pause ends.
+**A paired agent sends one message each second also in a pause,** with its last snapshot from before the pause, but without the names of programs, and with the word that it is paused. It reads nothing new for that. So the hub shows the machine as `paused` and not as offline. The last step before the pause goes out with these messages too, and so do steps that still wait because the hub was away. The machine is `online` again with its first new sample. In a pause before its first sample the agent sends nothing. So if you restart it in a pause, the hub shows the machine as offline until the pause ends.
+
+### Send no names of programs
+
+A paired agent on a Mac with Apple Silicon sends [the names of up to ten programs](#programs-on-apple-silicon) with its readings. **Every paired browser sees these names, for all machines. The name of a program can tell something about you.** If a machine should not send any, create an empty file with the name `agent.no-programs` in its data folder:
+
+```sh
+touch ~/Library/"Application Support"/T3TH3R/agent.no-programs
+rm ~/Library/"Application Support"/T3TH3R/agent.no-programs
+```
+
+The first line stops the names with the next sample. After the second one they are back within about two samples. Neither needs a restart. While the file is there, the agent looks at no process, and the hub gets only the reason `switched_off`. If the agent cannot find out whether the file is there, it sends no names either. `agent uninstall` leaves the file, so it also counts after a new install. `--once` and `--count` ignore it.
+
+**To send no name at all, create the file before you pair the machine.** The data folder is there after [`agent install`](#install-and-uninstall), and an agent that is not paired sends nothing. If the machine is already paired and its agent is from a build that sent no names, create the file before you update it. Otherwise it begins to send them after the update, and browsers that you paired before see them too.
+
+**On Windows there is nothing to stop yet,** because the agent lists no programs there.
 
 ### Limits
 
@@ -177,7 +193,7 @@ The hub is the same program in another role. It runs on one computer and keeps t
 | `t3th3r hub pair --may-sleep` | The same for a machine that you often turn off or let sleep. It makes [no alert](#the-alerts) when it is silent. |
 | `t3th3r agent pair URL CODE` | Runs on the machine that you want to add. See [Pair a machine](#pair-a-machine). |
 | `t3th3r hub pair --viewer [NAME]` | Prints a link for one browser, with a code of the same kind. See [Pair a browser](#pair-a-browser). |
-| `t3th3r hub revoke NAME` | The machine can no longer send, or the browser can no longer read. The history of a machine stays. Put a name with spaces in quotation marks. |
+| `t3th3r hub revoke NAME` | The hub takes nothing more from the machine, or the browser can no longer read. The history of a machine stays. Put a name with spaces in quotation marks. |
 | `t3th3r hub price 0.20 [--from 2026-01-01]` | Sets your price of electricity in dollars, from this date on or from today on. See [What it costs](#what-it-costs). |
 | `t3th3r hub price` | Prints all prices and says which one counts today |
 | `t3th3r hub uninstall` | Stops the hub and deletes its job and its program |
@@ -189,6 +205,8 @@ To see that the hub runs, open `http://127.0.0.1:7433` on the same computer. If 
 ### Pair a machine
 
 Both computers need this program. If they are not the same computer, both also need Tailscale, signed in to the same network. Use normal terminals, without `sudo`. In all commands here `t3th3r` stands for the program that you built, for example `target/release/t3th3r`.
+
+**A paired Mac with Apple Silicon also sends the names of programs,** and every paired browser sees them. If it should never send one, [stop them](#send-no-names-of-programs) before step 3.
 
 1. On the computer that keeps the history, start the hub with `t3th3r hub install` on a Mac or with `t3th3r hub run` on Windows.
 2. On the same computer, run `t3th3r hub pair`. It prints a code and the complete command for the next step:
@@ -211,7 +229,7 @@ Both computers need this program. If they are not the same computer, both also n
 
 ### Pair a browser
 
-A paired browser can read the names, the hardware, the newest readings and the last 7 days of all your machines, and your [price of electricity](#what-it-costs). It cannot change anything.
+A paired browser can read the names, the hardware, the newest readings and the last 7 days of all your machines, [the names of the programs](#programs-on-apple-silicon) that use the most there, and your [price of electricity](#what-it-costs). The name of a program can tell something about you, so [a machine can also send none](#send-no-names-of-programs). A paired browser cannot change anything.
 
 1. On the computer with the hub, run `t3th3r hub pair --viewer`. You can add a name, for example `t3th3r hub pair --viewer "My phone"`. The command prints a link for each address of the hub:
 
@@ -249,7 +267,7 @@ One browser can show the page four times. One more ends the oldest one. That one
 
 | Address in a paired browser | Answer |
 | --- | --- |
-| `http://127.0.0.1:7433/t3th3r/v1/devices` | All machines with their state, their newest readings and [what they used today](#the-energy-of-today), the sums, and [the price of electricity](#what-it-costs) |
+| `http://127.0.0.1:7433/t3th3r/v1/devices` | All machines with their state, their newest readings, [the programs that use the most](#programs-on-apple-silicon) and [what they used today](#the-energy-of-today), the sums, and [the price of electricity](#what-it-costs) |
 | `http://127.0.0.1:7433/t3th3r/v1/devices/ID` | One machine, by the `id` in the first answer |
 | `http://127.0.0.1:7433/t3th3r/v1/stream` | The first answer again each second, as a stream of server-sent events |
 
@@ -262,7 +280,7 @@ Each machine has a `state`:
 - **`offline`:** it has been silent for a minute, and the hub had enough time to [hear it](#the-alerts).
 - **`paused`:** somebody has [paused its agent](#pause).
 
-A machine that is offline or paused has only its hardware, the time of its last sample and its energy of today in the answer. The field `programs` is for the programs of a machine that use the most CPU and memory. **It is always `null` so far,** because no agent sends them yet. Other programs will use the same paths without `/t3th3r`, with the token in an `Authorization: Bearer` header, but the hub gives no tokens for them yet. [docs/openapi.json](docs/openapi.json) describes the answers. **They can change in any way until M5,** the step that makes this interface stable.
+A machine that is offline or paused has only its hardware, the time of its last sample and its energy of today in the answer. The field `programs` has [the programs that use the most](#programs-on-apple-silicon) and the age of that list. It is `null` for such a machine and for one whose agent lists none, so far all except Macs with Apple Silicon. Other programs will use the same paths without `/t3th3r`, with the token in an `Authorization: Bearer` header, but the hub gives no tokens for them yet. [docs/openapi.json](docs/openapi.json) describes the answers. **They can change in any way until M5,** the step that makes this interface stable.
 
 #### The alerts
 
@@ -355,8 +373,8 @@ The same browser can read the past of one machine at `http://127.0.0.1:7433/t3th
 
 **A paired agent sends only to the hub that it was paired with.** It uses no other server, no proxy and follows no redirect.
 
-- **Each second:** the newest snapshot, with all the fields under [Read a snapshot](#read-a-snapshot) except `programs`. In a test on a Mac this was about 4 KB each time, so about a third of a gigabyte in a day. [In a pause](#pause) it is the last snapshot again and again.
-- **Every 10 seconds:** a step with the number, the sum, the lowest and the highest value of each reading, and when the samples were taken, how long the computer slept and how long the agent was paused. The hub stores these steps in its database. Of the snapshots it keeps the newest one and the values of the last 5 minutes, only in memory. The hardware in it also goes into the database, so that the hub still knows it after a restart: the model, the processor and the GPUs with their PCI addresses, the memory, the system version and the version of the agent.
+- **Each second:** the newest snapshot, with all the fields under [Read a snapshot](#read-a-snapshot), also [the names of programs](#programs-on-apple-silicon) unless you [stop them](#send-no-names-of-programs). In a test on a Mac this was a little over 4 KB each time, with about 0.7 KB for the programs, so about 0.4 GB in a day. [In a pause](#pause) it is the last snapshot again and again, without the programs.
+- **Every 10 seconds:** a step with the number, the sum, the lowest and the highest value of each reading, and when the samples were taken, how long the computer slept and how long the agent was paused. The hub stores these steps in its database. Of the snapshots it keeps the newest one and the values of the last 5 minutes, only in memory. The hardware in it also goes into the database, so that the hub still knows it after a restart: the model, the processor and the GPUs with their PCI addresses, the memory, the system version and the version of the agent. **Names of programs are never in the database, in the history or in a log.** The hub keeps only the newest list of each machine, in memory.
 - **Once, when you pair:** the code, the name of the computer and the random ID from `agent.node`.
 - **Where to:** only `127.0.0.1` or an address in your Tailscale network. Before it sends anything, the agent checks that this machine still has the Tailscale address with which it paired. So the token does not go into another network with the same addresses.
 
@@ -366,9 +384,10 @@ To stop it:
 
 | What | How |
 | --- | --- |
+| Only the names of programs | [Create `agent.no-programs`](#send-no-names-of-programs) in the data folder. |
 | For a while | There is no switch for that. [In a pause](#pause) the agent takes no new samples, but it sends its last snapshot again each second. To send nothing, delete `agent.token` as in the next line, and pair the machine again later. |
 | For good, on the machine | Delete `agent.token` in the data folder. The agent stops sending with the next sample, and with the one after it forgets the steps that still wait. In a pause each second counts like a sample. If the hub hangs, this can take 15 seconds longer. The token is still valid, so also use the next line. |
-| For good, at the hub | `t3th3r hub revoke NAME`. The agent then asks every 10 seconds until you pair it again or delete `agent.token`. |
+| For good, at the hub | `t3th3r hub revoke NAME`. The hub then takes nothing more. **But the agent tries again every 10 seconds,** until you pair it again or delete `agent.token`. Each try has its newest snapshot, also with the names of programs, and the hub refuses it without reading it. To send nothing, delete `agent.token`. |
 
 ### What can reach it
 
@@ -376,10 +395,10 @@ The hub listens on port 7433 of two addresses: `127.0.0.1`, and the address of t
 
 - **On the same computer** every program and every account can open the page. **Over Tailscale** every device can, if the rules of your network allow it. The page itself has no data.
 - **To store something, a machine needs a token, and so does a browser to read something.** Each gets one for a code from `hub pair`, a browser as a cookie. A machine cannot read with its token, and a browser cannot store anything. The token works only from the address that the device had when it paired. The database holds only the SHA-256 of a code or a token.
-- **A paired browser sees all machines,** also their last 7 days, and your price of electricity.
+- **A paired browser sees all machines,** also their last 7 days, the names of programs and your price of electricity.
 - **Use only the address with numbers.** The hub refuses requests for a machine name or through `tailscale serve`. On the same computer `localhost:7433` works too.
 - **The hub has no encryption of its own.** Tailscale encrypts everything between two machines.
-- **An agent cannot check who answers on port 7433, and a browser cannot either.** While the hub is not running, another account on the same computer could take the port. It would get the tokens, the cookies and the newest readings, and it could make the agents drop the steps that still wait. So run the hub only on a computer whose accounts you trust.
+- **An agent cannot check who answers on port 7433, and a browser cannot either.** While the hub is not running, another account on the same computer could take the port. It would get the tokens, the cookies, the newest readings and the names of programs, and it could make the agents drop the steps that still wait. So run the hub only on a computer whose accounts you trust.
 - **Open the page on another device only while Tailscale is on there.** Otherwise the network that you are in could answer at the address of the hub. It would get the cookie, and it could leave a changed page in the browser.
 - **Other programs on the computer with the hub:** a browser sends a cookie to every port of a computer. The one of the hub goes only to paths below `/t3th3r`, so another program does not get it by accident. A program that wants it can still get it if you open its page there.
 - **Another website in your browser** cannot pair, store or read anything. The same is true for a page from another program on the same computer. The hub refuses most of their requests, and the browser does not give them the answers to the others. Such a page can open a link with a wrong code, but the hub gets a code only after you click `Pair this browser`.
@@ -396,7 +415,7 @@ The hub listens on port 7433 of two addresses: `127.0.0.1`, and the address of t
 | Log | `~/Library/Logs/T3TH3R/hub.log` | `%LOCALAPPDATA%\T3TH3R\logs\hub.log` |
 | Job | `~/Library/LaunchAgents/t3th3r.hub.plist` | None |
 
-In the data folder, `hub.db`, `hub.db-wal` and `hub.db-shm` together are the database. The empty file `hub.lock` makes sure that only one hub uses it. **The database holds the names of your machines and of the paired browsers, the Tailscale addresses of both, the hardware and the readings of the machines, and your price of electricity, so keep it private.** On a Mac only your account can open these files.
+In the data folder, `hub.db`, `hub.db-wal` and `hub.db-shm` together are the database. The empty file `hub.lock` makes sure that only one hub uses it. **The database holds the names of your machines and of the paired browsers, the Tailscale addresses of both, the hardware and the readings of the machines, and your price of electricity, so keep it private.** It never holds the name of a program. On a Mac only your account can open these files.
 
 The log has the same size and times as [the log of the agent](#the-log). It holds when the hub started, its version and process number, its port, whether it found Tailscale, pairings, errors, and how many requests, buckets or series it refused and why. It holds no names, addresses, codes, tokens, readings or prices.
 
@@ -465,7 +484,7 @@ The agent prints snapshot format 2.
 | `device` | System version, model, processor name, and `laptop` or `desktop`. Each has its source, or is `null` if unknown. |
 | `metrics` | The readings of the whole machine |
 | `gpus` | One entry for each GPU, with a `key`, a `name` and its own `metrics`. The key is `apple` on a Mac. On Windows it is the PCI address, which normally stays the same after a restart. |
-| `programs` | Only with `--programs`, and so far only on Apple Silicon: [the programs that use the most](#programs-on-apple-silicon) |
+| `programs` | [The programs that use the most](#programs-on-apple-silicon), so far only on Apple Silicon: in what a paired agent sends, and with `--programs` |
 
 Each reading has a unit, a source and one of three states:
 
@@ -487,6 +506,7 @@ Each reading has a unit, a source and one of three states:
 | `out_of_range` | The value is impossible |
 | `read_failed` | The read failed for another reason, or a counter that should be there gave no value |
 | `system_default` | Only for `gpu_wired_limit`: nobody has set a limit |
+| `switched_off` | Only for `programs`: [somebody does not want to send them](#send-no-names-of-programs) |
 
 Times are Unix milliseconds. Every rate has `window_start_unix_ms` and `observed_at_unix_ms` for the start and end of its window. These are `cpu_usage`, `active_residency`, `busiest_engine_usage` and all power readings except `system_power` and `board_power`. The other readings have only the observation time.
 
@@ -573,9 +593,9 @@ A fan at full speed can run slightly above its rated maximum, so the agent accep
 cargo run --locked -- agent --once --json --programs
 ```
 
-With `--programs` each snapshot has the field `programs`: **the names of up to ten programs with their CPU usage and memory,** the five with the highest CPU usage in `by_cpu` and the five with the most memory in `by_memory`. It has no arguments, paths, window titles or names of documents. The name of a program can still tell something about you, so keep the output private.
+What a paired agent sends has the field `programs`, and with `--programs` you see the same list yourself: **the names of up to ten programs with their CPU usage and memory,** the five with the highest CPU usage in `by_cpu` and the five with the most memory in `by_memory`. It has no arguments, paths, window titles or names of documents. The name of a program can still tell something about you, so keep the output private.
 
-**Without the option the agent looks at no process. The background agent does not read or send this list yet, also after pairing.** On Windows, on Linux and on an Intel Mac the option is allowed, but the field is missing.
+**Every paired browser sees these names, for all machines,** unless you [stop them](#send-no-names-of-programs). The background agent reads the list also without a hub, but then it sends nothing. It keeps the names of all programs that run in your account only in memory. With `--once` and `--count` and without `--programs` it looks at no process. On Windows, on Linux and on an Intel Mac the field is always missing, and the option changes nothing.
 
 - **Only programs of your account are in it,** so `scope` is `account`. Without administrator rights macOS says nothing about the others, such as the window server and the kernel. Programs that start and end between two reads are missing too. During a build that can be many. So the lines do not add up to `cpu_usage`.
 - **All processes with one name are one program.** A part of an app has the name of the app. Any other program has the name of its file. All Python programs look the same, and so do all programs that run in Node.js.
@@ -701,7 +721,7 @@ On Windows, run `py -3.12 -B scripts/capture_m1_accuracy.py --gpu-temperature` s
 
 ## What’s next
 
-M1, the agent for one machine, is finished, and work on M2, a hub with one dashboard for several machines, has started. The agent can already run in the background. It prints snapshot format 2 and can send it to a hub. The types of that format are in `crates/proto`. The hub is in `crates/hub`. It can pair machines, store what they send, and give the newest readings, alerts, the energy of today, the price of electricity and the history to a paired browser as JSON. Its page shows the newest readings of each machine. Next come the sums of all machines, the alerts and the graphs.
+M1, the agent for one machine, is finished, and work on M2, a hub with one dashboard for several machines, has started. The agent can already run in the background. It prints snapshot format 2 and can send it to a hub. The types of that format are in `crates/proto`. The hub is in `crates/hub`. It can pair machines, store what they send, and give the newest readings, the programs that use the most, alerts, the energy of today, the price of electricity and the history to a paired browser as JSON. Its page shows the newest readings of each machine. Next come the sums of all machines, the alerts and the graphs.
 
 Linux collectors and adapters for oMLX, LM Studio, llama.cpp, Ollama and vLLM follow. Other planned work includes optional local inference routing, vendor API spending and estimates of the electricity cost per million tokens where measured power and throughput are available. The standalone agent has no provider or account integration. Planned subscription readings would use documented Claude Code and Codex interfaces. A versioned API for optional consumers is planned for M5.
 

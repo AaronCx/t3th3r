@@ -8,9 +8,11 @@ use std::fs;
 use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
 use std::sync::{Mutex, mpsc};
 use std::time::{Duration, Instant};
+use t3th3r_proto::api::Program;
 use t3th3r_proto::v2::{
-    Clocks, Collected, Fact, Gpu, GpuMetrics, MAX_GPUS, MAX_SNAPSHOT_BYTES, MAX_WHOLE, Metric,
-    Metrics, Moment, Platform, SampleWindow, Source, Unit, violations,
+    Clocks, Collected, Fact, Gpu, GpuMetrics, MAX_GPUS, MAX_PROGRAMS, MAX_SNAPSHOT_BYTES,
+    MAX_WHOLE, Metric, Metrics, Moment, Platform, Programs, SampleWindow, Scope, Source, Unit,
+    violations,
 };
 
 const LOCAL: &str = "127.0.0.1";
@@ -1174,6 +1176,21 @@ fn largest() -> Machine {
         },
     };
     machine.0.gpus = (0..MAX_GPUS).map(gpu).collect();
+    // A name has no control characters, so no letter in it needs more than four bytes.
+    let program = |number: usize| Program {
+        name: "\u{10348}".repeat(63) + &number.to_string(),
+        cpu_percent: LONG,
+        memory_bytes: MAX_WHOLE,
+    };
+    let programs: Vec<_> = (0..MAX_PROGRAMS).map(program).collect();
+    machine.0.programs = Some(Programs::Measured {
+        source: Source::WINDOWS_PROCESS_LIST,
+        scope: Scope::MACHINE,
+        window_start_unix_ms: AT - 1_000,
+        observed_at_unix_ms: AT,
+        by_cpu: programs.clone(),
+        by_memory: programs,
+    });
     machine
 }
 
