@@ -6,6 +6,8 @@ use std::time::Instant;
 use t3th3r_proto::v2::{Clocks, Collected, Collector, DeviceFacts, Held, Platform};
 #[cfg(any(windows, test))]
 use t3th3r_proto::v2::{Metric, Number, Reason, Source, Unit};
+#[cfg(all(windows, target_pointer_width = "64"))]
+use t3th3r_proto::v2::{Moment, Programs};
 
 #[cfg(any(windows, test))]
 mod device;
@@ -16,6 +18,8 @@ mod gpu;
 #[cfg(windows)]
 mod kmt;
 #[cfg(windows)]
+mod library;
+#[cfg(windows)]
 mod native;
 #[cfg(any(windows, test))]
 mod nvml;
@@ -25,6 +29,9 @@ mod pdh;
 mod pdh_array;
 #[cfg(any(windows, test))]
 mod power;
+// The places in the list are those of 64-bit Windows.
+#[cfg(all(any(windows, test), target_pointer_width = "64"))]
+mod programs;
 #[cfg(any(windows, test))]
 mod thermals;
 
@@ -70,6 +77,8 @@ pub struct WindowsCollector {
     device: OnceCell<DeviceFacts>,
     counters: pdh::Counters<native::Counter>,
     nvml: Held<nvml::Nvml>,
+    #[cfg(target_pointer_width = "64")]
+    programs: programs::MachinePrograms,
 }
 
 #[cfg(windows)]
@@ -92,6 +101,11 @@ impl Collector for WindowsCollector {
             metrics,
             gpus,
         }
+    }
+
+    #[cfg(target_pointer_width = "64")]
+    fn programs(&mut self, now: Moment, wanted: bool) -> Option<Programs> {
+        Some(self.programs.sample(now, wanted))
     }
 }
 

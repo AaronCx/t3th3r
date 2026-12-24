@@ -6,7 +6,10 @@ use t3th3r_proto::v2::{
 };
 
 /// Whether this agent can list programs.
-const LISTS_PROGRAMS: bool = cfg!(all(target_os = "macos", target_arch = "aarch64"));
+const LISTS_PROGRAMS: bool = cfg!(any(
+    all(target_os = "macos", target_arch = "aarch64"),
+    all(windows, target_pointer_width = "64")
+));
 
 fn run(args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_t3th3r"))
@@ -364,6 +367,11 @@ fn count_outputs_three_snapshots_whose_windows_touch() {
 /// When the window of the list begins and ends, or None if there is no list. A pass fails if every
 /// processor is busy.
 fn window_of_programs(snapshot: &Snapshot) -> Option<(u64, u64)> {
+    let expected = if cfg!(windows) {
+        (Source::WINDOWS_PROCESS_LIST, Scope::MACHINE)
+    } else {
+        (Source::MACOS_LIBPROC, Scope::ACCOUNT)
+    };
     match snapshot.programs.as_ref()? {
         Programs::Measured {
             source,
@@ -373,7 +381,7 @@ fn window_of_programs(snapshot: &Snapshot) -> Option<(u64, u64)> {
             by_cpu,
             by_memory,
         } => {
-            assert!(*source == Source::MACOS_LIBPROC && *scope == Scope::ACCOUNT);
+            assert!((source, scope) == (&expected.0, &expected.1));
             assert!((500..=10_000).contains(&(end - start)), "window");
             assert!(snapshot.taken_at_unix_ms - end <= 10_000, "age");
             for rows in [by_cpu, by_memory] {
@@ -388,7 +396,7 @@ fn window_of_programs(snapshot: &Snapshot) -> Option<(u64, u64)> {
             Some((*start, *end))
         }
         Programs::Unavailable { source, reason, .. } => {
-            assert!(*source == Source::MACOS_LIBPROC);
+            assert!(*source == expected.0);
             assert!([Reason::NO_WINDOW, Reason::READ_FAILED].contains(reason));
             None
         }

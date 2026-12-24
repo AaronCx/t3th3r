@@ -19,7 +19,10 @@ const EXAMPLE: &str = include_str!("../../proto/tests/fixtures/ingest-v2.json");
 const LOCAL: &str = "127.0.0.1:0";
 const NOT_YET: &str = "The hub has not run yet. Start it first.";
 /// Whether the agent of this system lists programs.
-const LISTS_PROGRAMS: bool = cfg!(all(target_os = "macos", target_arch = "aarch64"));
+const LISTS_PROGRAMS: bool = cfg!(any(
+    all(target_os = "macos", target_arch = "aarch64"),
+    all(windows, target_pointer_width = "64")
+));
 
 /// Goes away at the end, also after a failure.
 struct Home(PathBuf);
@@ -441,10 +444,11 @@ fn devices(port: u16, token: &str) -> Value {
     serde_json::from_str(&devices).unwrap()
 }
 
+/// Whether the word is there, also in UTF-16, which is what Windows gives.
 fn has(bytes: &[u8], word: &str) -> bool {
-    bytes
-        .windows(word.len())
-        .any(|part| part == word.as_bytes())
+    let wide: Vec<u8> = word.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let mut texts = [word.as_bytes(), &wide].into_iter();
+    texts.any(|text| bytes.windows(text.len()).any(|part| part == text))
 }
 
 /// The names of programs are private. They are only in the memory of the hub and in the answers for browsers
@@ -535,12 +539,12 @@ fn the_names_of_programs_are_in_no_file() {
 }
 
 /// Set only for the program that the next test starts.
-#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[cfg(any(windows, target_arch = "aarch64"))]
 const BUSY: &str = "T3TH3R_TEST_BUSY";
 
 /// No test by itself. The next one starts a copy of this program with only this one. It keeps more than a
 /// fifth of the processors busy until its input ends, so at most four other programs can use more.
-#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[cfg(any(windows, target_arch = "aarch64"))]
 #[test]
 fn busy_program() {
     if std::env::var_os(BUSY).is_none() {
@@ -558,8 +562,9 @@ fn busy_program() {
 
 /// The same with the real agent, which finds a real program. The messages here never show a name, because
 /// the lists have programs of this computer.
-#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[cfg(any(windows, target_arch = "aarch64"))]
 #[test]
+#[cfg_attr(windows, ignore = "starts programs, so the Windows CI runs it alone")]
 fn the_real_agent_leaves_no_name_of_a_program_in_a_file() {
     const WORD: &str = "Markerword";
     const FOLDER: &str = "Markerfolder";
@@ -574,7 +579,8 @@ fn the_real_agent_leaves_no_name_of_a_program_in_a_file() {
 
     // It is not in the home folder, so it is no part of the search.
     let other = Home::new("marker");
-    let program = other.0.join(FOLDER).join(WORD);
+    let file = format!("{WORD}{}", std::env::consts::EXE_SUFFIX);
+    let program = other.0.join(FOLDER).join(file);
     fs::create_dir(program.parent().unwrap()).unwrap();
     fs::copy(std::env::current_exe().unwrap(), &program).unwrap();
     let mut command = Command::new(&program);

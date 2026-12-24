@@ -158,8 +158,8 @@ fn is_hidden(letter: char) -> bool {
 // Without `Debug`, so that its name cannot get into a log.
 pub struct Process {
     pub number: u32,
-    /// When it started, by any clock that only goes forward. A number can come back, but not together
-    /// with its start.
+    /// When it started, by any clock that only goes forward, unless somebody sets it. A number can come
+    /// back, but not together with its start.
     pub start: u64,
     /// The short name, as the system has it. None if there is none.
     pub name: Option<String>,

@@ -1,6 +1,6 @@
 # T3TH3R
 
-T3TH3R is an [MIT-licensed](LICENSE), local-first fleet monitor for people running models on their own machines. **The current build is a read-only Rust agent for one machine.** It prints hardware readings as JSON on macOS and Windows. It can also [run in the background](#run-it-in-the-background) all the time. If you [pair it with a hub](#pair-a-machine), it sends its readings there, and [the hub](#the-hub) stores the history of several machines. **On Apple Silicon it also sends [the names of the programs](#programs-on-apple-silicon) that use the most,** unless you [stop that](#send-no-names-of-programs). [A paired browser](#pair-a-browser) shows [the newest readings of all machines, their sums and the alerts](#the-page) live. **The rest of the dashboard is not there yet.** An agent without a hub uses no network, and no agent needs elevated privileges.
+T3TH3R is an [MIT-licensed](LICENSE), local-first fleet monitor for people running models on their own machines. **The current build is a read-only Rust agent for one machine.** It prints hardware readings as JSON on macOS and Windows. It can also [run in the background](#run-it-in-the-background) all the time. If you [pair it with a hub](#pair-a-machine), it sends its readings there, and [the hub](#the-hub) stores the history of several machines. **On Apple Silicon and on 64-bit Windows it also sends [the names of the programs](#programs) that use the most,** unless you [stop that](#send-no-names-of-programs). [A paired browser](#pair-a-browser) shows [the newest readings of all machines, their sums and the alerts](#the-page) live. **The rest of the dashboard is not there yet.** An agent without a hub uses no network, and no agent needs elevated privileges.
 
 | Reading | macOS | Windows |
 | --- | --- | --- |
@@ -11,7 +11,7 @@ T3TH3R is an [MIT-licensed](LICENSE), local-first fleet monitor for people runni
 | Power in watts | The whole Mac and the GPU (estimated), on Apple Silicon. CPU, Neural Engine and the whole chip (all estimated), on base M1 to M4 with macOS 27 | Each NVIDIA GPU, with a current driver. Processor package and its cores (both estimated), where Windows offers the counters |
 | Heat and fans | Thermal state. System fan speed, on Apple Silicon. Hottest CPU or GPU die sensor, on base M1 to M4 | For each GPU: main temperature and main fan speed, on supported WDDM hardware |
 | Uptime | Yes | Yes |
-| Programs | [The names](#programs-on-apple-silicon), CPU usage and memory of the five that use the most of each, on Apple Silicon. You can [stop that](#send-no-names-of-programs) | Not yet |
+| Programs | [The names](#programs), CPU usage and memory of the five that use the most of each, on Apple Silicon. You can [stop that](#send-no-names-of-programs) | The same, on 64-bit Windows |
 
 On Linux the agent runs and prints a snapshot, but there are no readings in it yet.
 
@@ -49,20 +49,20 @@ cargo run --locked -- schema
 
 - `--once` writes one snapshot to stdout and exits.
 - `--count N` takes 1 to 3600 samples in one process, one each second, sharing startup costs across the series. Use it in place of `--once`. The example emits 60 newline-delimited JSON objects and flushes each one as soon as it is ready.
-- `--programs` with `--once` or `--count` adds [the programs that use the most](#programs-on-apple-silicon) to each snapshot, so far only on Apple Silicon. It can stand once, at any place after `agent`.
+- `--programs` with `--once` or `--count` adds [the programs that use the most](#programs) to each snapshot, on Apple Silicon and on 64-bit Windows. It can stand once, at any place after `agent`.
 - `schema` prints the JSON Schema of one snapshot. It explains every reading, and it accepts fields, sources and reasons that a later version adds.
 
 The first read only begins the windows, so the first output comes about one second after the setup. From then on the agent takes one sample each second, counted from the first read, and never waits inside one. **Each rate covers the time since the sample before, so the windows touch.** If a sample begins late, or if it or its output takes too long, the agent goes on at a later second and does not make up for the skipped ones. It stops on an output error. The count limits the number of samples, not the time.
 
 Sources that take long to open stay open for the whole run. If one fails in three samples in a row, the agent closes it and opens it again. It waits at least a minute between two openings, then twice as long each time, up to one hour. So a counter that is missing right after sign-in can still appear later. A read that only takes too long, because every processor is busy, does not count as a failure. Opening again needs much more computing than a read, so on a busy computer it could cost several samples.
 
-With `--once` and `--count` the agent stores and sends nothing. The background agent keeps [a small log](#the-log) without readings, and it sends snapshots only to [the hub that you paired it with](#what-an-agent-sends). **A snapshot names your hardware:** the model of the computer, the processor and the GPUs, the system version and, on Windows, the PCI address of each GPU. It has no computer name, account, serial number or network data. **What a paired agent sends also has [the names of up to ten programs](#programs-on-apple-silicon) with their CPU usage and memory:** five by CPU and five by memory. It has no arguments, paths, window titles or names of documents. You can [stop these names](#send-no-names-of-programs). So far only a Mac with Apple Silicon sends them. With `--once` and `--count` they are there only if you ask with `--programs`. The `run_id` of a snapshot is random and new at every start. The clocks still show when the machine was last started, so outputs of the same machine can be matched. Readings and timestamps can still reveal patterns of activity. Keep any redirected output private.
+With `--once` and `--count` the agent stores and sends nothing. The background agent keeps [a small log](#the-log) without readings, and it sends snapshots only to [the hub that you paired it with](#what-an-agent-sends). **A snapshot names your hardware:** the model of the computer, the processor and the GPUs, the system version and, on Windows, the PCI address of each GPU. It has no computer name, account, serial number or network data. **What a paired agent sends also has [the names of up to ten programs](#programs) with their CPU usage and memory:** five by CPU and five by memory. It has no arguments, paths, window titles or names of documents. You can [stop these names](#send-no-names-of-programs). With `--once` and `--count` they are there only if you ask with `--programs`. The `run_id` of a snapshot is random and new at every start. The clocks still show when the machine was last started, so outputs of the same machine can be matched. Readings and timestamps can still reveal patterns of activity. Keep any redirected output private.
 
 ## Run it in the background
 
 `agent install` sets up the agent on a Mac or a Windows PC, so that it runs all the time. It starts when you sign in. If it ends, the system starts it again, within about 10 seconds on a Mac and within about a minute on Windows.
 
-The background agent takes one sample each second. After you [pair it with a hub](#pair-a-machine), it sends the samples there. The hub stores them and shows them on [its page](#the-page). Without a hub it holds only the newest sample, the sums of the last 10 seconds and, on Apple Silicon, the names and counters of the running programs in memory, writes no reading to the disk and sends nothing.
+The background agent takes one sample each second. After you [pair it with a hub](#pair-a-machine), it sends the samples there. The hub stores them and shows them on [its page](#the-page). Without a hub it holds only the newest sample, the sums of the last 10 seconds and the names and counters of [the running programs](#programs) in memory, writes no reading to the disk and sends nothing.
 
 ### Install and uninstall
 
@@ -140,18 +140,23 @@ The first line of each pair begins the pause, and the second ends it. The log th
 
 ### Send no names of programs
 
-A paired agent on a Mac with Apple Silicon sends [the names of up to ten programs](#programs-on-apple-silicon) with its readings. **Every paired browser sees these names, for all machines. The name of a program can tell something about you.** If a machine should not send any, create an empty file with the name `agent.no-programs` in its data folder:
+A paired agent on a Mac with Apple Silicon or on 64-bit Windows sends [the names of up to ten programs](#programs) with its readings. **Every paired browser sees these names, for all machines. The name of a program can tell something about you.** On Windows the list has the programs of all accounts of the PC, so also those of other people. If a machine should not send any, create an empty file with the name `agent.no-programs` in its data folder. On a Mac:
 
 ```sh
 touch ~/Library/"Application Support"/T3TH3R/agent.no-programs
 rm ~/Library/"Application Support"/T3TH3R/agent.no-programs
 ```
 
-The first line stops the names with the next sample. After the second one they are back within about two samples. Neither needs a restart. While the file is there, the agent looks at no process, and the hub gets only the reason `switched_off`. If the agent cannot find out whether the file is there, it sends no names either. `agent uninstall` leaves the file, so it also counts after a new install. `--once` and `--count` ignore it.
+On Windows the file counts only in the data folder of the account that runs the agent, so other people on the PC cannot stop the names this way. Run these commands in that account, in a normal PowerShell window and not as administrator:
+
+```powershell
+New-Item "$env:LOCALAPPDATA\T3TH3R\agent.no-programs"
+Remove-Item "$env:LOCALAPPDATA\T3TH3R\agent.no-programs"
+```
+
+The first line of each pair stops the names with the next sample. After the second one they are back within about two samples. Neither needs a restart. While the file is there, the agent does not read the list of processes or the name of any program, and the hub gets only the reason `switched_off`. On Windows the GPU usage still comes from counters that have a row for each process that uses a GPU, with its number but without its name. The agent only adds up what these rows say about the GPU. If the agent cannot find out whether the file is there, it sends no names either. `agent uninstall` leaves the file, so it also counts after a new install. `--once` and `--count` ignore it.
 
 **To send no name at all, create the file before you pair the machine.** The data folder is there after [`agent install`](#install-and-uninstall), and an agent that is not paired sends nothing. If the machine is already paired and its agent is from a build that sent no names, create the file before you update it. Otherwise it begins to send them after the update, and browsers that you paired before see them too.
-
-**On Windows there is nothing to stop yet,** because the agent lists no programs there.
 
 ### Limits
 
@@ -206,7 +211,7 @@ To see that the hub runs, open `http://127.0.0.1:7433` on the same computer. If 
 
 Both computers need this program. If they are not the same computer, both also need Tailscale, signed in to the same network. Use normal terminals, without `sudo`. In all commands here `t3th3r` stands for the program that you built, for example `target/release/t3th3r`.
 
-**A paired Mac with Apple Silicon also sends the names of programs,** and every paired browser sees them. If it should never send one, [stop them](#send-no-names-of-programs) before step 3.
+**A paired agent on Apple Silicon or on 64-bit Windows also sends the names of programs,** and every paired browser sees them. If it should never send one, [stop them](#send-no-names-of-programs) before step 3.
 
 1. On the computer that keeps the history, start the hub with `t3th3r hub install` on a Mac or with `t3th3r hub run` on Windows.
 2. On the same computer, run `t3th3r hub pair`. It prints a code and the complete command for the next step:
@@ -229,7 +234,7 @@ Both computers need this program. If they are not the same computer, both also n
 
 ### Pair a browser
 
-A paired browser can read the names, the hardware, the newest readings and the last 7 days of all your machines, [the names of the programs](#programs-on-apple-silicon) that use the most there, and your [price of electricity](#what-it-costs). The name of a program can tell something about you, so [a machine can also send none](#send-no-names-of-programs). A paired browser cannot change anything.
+A paired browser can read the names, the hardware, the newest readings and the last 7 days of all your machines, [the names of the programs](#programs) that use the most there, and your [price of electricity](#what-it-costs). The name of a program can tell something about you, so [a machine can also send none](#send-no-names-of-programs). A paired browser cannot change anything.
 
 1. On the computer with the hub, run `t3th3r hub pair --viewer`. You can add a name, for example `t3th3r hub pair --viewer "My phone"`. The command prints a link for each address of the hub:
 
@@ -277,7 +282,7 @@ One browser can show the page four times. One more ends the oldest one. That one
 
 | Address in a paired browser | Answer |
 | --- | --- |
-| `http://127.0.0.1:7433/t3th3r/v1/devices` | All machines with their state, their newest readings, [the programs that use the most](#programs-on-apple-silicon) and [what they used today](#the-energy-of-today), the sums, and [the price of electricity](#what-it-costs) |
+| `http://127.0.0.1:7433/t3th3r/v1/devices` | All machines with their state, their newest readings, [the programs that use the most](#programs) and [what they used today](#the-energy-of-today), the sums, and [the price of electricity](#what-it-costs) |
 | `http://127.0.0.1:7433/t3th3r/v1/devices/ID` | One machine, by the `id` in the first answer |
 | `http://127.0.0.1:7433/t3th3r/v1/stream` | The first answer again each second, as a stream of server-sent events |
 
@@ -290,7 +295,7 @@ Each machine has a `state`:
 - **`offline`:** it has been silent for a minute, and the hub had enough time to [hear it](#the-alerts).
 - **`paused`:** somebody has [paused its agent](#pause).
 
-A machine that is offline or paused has only its hardware, the time of its last sample and its energy of today in the answer. The field `programs` has [the programs that use the most](#programs-on-apple-silicon) and the age of that list. It is `null` for such a machine and for one whose agent lists none, so far all except Macs with Apple Silicon. Other programs will use the same paths without `/t3th3r`, with the token in an `Authorization: Bearer` header, but the hub gives no tokens for them yet. [docs/openapi.json](docs/openapi.json) describes the answers. **They can change in any way until M5,** the step that makes this interface stable.
+A machine that is offline or paused has only its hardware, the time of its last sample and its energy of today in the answer. The field `programs` has [the programs that use the most](#programs) and the age of that list. It is `null` for such a machine and for one whose agent lists none, such as an Intel Mac. Other programs will use the same paths without `/t3th3r`, with the token in an `Authorization: Bearer` header, but the hub gives no tokens for them yet. [docs/openapi.json](docs/openapi.json) describes the answers. **They can change in any way until M5,** the step that makes this interface stable.
 
 #### The alerts
 
@@ -383,7 +388,7 @@ The same browser can read the past of one machine at `http://127.0.0.1:7433/t3th
 
 **A paired agent sends only to the hub that it was paired with.** It uses no other server, no proxy and follows no redirect.
 
-- **Each second:** the newest snapshot, with all the fields under [Read a snapshot](#read-a-snapshot), also [the names of programs](#programs-on-apple-silicon) unless you [stop them](#send-no-names-of-programs). In a test on a Mac this was a little over 4 KB each time, with about 0.7 KB for the programs, so about 0.4 GB in a day. [In a pause](#pause) it is the last snapshot again and again, without the programs.
+- **Each second:** the newest snapshot, with all the fields under [Read a snapshot](#read-a-snapshot), also [the names of programs](#programs) unless you [stop them](#send-no-names-of-programs). In a test on a Mac this was a little over 4 KB each time, with about 0.7 KB for the programs, so about 0.4 GB in a day. [In a pause](#pause) it is the last snapshot again and again, without the programs.
 - **Every 10 seconds:** a step with the number, the sum, the lowest and the highest value of each reading, and when the samples were taken, how long the computer slept and how long the agent was paused. The hub stores these steps in its database. Of the snapshots it keeps the newest one and the values of the last 5 minutes, only in memory. The hardware in it also goes into the database, so that the hub still knows it after a restart: the model, the processor and the GPUs with their PCI addresses, the memory, the system version and the version of the agent. **Names of programs are never in the database, in the history or in a log.** The hub keeps only the newest list of each machine, in memory.
 - **Once, when you pair:** the code, the name of the computer and the random ID from `agent.node`.
 - **Where to:** only `127.0.0.1` or an address in your Tailscale network. Before it sends anything, the agent checks that this machine still has the Tailscale address with which it paired. So the token does not go into another network with the same addresses.
@@ -494,7 +499,7 @@ The agent prints snapshot format 2.
 | `device` | System version, model, processor name, and `laptop` or `desktop`. Each has its source, or is `null` if unknown. |
 | `metrics` | The readings of the whole machine |
 | `gpus` | One entry for each GPU, with a `key`, a `name` and its own `metrics`. The key is `apple` on a Mac. On Windows it is the PCI address, which normally stays the same after a restart. |
-| `programs` | [The programs that use the most](#programs-on-apple-silicon), so far only on Apple Silicon: in what a paired agent sends, and with `--programs` |
+| `programs` | [The programs that use the most](#programs), on Apple Silicon and on 64-bit Windows: in what a paired agent sends, and with `--programs` |
 
 Each reading has a unit, a source and one of three states:
 
@@ -597,27 +602,6 @@ A fan at full speed can run slightly above its rated maximum, so the agent accep
 - The controller updates the values about once a second. The plain key is not the peak of that second, so a short peak can be higher. A sensor that reads 0 belongs to a part that is off, so the agent skips it. One missing or impossible sensor makes the whole reading `unavailable`, because it could hide the highest one.
 - It covers the CPU and GPU only. Memory, storage, battery and case are not included. The sensors that macOS calls `PMU tdie` sit in the power management chips, so the agent does not use them.
 
-#### Programs on Apple Silicon
-
-```sh
-cargo run --locked -- agent --once --json --programs
-```
-
-What a paired agent sends has the field `programs`, and with `--programs` you see the same list yourself: **the names of up to ten programs with their CPU usage and memory,** the five with the highest CPU usage in `by_cpu` and the five with the most memory in `by_memory`. It has no arguments, paths, window titles or names of documents. The name of a program can still tell something about you, so keep the output private.
-
-**Every paired browser sees these names, for all machines,** unless you [stop them](#send-no-names-of-programs). The background agent reads the list also without a hub, but then it sends nothing. It keeps the names of all programs that run in your account only in memory. With `--once` and `--count` and without `--programs` it looks at no process. On Windows, on Linux and on an Intel Mac the field is always missing, and the option changes nothing.
-
-- **Only programs of your account are in it,** so `scope` is `account`. Without administrator rights macOS says nothing about the others, such as the window server and the kernel. Programs that start and end between two reads are missing too. During a build that can be many. So the lines do not add up to `cpu_usage`.
-- **All processes with one name are one program.** A part of an app has the name of the app. Any other program has the name of its file. All Python programs look the same, and so do all programs that run in Node.js.
-- **The name can be only a version, such as `1.2.3`.** Some tools name their file after their version. In a place like `share/example-tool/versions/1.2.3`, also with `lib` or `opt` instead of `share`, the program still has the name of the tool, if the version has no letter. Otherwise only the version is shown, because the name of a folder could be private.
-- **If an update has already deleted the file when the agent first sees the program,** only the name of the file is left, cut to 31 bytes. This is also true for a part of an app, which then has a line of its own.
-- **`cpu_percent` is the share of the whole machine.** 100 means that all processors are full. Activity Monitor counts one core as 100%, so its numbers are higher. The value is the average between two reads, normally of 5 seconds, and in the first sample of about one.
-- **`memory_bytes` need not add up to `memory_used`, in either direction.** It is the physical footprint. That includes memory that is compressed or moved to the disk, so a program can show more than it holds in RAM. Memory that processes share can count twice. A model that is mapped from its file counts little or not at all, although it fills the RAM.
-- **The order can be off by a little.** A program keeps its line until another one uses at least one percentage point more, or a tenth more memory. Otherwise two programs that are about equal would change places all the time.
-- **The list has its own age.** The agent reads the processes every 5 seconds and repeats the list until then. `window_start_unix_ms` and `observed_at_unix_ms` say which time it covers. If a read fails, takes more than 100 ms or could have a hole, the agent keeps the old list and tries again. After 10 seconds without a new one `programs` is `unavailable`, with the reason `read_failed` or `no_window`.
-
-The source is `macos_libproc`. The agent uses `proc_listpids`, `proc_pid_rusage`, `proc_pidpath` and `proc_name`. They need no administrator rights and are in Apple’s public SDK, but **their header `libproc.h` says that it has private interfaces, which can change in future releases.** The path of a program is only used to find its name and is thrown away at once.
-
 ### Windows
 
 - The model and the processor name come from the registry (`windows_registry`), and Windows itself says whether the PC is a laptop (`windows_power`). A tablet counts as a laptop.
@@ -664,6 +648,44 @@ The WDDM power field is in tenths of a percent, so the agent does not use it. AM
 
 `page_file_used` is the space in use in [all page files](https://learn.microsoft.com/en-us/windows/win32/api/psapi/nf-psapi-enumpagefilesw), with source `windows_page_file`. Task Manager does not show this number. Its **Committed** value also counts memory that Windows has promised to programs, so it is much higher.
 
+### Programs
+
+```sh
+cargo run --locked -- agent --once --json --programs
+```
+
+What a paired agent sends has the field `programs`, and with `--programs` you see the same list yourself: **the names of up to ten programs with their CPU usage and memory,** the five with the highest CPU usage in `by_cpu` and the five with the most memory in `by_memory`. It has no arguments, paths, window titles or names of documents. The name of a program can still tell something about you, so keep the output private.
+
+**Every paired browser sees these names, for all machines,** unless you [stop them](#send-no-names-of-programs). The background agent reads the list also without a hub, but then it sends nothing. It keeps the names of all programs that it finds only in memory, and a paired agent sends at most ten of them with each snapshot. With `--once` and `--count` and without `--programs` it does not read this list. On Linux and on an Intel Mac the field is always missing, and the option changes nothing.
+
+- **On a Mac only the programs of your account are in the list,** so `scope` is `account`. On Windows it has the programs of all accounts of the PC, also the services of the system, so `scope` is `machine`.
+- **All processes with one name are one program.** All Python programs look the same, and so do all programs that run in Node.js.
+- **The lines do not add up to `cpu_usage`.** Programs that start and end between two reads are missing. During a build that can be many.
+- **`cpu_percent` is the share of the whole machine.** 100 means that all processors are full. Task Manager counts like this too. Activity Monitor counts one core as 100%, so its numbers are higher. The value is the average between two reads, normally of 5 seconds, and in the first sample of about one.
+- **`memory_bytes` need not add up to `memory_used`, in either direction.** Memory that processes share can count twice on a Mac, and on Windows not at all. A model that is mapped from its file counts little or not at all, although it fills the RAM.
+- **The order can be off by a little.** A program keeps its line until another one uses at least one percentage point more, or a tenth more memory. Otherwise two programs that are about equal would change places all the time.
+- **The list has its own age.** The agent reads the processes every 5 seconds and repeats the list until then. `window_start_unix_ms` and `observed_at_unix_ms` say which time it covers. If a read fails, takes more than 100 ms or could have a hole, the agent keeps the old list and tries again. After 10 seconds without a new one `programs` is `unavailable`, with the reason `read_failed` or `no_window`.
+
+#### Programs on Apple Silicon
+
+- **Programs of other accounts and of the system are missing,** such as the window server and the kernel. Without administrator rights macOS says nothing about them.
+- **A part of an app has the name of the app.** Any other program has the name of its file.
+- **The name can be only a version, such as `1.2.3`.** Some tools name their file after their version. In a place like `share/example-tool/versions/1.2.3`, also with `lib` or `opt` instead of `share`, the program still has the name of the tool, if the version has no letter. Otherwise only the version is shown, because the name of a folder could be private.
+- **If an update has already deleted the file when the agent first sees the program,** only the name of the file is left, cut to 31 bytes. This is also true for a part of an app, which then has a line of its own.
+- **`memory_bytes` is the physical footprint.** That includes memory that is compressed or moved to the disk, so a program can show more than it holds in RAM.
+
+The source is `macos_libproc`. The agent uses `proc_listpids`, `proc_pid_rusage`, `proc_pidpath` and `proc_name`. They need no administrator rights and are in Apple’s public SDK, but **their header `libproc.h` says that it has private interfaces, which can change in future releases.** The path of a program is only used to find its name and is thrown away at once.
+
+#### Programs on Windows
+
+- **A program has the name of its file without `.exe`.** Upper and lower case make no difference. A few parts of Windows have digits behind `.exe`, and their name is shown as it is. The services of Windows are mostly in one line, `svchost`.
+- **`memory_bytes` is the private working set,** as in the column **Memory (private working set)** on the **Details** page of Task Manager. The **Processes** page can show other numbers. The value has only what is in RAM, and nothing that other processes could share.
+- **Compressed memory is left out.** Windows keeps the compressed memory of all programs in a process of its own, `Memory Compression`. It is no program, and Task Manager hides it too.
+
+The source is `windows_process_list`. The agent gets all processes with one call, `NtQuerySystemInformation`, which needs no administrator rights. **[Microsoft says](https://learn.microsoft.com/en-us/windows/win32/api/winternl/nf-winternl-ntquerysysteminformation) that this function can change or be missing in future versions of Windows, that programs should use other functions, and that a change may not be noticeable.** The private working set, the CPU times and the time of the start are in fields that Microsoft only calls reserved. Their places are known from [System Informer](https://github.com/winsiderss/systeminformer/blob/master/phnt/include/ntexapi.h) and from [Geoff Chappell](https://www.geoffchappell.com/studies/windows/km/ntoskrnl/api/ex/sysinfo/process.htm).
+
+**So the agent checks these fields at every read on its own process.** The start must be exactly the one that the documented function `GetProcessTimes` gives. The CPU time must lie between two calls of that function, one before the read and one after it. The private working set must be more than 0 and not more than the working set. If anything does not fit, there is no list, and after 10 seconds the reason is `read_failed`. The agent never guesses. The check shows that the fields are in the right place, but not that Windows itself counts right.
+
 ## Verify the build
 
 The [CI workflow](.github/workflows/ci.yml) builds and tests on macOS, Windows and Linux. At the [initial M1 merge](https://github.com/AaronCx/t3th3r/pull/1), [all three native jobs and the blocked-source check passed](https://github.com/AaronCx/t3th3r/actions/runs/50682419380). With physical adapter checks enabled, the [Windows capacity build](https://github.com/AaronCx/t3th3r/actions/runs/50709293185) passed native tests and reported GPU utilization, dedicated use and capacity as unavailable on the hosted runner. The [GPU residency build](https://github.com/AaronCx/t3th3r/actions/runs/50716916987) passed its native checks with residency unavailable on the hosted Mac. The [GPU power build](https://github.com/AaronCx/t3th3r/actions/runs/50719443235) also passed, with GPU power unavailable on the hosted Mac. Counter availability varies by hardware, driver and permissions.
@@ -687,7 +709,7 @@ python3 -B scripts/check_npm_licenses.py
 node scripts/check_snapshot_schema.cjs
 ```
 
-The Python tests cover the observer and offline comparison tools using synthetic captures, the check of the background agent using invented logs, and the check of a run of 24 hours using invented databases. The blocked-source check reads every file Git tracks, and every new file it does not ignore, and looks for known private-backend, stored-credential, browser-session and terminal-scraping references. It leaves out only itself and its own test. The schema check validates a native snapshot, two example snapshots and the synthetic captures, and it makes sure that the schema refuses broken ones. It also checks the example answer of the hub against [docs/openapi.json](docs/openapi.json). It runs the debug binary, so build first. On the hosted Mac it also requires measured CPU usage, physical RAM and swap, and a reading for RAM used. Windows CI also checks the declarations of Windows calls against the installed x64 Windows SDK, runs WDDM enumeration, checks the reason on a PC without energy meters and [checks live PDH timestamps](docs/m1-accuracy.md#windows-pdh-timestamps) against the CLI process lifetime. That timing test requires measured CPU usage and checks GPU readings when available. Enumeration can succeed without exposing an eligible GPU.
+The Python tests cover the observer and offline comparison tools using synthetic captures, the check of the background agent using invented logs, and the check of a run of 24 hours using invented databases. The blocked-source check reads every file Git tracks, and every new file it does not ignore, and looks for known private-backend, stored-credential, browser-session and terminal-scraping references. It leaves out only itself and its own test. The schema check validates a native snapshot, two example snapshots and the synthetic captures, and it makes sure that the schema refuses broken ones. It also checks the example answer of the hub against [docs/openapi.json](docs/openapi.json). It runs the debug binary, so build first. On the hosted Mac it also requires measured CPU usage, physical RAM and swap, and a reading for RAM used. Windows CI also checks the declarations of Windows calls against the installed x64 Windows SDK, runs WDDM enumeration, checks the reason on a PC without energy meters, compares [the list of programs](#programs-on-windows) with documented calls and [checks live PDH timestamps](docs/m1-accuracy.md#windows-pdh-timestamps) against the CLI process lifetime. That timing test requires measured CPU usage and checks GPU readings when available. Enumeration can succeed without exposing an eligible GPU.
 
 **The source of the hub’s page is in `web/`,** built with Svelte. `npm run build` writes `page.html`, `page.js` and `page.css` into `crates/hub/src/server`, and `web/src/api.d.ts` from [docs/openapi.json](docs/openapi.json). These files are in Git, so `cargo build` needs no Node. After a change in `web/` or in `docs/openapi.json`, build the page first, because the tests and the hub use these files, and commit them too. CI builds them again on all three systems and compares them. The browser tests try the page in WebKit, also in the size of a phone, and in Chromium. A small server gives them invented answers, so they need neither a hub nor a network. In CI they run on macOS.
 

@@ -335,6 +335,12 @@ fn now(value: impl FnOnce() -> Option<u64>, unit: Unit, source: Source) -> Optio
     Some(metric(value, unit, source, unix_ms()))
 }
 
+pub(super) fn logical_cpus() -> Option<u32> {
+    // SAFETY: This uses the documented system-wide group selector and takes no pointers.
+    let count = unsafe { GetActiveProcessorCount(ALL_PROCESSOR_GROUPS) };
+    (count > 0).then_some(count)
+}
+
 pub(super) fn collect(
     counters: &mut pdh::Counters<Counter>,
     nvml: &mut Held<Nvml>,
@@ -366,12 +372,11 @@ pub(super) fn collect(
     metrics.memory_used = now(|| used, Unit::Bytes, Source::WINDOWS_MEMORY);
     metrics.page_file_used = now(page_file_use, Unit::Bytes, Source::WINDOWS_PAGE_FILE);
 
-    let logical_cores = || {
-        // SAFETY: This uses the documented system-wide group selector and takes no pointers.
-        let cores = unsafe { GetActiveProcessorCount(ALL_PROCESSOR_GROUPS) };
-        (cores > 0).then_some(u64::from(cores))
-    };
-    metrics.cpu_logical_cores = now(logical_cores, Unit::Count, Source::WINDOWS_SYSTEM_INFO);
+    metrics.cpu_logical_cores = now(
+        || logical_cpus().map(u64::from),
+        Unit::Count,
+        Source::WINDOWS_SYSTEM_INFO,
+    );
     metrics.cpu_physical_cores = now(
         device::physical_cores,
         Unit::Count,
