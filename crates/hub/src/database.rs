@@ -10,8 +10,11 @@ use std::time::Duration;
 /// step that was in use.
 const STEPS: [&str; 2] = [include_str!("schema-1.sql"), include_str!("schema-2.sql")];
 
-/// So long a command waits for another connection.
+/// So long the hub waits for a command. Its agents wait too.
 const PATIENCE: Duration = Duration::from_secs(5);
+/// So long a command waits for the hub. SQLite has no queue: a command that waits looks again every 100 ms,
+/// and a hub that stores on a slow disk without a break can be first many times.
+const PATIENCE_OF_A_COMMAND: Duration = Duration::from_secs(30);
 /// Twice the size that the log of SQLite has while nobody reads the history.
 const MAX_LOG: u64 = 8 * 1024 * 1024;
 
@@ -52,6 +55,7 @@ pub fn open(file: &Path) -> Result<Connection, OpenError> {
         return Err(OpenError::NotYet);
     }
     let db = connect(file)?;
+    db.busy_timeout(PATIENCE_OF_A_COMMAND)?;
     match version(&db)? as usize {
         // The first start of the hub ended between the new file and its tables.
         0 => Err(OpenError::NotYet),
