@@ -32,7 +32,11 @@ pub enum Event<'a> {
     Started {
         run_id: &'a str,
     },
-    Paused,
+    /// The machine is in a pause. This comes again at each second of it.
+    Paused {
+        /// Whether the pause begins now.
+        is_new: bool,
+    },
     /// The next sample follows at once.
     Resumed {
         /// How long the machine was awake during the pause.
@@ -71,10 +75,11 @@ pub fn run<C: Collector>(
             if !paused() {
                 break;
             }
-            if pause.is_none() {
+            let is_new = pause.is_none();
+            if is_new {
                 pause = Some(clocks(collector)?.awake_ms);
-                pass_on(Event::Paused)?;
             }
+            pass_on(Event::Paused { is_new })?;
         }
         if let Some(begin) = pause {
             let paused_ms = clocks(collector)?.awake_ms - begin;
@@ -188,7 +193,8 @@ mod tests {
                             self.note("started");
                             id = run_id.into();
                         }
-                        Event::Paused => self.note("paused"),
+                        Event::Paused { is_new: true } => self.note("paused"),
+                        Event::Paused { is_new: false } => self.note("still paused"),
                         Event::Resumed { paused_ms } => {
                             self.note("resumed");
                             self.paused_ms.set(paused_ms);
@@ -298,6 +304,8 @@ mod tests {
                 ("collect", 2_000),
                 ("pass on", 2_100),
                 ("paused", 3_000),
+                ("still paused", 4_000),
+                ("still paused", 5_000),
                 ("resumed", 6_000),
                 ("collect", 6_000),
                 ("pass on", 6_000),
@@ -309,6 +317,27 @@ mod tests {
         assert!(snapshots.iter().map(|snapshot| snapshot.seq).eq(1..=4));
         let id = &snapshots[0].run_id;
         assert!(snapshots.iter().all(|snapshot| snapshot.run_id == *id));
+    }
+
+    /// Before the first sample there is no last one, but the caller hears of the pause all the same.
+    #[test]
+    fn a_pause_can_begin_before_the_first_sample() {
+        let mut fake = Fake::new(&[0, 0]);
+        fake.pause = 0..2_500;
+        let (result, snapshots) = fake.run(1, || Ok(()));
+        assert_eq!(result, Ok(()));
+        assert_eq!(
+            fake.log.borrow()[3..],
+            [
+                ("collect", 0),
+                ("paused", 1_000),
+                ("still paused", 2_000),
+                ("resumed", 3_000),
+                ("collect", 3_000),
+                ("pass on", 3_000),
+            ]
+        );
+        assert_eq!((fake.paused_ms.get(), snapshots[0].seq), (2_000, 1));
     }
 
     #[test]

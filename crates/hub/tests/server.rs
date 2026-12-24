@@ -125,7 +125,7 @@ impl Hub {
     }
 
     fn code(&self) -> String {
-        new_code(&mut self.folder.db(), unix_ms()).unwrap()
+        new_code(&mut self.folder.db(), false, unix_ms()).unwrap()
     }
 
     fn connect(&self) -> Client {
@@ -464,9 +464,9 @@ fn five_wrong_codes_cancel_a_code() {
     // A code is valid for 10 minutes.
     let now = unix_ms();
     let mut db = hub.folder.db();
-    let old = new_code(&mut db, now - 600_000).unwrap();
+    let old = new_code(&mut db, false, now - 600_000).unwrap();
     let expired = hub.pair(&old, FIRST, "First");
-    let still_good = new_code(&mut db, now - 580_000).unwrap();
+    let still_good = new_code(&mut db, false, now - 580_000).unwrap();
     assert_eq!(hub.pair(&still_good, FIRST, "First").status, 200);
 
     // Nobody can see why a code is wrong.

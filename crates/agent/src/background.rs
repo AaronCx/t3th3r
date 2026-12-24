@@ -126,9 +126,11 @@ fn sample(
                         "started version={version} run_id={run_id} pid={pid}"
                     ));
                 }
-                Event::Paused => {
-                    log.write("paused");
-                    sending.paused();
+                Event::Paused { is_new } => {
+                    if is_new {
+                        log.write("paused");
+                    }
+                    sending.paused()?;
                 }
                 Event::Resumed { paused_ms } => {
                     log.write("resumed");
@@ -317,14 +319,9 @@ mod tests {
             ..Fake::default()
         };
         // The samples come at 1 to 4, 9 and 10 seconds, and the pauses begin at 5 and 11. The end
-        // of a pause needs the clocks.
+        // of a pause needs the clocks. Each second has one request.
         let result = collector.run(&files, |now_ms| {
-            arrive(match now_ms / 1_000 {
-                second @ 0..=5 => (second as usize).saturating_sub(1),
-                6..=9 => 5,
-                second @ 10..=12 => second as usize - 4,
-                _ => 8,
-            });
+            arrive(now_ms as usize / 1_000 - 1);
             match now_ms {
                 5_000 | 11_000 => fs::write(&files.pause, "").unwrap(),
                 9_000 | 13_000 => fs::remove_file(&files.pause).unwrap(),
@@ -332,19 +329,25 @@ mod tests {
             }
         });
         assert_eq!(result, Err("Could not read the system clocks."));
+        // The first reading, and then only the samples.
+        let seconds = [0, 1, 2, 3, 4, 9, 10];
+        assert_eq!(collector.collected_ms, seconds.map(|second| second * 1_000));
 
         let requests = hub.requests();
         let requests = requests.iter().map(|one| Ingest::read(&one.body).unwrap());
         let requests: Vec<_> = requests.map(|(ingest, _)| ingest).collect();
         let newest: Vec<_> = requests.iter().map(|one| one.live.seq).collect();
-        assert_eq!(newest, [1, 2, 3, 4, 4, 5, 6, 6]);
+        assert_eq!(newest, [1, 2, 3, 4, 4, 4, 4, 4, 5, 6, 6, 6]);
+        let paused = (1..).zip(&requests).filter(|(_, one)| one.paused);
+        assert!(paused.map(|(second, _)| second).eq([5, 6, 7, 8, 11, 12]));
         // The samples and the pauses. The end of 10 seconds can lie between two samples, so there
         // can be one more bucket.
         let sums = |range: std::ops::Range<usize>| {
             let buckets = requests[range].iter().flat_map(|one| &one.buckets);
             buckets.fold((0, 0), |(n, ms), one| (n + one.n, ms + one.paused_ms))
         };
-        assert_eq!([sums(0..5), sums(5..8)], [(4, 0), (2, 4_000)]);
+        assert_eq!([sums(0..5), sums(5..8)], [(4, 0), (0, 0)]);
+        assert_eq!([sums(8..11), sums(11..12)], [(2, 4_000), (0, 0)]);
         assert_eq!(hub.connections(), 1);
         assert_eq!(
             lines(&files)[1..],
@@ -360,8 +363,23 @@ mod tests {
 
     #[test]
     fn without_the_sender_the_agent_ends() {
-        let home = TestHome::new("no sender");
+        ends_without_the_sender("no sender", "started");
+    }
+
+    /// Otherwise a machine would look offline until the end of the pause.
+    #[test]
+    fn without_the_sender_the_agent_ends_in_a_pause_too() {
+        ends_without_the_sender("no sender in a pause", "paused");
+    }
+
+    /// `last` is the last line of the log before that.
+    fn ends_without_the_sender(test: &str, last: &str) {
+        let home = TestHome::new(test);
         let files = home.files();
+        create_folder(&files.data).unwrap();
+        if last == "paused" {
+            fs::write(&files.pause, "").unwrap();
+        }
         let log = Log::new(&files.log);
         // This ends the thread like a panic, but another test watches the messages of panics.
         let system = || -> sender::Native<Fake> { std::panic::resume_unwind(Box::new(())) };
@@ -373,12 +391,20 @@ mod tests {
         let (start, now_ms) = (Instant::now(), collector.now_ms.clone());
         let now = || start + Duration::from_millis(now_ms.load(SeqCst));
         let wait = |time: Duration| {
+            assert!(start.elapsed() < Duration::from_secs(20), "it never ended");
             thread::sleep(Duration::from_millis(1));
             now_ms.fetch_add(time.as_millis() as u64, SeqCst);
         };
         let result = sample(&files, &log, &mut collector, sending, now, wait);
         let problem = "The part that sends to the hub has stopped.";
         assert_eq!(result, Err(problem));
-        assert_eq!(lines(&files)[1..], [format!("error {problem}")]);
+        let mut lines = lines(&files);
+        // On a slow computer this takes more than a minute of the invented clock.
+        lines.retain(|line| !line.starts_with("timing"));
+        let [.., before, end] = &lines[..] else {
+            panic!("{lines:?}");
+        };
+        assert!(before.starts_with(last), "{before}");
+        assert_eq!(*end, format!("error {problem}"));
     }
 }

@@ -153,8 +153,7 @@ impl HttpBody for Events {
                 continue;
             }
             // After a fault there is no event this time.
-            let state = self.hub.with_fleet(|fleet| fleet.devices(self.hub.now()));
-            let Some(state) = state else {
+            let Some(state) = self.hub.devices() else {
                 continue;
             };
             // JSON has no line break in it, also if a text has one.
@@ -171,6 +170,7 @@ fn json(value: &impl serde::Serialize) -> String {
 mod tests {
     use super::*;
     use crate::database::in_memory;
+    use crate::fleet::{Fleet, Known};
     use serde_json::Value;
     use std::future::{pending, poll_fn};
     use std::sync::atomic::AtomicU64;
@@ -359,6 +359,28 @@ mod tests {
         line.set_full(true);
         let _more: Vec<_> = (0..4).map(|_| test.open(1, 1)).collect();
         test.is_closed(&mut events);
+    }
+
+    #[test]
+    fn the_first_event_after_a_sleep_of_the_hub_calls_no_machine_offline() {
+        let test = Test::new();
+        let machine = Known {
+            node: 1,
+            id: "1".into(),
+            name: "Example PC".into(),
+            facts: None,
+            last_seen_ms: None,
+            may_sleep: false,
+        };
+        let look = |fleet: &mut Fleet| fleet.look(test.hub.now(), vec![machine]);
+        test.hub.with_fleet(look).unwrap();
+        let mut events = test.open(1, 1);
+        for slept in [0, 20_000, 8 * 3_600_000] {
+            test.clock.fetch_add(slept, Ordering::Relaxed);
+            let event = test.next(&mut events).unwrap().unwrap();
+            let machines = "\"online\":0,\"stale\":1,\"offline\":0";
+            assert!(event.contains(machines), "{event}");
+        }
     }
 
     #[test]

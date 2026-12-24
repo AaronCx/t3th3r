@@ -91,8 +91,8 @@ impl Sending {
         let own = outbox.clone();
         let thread = thread::spawn(move || {
             let mut sender = Sender::new(system(), own.clone(), token_file, log);
-            // Only news wakes it. So a computer that hangs in a driver looks offline, and nothing
-            // is sent in a pause.
+            // Only news wakes it, and in a pause that is each second too. So a computer that hangs in a
+            // driver looks offline.
             loop {
                 own.wait();
                 sender.turn();
@@ -109,16 +109,23 @@ impl Sending {
     /// starts it again.
     pub fn sample(&mut self, snapshot: Box<Snapshot>) -> Result<(), &'static str> {
         let closed = self.buckets.sample(&snapshot);
-        self.outbox.put(Some(snapshot), closed);
+        self.put(Some(snapshot), closed)
+    }
+
+    /// Call it at each second of a pause, so that the hub knows why no sample comes. An error is the same
+    /// as for a sample.
+    pub fn paused(&mut self) -> Result<(), &'static str> {
+        // Only the first one has a bucket.
+        let closed = self.buckets.close();
+        self.put(None, closed)
+    }
+
+    fn put(&self, live: Option<Box<Snapshot>>, closed: Option<Closed>) -> Result<(), &'static str> {
+        self.outbox.put(live, closed);
         if self.thread.is_finished() {
             return Err("The part that sends to the hub has stopped.");
         }
         Ok(())
-    }
-
-    pub fn paused(&mut self) {
-        let closed = self.buckets.close();
-        self.outbox.put(None, closed);
     }
 
     /// Call it at the end of a pause, before the next sample.
@@ -250,11 +257,12 @@ impl<S: System> Sender<S> {
             // a long body, and a hub that is not there costs no work.
             none => (none.insert(connect(&mut self.system, pairing)?), 0),
         };
-        let (live, buckets) = self.outbox.look(most);
+        let (live, paused, buckets) = self.outbox.look(most);
         // The hub rejects a bucket that ends after this clock, so read it after the buckets.
         let ingest = Ingest {
             sent_at_unix_ms: unix_ms(),
             sent_boot_ms: self.system.boot_ms(),
+            paused,
             live: (*live).clone(),
             buckets: Vec::new(),
         };

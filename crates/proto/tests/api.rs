@@ -1,5 +1,5 @@
 use serde_json::{Value as Json, json};
-use t3th3r_proto::api::{Devices, History, Metric, Value};
+use t3th3r_proto::api::{Device, Devices, History, Machines, Metric, Totals, Value};
 
 /// An answer of the hub. Its own test makes sure that the hub gives exactly this one.
 const DEVICES: &str = include_str!("../../hub/tests/fixtures/devices.json");
@@ -53,10 +53,46 @@ fn a_reader_accepts_new_fields_and_new_metrics() {
     assert_eq!(json!(read(&newer)), expected);
 }
 
+/// A hub from before the alerts does not have this field.
+#[test]
+fn an_answer_without_alerts_can_be_read() {
+    let mut older = example();
+    older.as_object_mut().unwrap().remove("alerts").unwrap();
+    assert_eq!(read(&older).alerts, []);
+    assert_eq!(read(&older).devices, read(&example()).devices);
+}
+
+/// A program from before the alerts, with the fields that it knew. It meets a word for the state that no hub
+/// has sent before.
+#[test]
+fn a_reader_from_before_the_alerts_understands_the_answer() {
+    #[derive(serde::Deserialize)]
+    struct Older {
+        now_ms: u64,
+        hub_version: String,
+        machines: Machines,
+        totals: Totals,
+        devices: Vec<Device>,
+    }
+    let older: Older = serde_json::from_str(DEVICES).unwrap();
+    let newer = read(&example());
+    assert_eq!(
+        (older.now_ms, older.hub_version),
+        (newer.now_ms, newer.hub_version)
+    );
+    assert_eq!(
+        (older.machines, older.totals),
+        (newer.machines, newer.totals)
+    );
+    assert_eq!(older.devices, newer.devices);
+    assert_eq!(older.devices[3].state, "paused");
+}
+
 #[test]
 fn a_reader_accepts_new_words() {
     let mut newer = example();
-    let words: [(&str, &[&str]); 8] = [
+    let words: [(&str, &[&str]); 9] = [
+        ("/alerts/0", &["kind"]),
         ("/totals/power", &["status", "unit"]),
         ("/totals/power/sources", &["0"]),
         ("/devices/0", &["state", "platform"]),

@@ -34,9 +34,14 @@ impl Role {
     }
 }
 
-/// Makes a code for one machine, valid for 10 minutes. It looks like `WDJB-MJHT`.
-pub fn new_code(db: &mut Connection, now_unix_ms: u64) -> rusqlite::Result<String> {
-    add_code(db, Role::Machine, None, now_unix_ms)
+/// Makes a code for one machine, valid for 10 minutes. It looks like `WDJB-MJHT`. A machine that may sleep
+/// makes no alert when it is silent.
+pub fn new_code(
+    db: &mut Connection,
+    may_sleep: bool,
+    now_unix_ms: u64,
+) -> rusqlite::Result<String> {
+    add_code(db, Role::Machine, None, may_sleep, now_unix_ms)
 }
 
 /// Makes a code for one browser. It gets this name, or a similar one that is free.
@@ -45,13 +50,14 @@ pub fn new_viewer_code(
     name: &str,
     now_unix_ms: u64,
 ) -> rusqlite::Result<String> {
-    add_code(db, Role::Viewer, Some(name), now_unix_ms)
+    add_code(db, Role::Viewer, Some(name), false, now_unix_ms)
 }
 
 fn add_code(
     db: &mut Connection,
     role: Role,
     name: Option<&str>,
+    may_sleep: bool,
     now_unix_ms: u64,
 ) -> rusqlite::Result<String> {
     let mut code = String::new();
@@ -66,8 +72,14 @@ fn add_code(
     let change = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     delete_expired(&change, now)?;
     change.execute(
-        "INSERT INTO pair_codes(hash, role, name, expires) VALUES (?1, ?2, ?3, ?4)",
-        params![code_hash(&code), role.name(), name, (now + VALID_S) as i64],
+        "INSERT INTO pair_codes(hash, role, name, may_sleep, expires) VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![
+            code_hash(&code),
+            role.name(),
+            name,
+            may_sleep,
+            (now + VALID_S) as i64
+        ],
     )?;
     change.commit()?;
     code.insert(4, '-');
@@ -122,19 +134,22 @@ pub fn is_name(name: &str) -> bool {
     (1..=MAX_NAME).contains(&name.chars().count()) && !name.chars().any(char::is_control)
 }
 
-/// Uses up the code. The token of the machine works only from `address`, and its older one stops.
+/// Uses up the code. The token of the machine works only from `address`, and its older one stops. A machine
+/// that the hub knows already keeps its history. Its name and whether it may sleep are new.
 pub(crate) fn pair(
     db: &mut Connection,
     request: &PairRequest,
     address: IpAddr,
     now_unix_ms: u64,
 ) -> rusqlite::Result<Pairing> {
-    use_code(db, Role::Machine, &request.code, now_unix_ms, |db, _| {
+    let code = &request.code;
+    use_code(db, Role::Machine, code, now_unix_ms, |db, _, may_sleep| {
         let name = free_name(db, &request.name, &request.node_id)?;
         let node: i64 = db.query_row(
-            "INSERT INTO nodes(node_id, name) VALUES (?1, ?2)
-             ON CONFLICT(node_id) DO UPDATE SET name = excluded.name RETURNING id",
-            [&request.node_id, &name],
+            "INSERT INTO nodes(node_id, name, may_sleep) VALUES (?1, ?2, ?3)
+             ON CONFLICT(node_id) DO UPDATE SET name = excluded.name, may_sleep = excluded.may_sleep
+             RETURNING id",
+            params![&request.node_id, &name, may_sleep],
             |row| row.get(0),
         )?;
         let token = new_token();
@@ -156,7 +171,7 @@ pub(crate) fn pair_viewer(
     address: IpAddr,
     now_unix_ms: u64,
 ) -> rusqlite::Result<Pairing> {
-    use_code(db, Role::Viewer, code, now_unix_ms, |db, name| {
+    use_code(db, Role::Viewer, code, now_unix_ms, |db, name, _| {
         for token in old {
             let delete = "DELETE FROM credentials WHERE hash = ?1 AND role = 'viewer'";
             db.execute(delete, [hash(token)])?;
@@ -171,21 +186,21 @@ pub(crate) fn pair_viewer(
     })
 }
 
-/// `pair` gets the name that belongs to the code.
+/// `pair` gets the name that belongs to the code, and whether the machine may sleep.
 fn use_code(
     db: &mut Connection,
     role: Role,
     code: &str,
     now_unix_ms: u64,
-    pair: impl FnOnce(&Connection, Option<String>) -> rusqlite::Result<Paired>,
+    pair: impl FnOnce(&Connection, Option<String>, bool) -> rusqlite::Result<Paired>,
 ) -> rusqlite::Result<Pairing> {
     let change = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     delete_expired(&change, now_unix_ms / 1_000)?;
-    let delete = "DELETE FROM pair_codes WHERE hash = ?1 AND role = ?2 RETURNING name";
+    let delete = "DELETE FROM pair_codes WHERE hash = ?1 AND role = ?2 RETURNING name, may_sleep";
     let known = params![code_hash(code), role.name()];
-    let used = change.query_row(delete, known, |row| row.get(0));
+    let used = change.query_row(delete, known, |row| Ok((row.get(0)?, row.get(1)?)));
     let result = match used.optional()? {
-        Some(name) => Pairing::Done(pair(&change, name)?),
+        Some((name, may_sleep)) => Pairing::Done(pair(&change, name, may_sleep)?),
         None => {
             change.execute("UPDATE pair_codes SET wrong = wrong + 1", [])?;
             let delete = "DELETE FROM pair_codes WHERE wrong >= ?1";

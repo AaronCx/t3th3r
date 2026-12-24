@@ -65,6 +65,7 @@ fn fleet(samples: u64, step_ms: u64, change: impl Fn(&mut Ingest, u64)) -> Fleet
         name: "Example PC".into(),
         facts: None,
         last_seen_ms: None,
+        may_sleep: false,
     };
     let mut fleet = Fleet::new(at(0));
     fleet.look(at(0), vec![machine]);

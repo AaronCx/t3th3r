@@ -57,7 +57,7 @@ fn a_hostile_body_needs_little_memory() {
     let (head, buckets) = EXAMPLE.split_once("\"buckets\": ").unwrap();
     let (first, _) = buckets.split_once("\"series\": ").unwrap();
     let bucket = format!("{}\"series\": []}}", first.strip_prefix('[').unwrap());
-    let example = format!("{head}\"buckets\": [{bucket}]}}");
+    let example = format!("{head}\"paused\": true, \"buckets\": [{bucket}]}}");
     check("the example", &example, Ok((1, 0)), LITTLE);
     // The first field with this name gets another value.
     let with = |field: &str, value: &str| {
@@ -68,7 +68,7 @@ fn a_hostile_body_needs_little_memory() {
     // The errors of serde repeat a text in a wrong place, and each of these letters as `\u{7f}`.
     let text = format!("\"{}\"", "\u{7f}".repeat(BODY));
     check("a text", &text, Err(ReadError::Invalid), LITTLE);
-    let fields = "sent_at_unix_ms sent_boot_ms live version agent_version platform run_id seq \
+    let fields = "sent_at_unix_ms sent_boot_ms paused live version agent_version platform run_id seq \
         taken_at_unix_ms boot_ms awake_ms device os_version metrics gpus buckets";
     for field in fields.split_whitespace() {
         check(field, &with(field, &text), Err(ReadError::Invalid), LITTLE);

@@ -21,7 +21,7 @@ const USAGE: &str = "Usage: t3th3r agent --once --json
        t3th3r hub run [--listen IP:PORT]...  (at most 3)
        t3th3r hub install
        t3th3r hub uninstall
-       t3th3r hub pair
+       t3th3r hub pair [--may-sleep]
        t3th3r hub pair --viewer [NAME]
        t3th3r hub revoke NAME
        t3th3r schema";
@@ -65,7 +65,10 @@ enum HubCommand {
     Run(Vec<SocketAddrV4>),
     Install,
     Uninstall,
-    Pair,
+    Pair {
+        /// Whether it is no alert when this machine is silent.
+        may_sleep: bool,
+    },
     /// With the name that the browser gets.
     PairViewer(Option<String>),
     /// With the name of a machine or a browser.
@@ -86,7 +89,8 @@ fn hub_command(words: &[OsString]) -> Option<HubCommand> {
         }
         ("install", []) => Some(HubCommand::Install),
         ("uninstall", []) => Some(HubCommand::Uninstall),
-        ("pair", []) => Some(HubCommand::Pair),
+        ("pair", []) => Some(HubCommand::Pair { may_sleep: false }),
+        ("pair", [flag]) if flag == "--may-sleep" => Some(HubCommand::Pair { may_sleep: true }),
         ("pair", [flag]) if flag == "--viewer" => Some(HubCommand::PairViewer(None)),
         ("pair", [flag, name]) if flag == "--viewer" => {
             // Rather a wrong option than a name.
@@ -109,7 +113,7 @@ fn run_hub(command: HubCommand) -> ExitCode {
         }
         HubCommand::Install => install::install(HUB),
         HubCommand::Uninstall => install::uninstall(HUB),
-        HubCommand::Pair => hub::pair(),
+        HubCommand::Pair { may_sleep } => hub::pair(may_sleep),
         HubCommand::PairViewer(name) => hub::pair_viewer(name.as_deref().unwrap_or("Browser")),
         HubCommand::Revoke(name) => hub::revoke(&name),
     })
@@ -391,7 +395,9 @@ mod tests {
         );
         assert_eq!(parse("install"), Some(HubCommand::Install));
         assert_eq!(parse("uninstall"), Some(HubCommand::Uninstall));
-        assert_eq!(parse("pair"), Some(HubCommand::Pair));
+        for (words, may_sleep) in [("pair", false), ("pair --may-sleep", true)] {
+            assert_eq!(parse(words), Some(HubCommand::Pair { may_sleep }));
+        }
         assert_eq!(parse("pair --viewer"), Some(HubCommand::PairViewer(None)));
         let named = ["pair".into(), "--viewer".into(), "A phone".into()];
         assert_eq!(
@@ -421,6 +427,10 @@ mod tests {
             "pair synthetic --viewer",
             "pair --viewer --synthetic",
             "pair --viewer A phone",
+            "pair --viewer --may-sleep",
+            "pair --may-sleep --viewer",
+            "pair --may-sleep synthetic",
+            "pair --may-sleep --may-sleep",
             "revoke",
             "revoke A Mac",
         ] {

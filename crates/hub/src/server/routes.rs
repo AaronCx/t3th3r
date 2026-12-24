@@ -224,8 +224,9 @@ async fn pair_machine(State(caller): State<Caller>, request: Request) -> Result<
     let own = hub.clone();
     let paired = use_code(&hub, move |db| {
         let result = pair(db, &request, peer.ip(), unix_ms())?;
-        if matches!(result, Pairing::Done(_)) {
+        if let Pairing::Done(Paired { name, .. }) = &result {
             own.look_in(db);
+            own.with_fleet(|fleet| fleet.paired(name, own.now()));
         }
         Ok(result)
     });
@@ -445,8 +446,7 @@ async fn stream(State(caller): State<Caller>, headers: HeaderMap) -> Result<Resp
 async fn newest(caller: &Caller, headers: &HeaderMap) -> Result<Devices, Refusal> {
     viewer_token(caller, headers).await?;
     let Caller { hub, .. } = caller;
-    let devices = hub.with_fleet(|fleet| fleet.devices(hub.now()));
-    devices.ok_or(FAULT)
+    hub.devices().ok_or(FAULT)
 }
 
 /// The token with which the caller may read.
@@ -487,6 +487,10 @@ async fn ingest(State(caller): State<Caller>, request: Request) -> Result<Respon
         // Also after an error, so that a full disk does not make a machine look offline.
         let facts = own.with_fleet(|fleet| {
             fleet.take(node, arrived, &ingest);
+            if stored.is_err() {
+                // The agent begins to wait only after the answer.
+                fleet.not_stored(node, own.now());
+            }
             fleet.new_facts(node, arrived)
         });
         let lost = stored?;
@@ -560,6 +564,7 @@ async fn read(mut body: Body, limit: usize) -> Result<Vec<u8>, Refusal> {
 mod tests {
     use super::*;
     use crate::database::in_memory;
+    use crate::fleet::known;
     use crate::pairing::{new_code, new_viewer_code, revoke};
     use axum::body::Bytes;
     use hyper::body::Frame;
@@ -642,7 +647,11 @@ mod tests {
 
         /// Gives the token.
         fn pair(&self, machine: u32, name: &str) -> String {
-            let code = self.db(|db| new_code(db, unix_ms()));
+            self.pair_as(machine, name, false)
+        }
+
+        fn pair_as(&self, machine: u32, name: &str, may_sleep: bool) -> String {
+            let code = self.db(move |db| new_code(db, may_sleep, unix_ms()));
             let node_id = format!("{machine:032x}");
             let body = json!({"code": code, "node_id": node_id, "name": name});
             let (caller, request) = self.request("/v1/pair", &body);
@@ -665,8 +674,17 @@ mod tests {
         }
 
         fn devices(&self) -> Vec<Device> {
-            let devices = self.hub.with_fleet(|fleet| fleet.devices(self.hub.now()));
-            devices.unwrap().devices
+            self.hub.devices().unwrap().devices
+        }
+
+        /// The hub is awake for so long. Its only machine has this state in each second, and no alert.
+        fn wait(&self, seconds: u64, state: &str) {
+            for _ in 0..seconds {
+                self.clock.fetch_add(1_000, Ordering::Relaxed);
+                self.runtime.block_on(self.hub.beat());
+                let answer = self.hub.devices().unwrap();
+                assert_eq!((&*answer.devices[0].state, answer.alerts), (state, vec![]));
+            }
         }
 
         fn count(&self, query: &'static str) -> i64 {
@@ -703,12 +721,14 @@ mod tests {
     #[test]
     fn a_full_disk_does_not_make_a_machine_look_offline() {
         let test = Test::new();
+        test.wait(58, "stale");
         test.db(|db| {
             let fail = "CREATE TRIGGER fail BEFORE INSERT ON p300
                         BEGIN SELECT RAISE(ABORT, 'full'); END";
             db.execute_batch(fail)
         });
         assert_eq!(test.ingest(pc()), Err("failed"));
+        test.runtime.block_on(test.hub.beat());
         assert_eq!(test.count("SELECT count(*) FROM buckets"), 0);
         let [pc] = &test.devices()[..] else {
             panic!("there is one machine");
@@ -717,6 +737,31 @@ mod tests {
         assert!(pc.power.is_some());
         // It counts from the header of the request and not from the end of its body.
         assert_eq!(pc.metrics["memory_used"].age_ms, Some(2_000));
+        // Now the agent waits before it tries again. That is no silence, and its minute begins with the
+        // answer.
+        test.wait(2, "online");
+        test.wait(57, "stale");
+    }
+
+    /// Without them the hub refuses every sample, so it is no fault of a machine that none comes.
+    #[test]
+    fn a_hub_that_cannot_read_the_tokens_makes_no_alert() {
+        let test = Test::new();
+        test.wait(59, "stale");
+        test.ingest(pc()).unwrap();
+        test.runtime.block_on(test.hub.beat());
+        test.db(|db| db.execute_batch("ALTER TABLE credentials RENAME TO away"));
+        assert_eq!(test.ingest(pc()), Err("failed"));
+        test.wait(2, "online");
+        test.wait(70, "stale");
+        test.db(|db| db.execute_batch("ALTER TABLE away RENAME TO credentials"));
+        test.wait(60, "stale");
+        // Now it could have sent for a minute.
+        test.clock.fetch_add(1_000, Ordering::Relaxed);
+        test.runtime.block_on(test.hub.beat());
+        let answer = test.hub.devices().unwrap();
+        let kinds: Vec<_> = answer.alerts.iter().map(|one| &*one.kind).collect();
+        assert_eq!(kinds, ["offline"]);
     }
 
     #[test]
@@ -811,6 +856,70 @@ mod tests {
         test.db(|db| revoke(db, "Renamed"));
         test.runtime.block_on(test.hub.look());
         assert_eq!(names(&test), ["Example Mac"]);
+    }
+
+    /// The history belongs to the machine, and the last code says whether it may sleep.
+    #[test]
+    fn another_pairing_decides_anew_whether_a_machine_may_sleep() {
+        let mut test = Test::new();
+        test.ingest(pc()).unwrap();
+        test.pair(2, "Example Mac");
+        for (may_sleep, name) in [
+            (true, "Sleeper"),
+            (false, "Example PC"),
+            (true, "Example PC"),
+        ] {
+            let new = test.pair_as(1, name, may_sleep);
+            assert_eq!(test.ingest(pc()), Err("unauthorized"));
+            test.token = new;
+            assert_eq!(test.ingest(pc()), Ok(()));
+            assert_eq!(test.count("SELECT count(*) FROM buckets"), 6);
+            let known = test.db(|db| known(db));
+            let known: Vec<_> = known
+                .iter()
+                .map(|one| (one.node, &*one.name, one.may_sleep))
+                .collect();
+            assert_eq!(known, [(1, name, may_sleep), (2, "Example Mac", false)]);
+        }
+        // A code is only for one machine, so this stays with the first one.
+        assert_eq!(test.count("SELECT count(*) FROM pair_codes"), 0);
+    }
+
+    /// Nobody could hear it between the two, also if the hub did not look meanwhile.
+    #[test]
+    fn a_machine_that_is_paired_again_is_not_silent() {
+        for has_looked in [true, false] {
+            let mut test = Test::new();
+            test.wait(59, "stale");
+            test.ingest(pc()).unwrap();
+            test.runtime.block_on(test.hub.beat());
+            assert_eq!(test.devices()[0].state, "online");
+            assert!(test.db(|db| revoke(db, "Example PC")).is_some());
+            if has_looked {
+                test.runtime.block_on(test.hub.look());
+                assert_eq!(test.devices(), []);
+            }
+            test.clock.fetch_add(2_000, Ordering::Relaxed);
+            test.runtime.block_on(test.hub.beat());
+            // The body needs two more seconds.
+            test.token = test.pair(1, "Example PC");
+            test.wait(55, "stale");
+        }
+    }
+
+    /// The first question after a sleep of the hub computer comes before any of its regular work.
+    #[test]
+    fn no_machine_is_offline_because_the_hub_slept() {
+        let test = Test::new();
+        test.ingest(pc()).unwrap();
+        assert_eq!(test.devices()[0].state, "online");
+        test.clock.fetch_add(8 * 3_600_000, Ordering::Relaxed);
+        let answer = test.hub.devices().unwrap();
+        assert_eq!(
+            (&*answer.devices[0].state, answer.machines.stale),
+            ("stale", 1)
+        );
+        assert_eq!(answer.alerts, []);
     }
 
     #[test]

@@ -1,6 +1,34 @@
 {
   "components": {
     "schemas": {
+      "Alert": {
+        "description": "One thing that somebody should look at. It is here for as long as it lasts.",
+        "properties": {
+          "device": {
+            "description": "The `id` of the machine.",
+            "type": "string"
+          },
+          "kind": {
+            "description": "`stale` and `offline`: the `state` of a desktop that should be on. A laptop has no such alert, and\nneither has a machine that was paired with `--may-sleep`, or one of which nobody knows the\n`form_factor`. They also wait until the hub could hear the machine for 60 seconds: after its own\nstart, sleep or hang, after a step that it could not store, and after the pairing. A machine that\nbecomes silent in a pause is only an alert when it is offline.\n\n`heat`: `thermal_state` is 2 or more. `memory_pressure`: the metric with this name is 2 or more. Both\nlast until all samples of 60 seconds were lower, until nobody knows a value for 60 seconds, or until\na pause.",
+            "type": "string"
+          },
+          "since_ms": {
+            "description": "`last_seen_ms` of the machine for `stale` and `offline`, or the last message of a pause if it became\nsilent in it. For the others the first sample that was so high. It is null if that was the\nfirst one that the hub got at all, or the first one after a minute without a value or after a pause.\nThen it began at an unknown time before.",
+            "format": "int64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "kind",
+          "device",
+          "since_ms"
+        ],
+        "type": "object"
+      },
       "Break": {
         "description": "A time in which nobody measured the machine.",
         "properties": {
@@ -11,7 +39,7 @@
             "type": "integer"
           },
           "kind": {
-            "description": "`restarted`: the machine was started again. `stopped`: only its agent was. `paused`: somebody\npaused the agent. `asleep`: the machine slept. `missing`: it was awake and nobody measured it.\n`no_data`: nothing newer has arrived. The machine can be off, asleep or away, or it still has to\nsend the rest. If more than one is true, this is the first one in this order. A break that ends in\nthe last 10 seconds before the agent stops can have the kind `stopped` or `restarted` too.",
+            "description": "`restarted`: the machine was started again. `stopped`: only its agent was. `paused`: somebody\npaused the agent. `asleep`: the machine slept. `missing`: it was awake and nobody measured it.\n`no_data`: nothing newer has arrived. The machine can be off, asleep, away or still paused, or it\nstill has to send the rest. If more than one is true, this is the first one in this order. A break\nthat ends in the last 10 seconds before the agent stops can have the kind `stopped` or `restarted`\ntoo.",
             "type": "string"
           },
           "ms": {
@@ -66,7 +94,7 @@
             "type": "string"
           },
           "last_seen_ms": {
-            "description": "The time of the newest sample by the clock of the hub.",
+            "description": "The time of the newest sample by the clock of the hub. It is null if the hub does not know it.",
             "format": "int64",
             "minimum": 0,
             "type": [
@@ -119,7 +147,7 @@
             "type": "array"
           },
           "state": {
-            "description": "`online`: the newest sample is less than 5 seconds old. `stale`: less than 60 seconds, or the\nhub itself has run for less than that. `offline`: everything else, and then only the hardware\nand `energy_today` are here.",
+            "description": "`paused`: somebody has paused the agent, and it said so less than 5 seconds ago. `online`: the newest\nsample is less than 5 seconds old. `stale`: less than 60 seconds, or the hub could not hear the\nmachine for that long, because the hub itself was away or has just paired it. `offline`: everything\nelse. A machine that is paused or offline has only its hardware and `energy_today` here. That is also\nso for one that became silent in a pause.",
             "type": "string"
           }
         },
@@ -143,6 +171,13 @@
       "Devices": {
         "description": "All machines that are paired, and what they have together.",
         "properties": {
+          "alerts": {
+            "description": "What somebody should look at now. They are in the order of `devices`, and at most three are of one\nmachine: `stale` or `offline`, then `heat`, then `memory_pressure`.",
+            "items": {
+              "$ref": "#/components/schemas/Alert"
+            },
+            "type": "array"
+          },
           "devices": {
             "description": "In the order in which they were paired.",
             "items": {
@@ -171,6 +206,7 @@
           "hub_version",
           "machines",
           "totals",
+          "alerts",
           "devices"
         ],
         "type": "object"
@@ -425,7 +461,7 @@
             "type": "integer"
           },
           "high": {
-            "description": "Whether somebody should look at it. The hub decides that for `cpu_usage` and `memory_used`\nfrom 90%, `temperature` from 85 °C, `thermal_state` from 2 and `memory_pressure` from 1.",
+            "description": "Whether somebody should look at it. The hub decides that for `cpu_usage` and `memory_used`\nfrom 90%, `temperature` from 85 °C, and `thermal_state` and `memory_pressure` from 2.",
             "type": "boolean"
           },
           "reason": {
