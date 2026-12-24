@@ -13,12 +13,14 @@ use t3th3r_proto::v2::{
 use crate::{
     energy::{ChipEnergy, ChipPower, GpuEnergy},
     ioreport::{IoReport, ReportSource, has_chip_counters},
+    programs::AccountPrograms,
+    report::Timebase,
     residency::Frame,
 };
 #[cfg(target_arch = "aarch64")]
 use std::time::Instant;
 #[cfg(target_arch = "aarch64")]
-use t3th3r_proto::v2::{Gpu, GpuMetrics, Held};
+use t3th3r_proto::v2::{Gpu, GpuMetrics, Held, Programs};
 
 #[derive(Default)]
 pub struct MacosCollector {
@@ -26,6 +28,8 @@ pub struct MacosCollector {
     cpu: Previous<Vec<[u32; 4]>>,
     #[cfg(target_arch = "aarch64")]
     report: ReportRates,
+    #[cfg(target_arch = "aarch64")]
+    programs: AccountPrograms,
 }
 
 unsafe extern "C" {
@@ -301,7 +305,7 @@ unsafe fn sysctl<T>(name: &CStr) -> Option<T> {
     }
 }
 
-fn logical_cpus() -> Option<u32> {
+pub(super) fn logical_cpus() -> Option<u32> {
     // SAFETY: This fixed sysctl returns a 32-bit scalar.
     unsafe { sysctl::<u32>(c"hw.logicalcpu") }.filter(|&value| value > 0)
 }
@@ -438,6 +442,19 @@ fn clock(id: libc::clockid_t) -> Option<Duration> {
 
 fn clocks() -> Option<Clocks> {
     Clocks::read(|| clock(libc::CLOCK_UPTIME_RAW), continuous_time)
+}
+
+/// How long a tick of the Mach clocks is.
+#[cfg(target_arch = "aarch64")]
+#[allow(deprecated)] // libc recommends mach2 for Darwin clock interfaces.
+pub(super) fn timebase() -> Option<Timebase> {
+    let mut clock = libc::mach_timebase_info { numer: 0, denom: 0 };
+    // SAFETY: The output buffer matches mach_timebase_info_data_t.
+    let result = unsafe { libc::mach_timebase_info(&mut clock) };
+    (result == libc::KERN_SUCCESS).then_some(Timebase {
+        numer: clock.numer,
+        denom: clock.denom,
+    })
 }
 
 fn uptime() -> Option<u64> {
@@ -638,13 +655,19 @@ impl Collector for MacosCollector {
             gpus,
         }
     }
+
+    /// Only on Apple chips. Nobody has checked the unit of the CPU times on an Intel Mac.
+    #[cfg(target_arch = "aarch64")]
+    fn programs(&mut self, now: Moment, wanted: bool) -> Option<Programs> {
+        Some(self.programs.sample(now, wanted))
+    }
 }
 
 #[cfg(all(test, target_arch = "aarch64"))]
 mod tests {
     use super::*;
     use crate::energy::NANOJOULES;
-    use crate::report::{ELEMENT_BYTES, Span, Timebase};
+    use crate::report::{ELEMENT_BYTES, Span};
     use crate::residency::STATE_COUNT;
     use std::cell::Cell;
     use std::rc::Rc;

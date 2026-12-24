@@ -12,8 +12,8 @@ mod net;
 mod sampling;
 
 const MAX_SAMPLES: u16 = 3600;
-const USAGE: &str = "Usage: t3th3r agent --once --json
-       t3th3r agent --count N --json  (1 to 3600 samples)
+const USAGE: &str = "Usage: t3th3r agent --once --json [--programs]
+       t3th3r agent --count N --json [--programs]  (1 to 3600 samples)
        t3th3r agent run
        t3th3r agent install
        t3th3r agent uninstall
@@ -55,6 +55,17 @@ fn sample_count(options: &[OsString]) -> Option<u16> {
         .parse()
         .ok()
         .filter(|n| (1..=MAX_SAMPLES).contains(n))
+}
+
+/// Takes `--programs` out of the options and says whether it was there. A second one stays, and then it is an
+/// unknown option.
+fn take_programs(options: &[OsString]) -> (Vec<OsString>, bool) {
+    let mut options = options.to_vec();
+    let place = options.iter().position(|option| option == "--programs");
+    if let Some(place) = place {
+        options.remove(place);
+    }
+    (options, place.is_some())
 }
 
 /// What can follow `hub`.
@@ -150,10 +161,11 @@ fn write_json(mut out: impl Write, value: &impl serde::Serialize) -> Result<(), 
         .map_err(|_| NO_OUTPUT)
 }
 
-/// Writes one line for each sample.
+/// Writes one line for each sample. `programs` says whether each one gets the list of the programs.
 fn print_samples(
     collector: &mut impl Collector,
     count: u16,
+    programs: bool,
     ready: impl FnOnce(),
 ) -> Result<(), &'static str> {
     let mut out = io::stdout().lock();
@@ -167,9 +179,9 @@ fn print_samples(
         collector,
         numbers,
         ready,
-        Instant::now,
-        wait,
+        (Instant::now, wait),
         || false,
+        || programs.then_some(true),
         print,
     )
 }
@@ -225,7 +237,7 @@ fn main() -> ExitCode {
                 return usage_error();
             }
             let mut collector = NativeCollector::default();
-            print_samples(&mut collector, 1, || {
+            print_samples(&mut collector, 1, false, || {
                 let timeout = std::time::Duration::from_secs(60);
                 if wait_for_mark(io::stdin(), io::stderr(), timeout).is_err() {
                     std::process::exit(1);
@@ -268,7 +280,8 @@ fn main() -> ExitCode {
             }
         }
         [mode, options @ ..] if mode == "agent" => {
-            let Some(count) = sample_count(options) else {
+            let (options, programs) = take_programs(options);
+            let Some(count) = sample_count(&options) else {
                 return usage_error();
             };
             #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
@@ -277,7 +290,7 @@ fn main() -> ExitCode {
                 let mut collector = NativeCollector::default();
                 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
                 let mut collector = NativeCollector;
-                print_samples(&mut collector, count, || ())
+                print_samples(&mut collector, count, programs, || ())
             }
             #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
             {
@@ -372,6 +385,37 @@ mod tests {
             sample_count(&["--once".into(), "--count".into(), "2".into()]),
             None
         );
+    }
+
+    #[test]
+    fn the_programs_can_stand_once_at_any_place() {
+        let parse = |words: &str| {
+            let words: Vec<_> = words.split(' ').map(OsString::from).collect();
+            let (options, programs) = take_programs(&words);
+            sample_count(&options).map(|count| (count, programs))
+        };
+        assert_eq!(parse("--once --json"), Some((1, false)));
+        for (words, count) in [
+            ("--programs --once --json", 1),
+            ("--json --programs --once", 1),
+            ("--once --json --programs", 1),
+            ("--programs --count 7 --json", 7),
+            ("--count --programs 7 --json", 7),
+            ("--json --count 7 --programs", 7),
+        ] {
+            assert_eq!(parse(words), Some((count, true)), "{words}");
+        }
+        for invalid in [
+            "--programs",
+            "--programs --json",
+            "--programs --once",
+            "--programs --once --json --programs",
+            "--count --programs --json",
+            "--program --once --json",
+            "run --programs",
+        ] {
+            assert_eq!(parse(invalid), None, "{invalid}");
+        }
     }
 
     #[test]

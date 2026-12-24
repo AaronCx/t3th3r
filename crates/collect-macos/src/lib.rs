@@ -7,6 +7,9 @@ mod ioreport;
 #[cfg(target_os = "macos")]
 mod native;
 
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+mod programs;
+
 #[cfg(target_os = "macos")]
 mod registry;
 

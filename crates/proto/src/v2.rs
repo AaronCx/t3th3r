@@ -22,7 +22,7 @@ mod sampling;
 mod table;
 
 pub use ingest::{Agg, Bucket, Ingest, PairRequest, Paired, Problem, Status, Stored};
-pub use programs::{MAX_PROGRAMS, Programs, checked, clean_name};
+pub use programs::{MAX_PROGRAMS, Pass, Process, ProgramList, Programs, checked, clean_name};
 pub use sampling::{Clocks, Collected, Collector, Held, Moment, Previous, SampleWindow};
 pub use table::{Entry, GpuMetrics, MAX_WHOLE, Metrics, Reading, WITHOUT_HISTORY, violations};
 

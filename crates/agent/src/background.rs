@@ -114,9 +114,10 @@ fn sample(
         collector,
         1..,
         || (),
-        now,
-        wait,
+        (now, wait),
         || files.pause.exists(),
+        // The background agent does not list programs yet.
+        || None,
         |event| {
             match event {
                 Event::Started { run_id } => {

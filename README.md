@@ -11,6 +11,7 @@ T3TH3R is an [MIT-licensed](LICENSE), local-first fleet monitor for people runni
 | Power in watts | The whole Mac and the GPU (estimated), on Apple Silicon. CPU, Neural Engine and the whole chip (all estimated), on base M1 to M4 with macOS 27 | Each NVIDIA GPU, with a current driver. Processor package and its cores (both estimated), where Windows offers the counters |
 | Heat and fans | Thermal state. System fan speed, on Apple Silicon. Hottest CPU or GPU die sensor, on base M1 to M4 | For each GPU: main temperature and main fan speed, on supported WDDM hardware |
 | Uptime | Yes | Yes |
+| Programs | Only [with `--programs`](#programs-on-apple-silicon): the names, CPU usage and memory of the five that use the most of each, on Apple Silicon | No |
 
 On Linux the agent runs and prints a snapshot, but there are no readings in it yet.
 
@@ -48,13 +49,14 @@ cargo run --locked -- schema
 
 - `--once` writes one snapshot to stdout and exits.
 - `--count N` takes 1 to 3600 samples in one process, one each second, sharing startup costs across the series. Use it in place of `--once`. The example emits 60 newline-delimited JSON objects and flushes each one as soon as it is ready.
+- `--programs` with `--once` or `--count` adds [the programs that use the most](#programs-on-apple-silicon) to each snapshot, so far only on Apple Silicon. It can stand once, at any place after `agent`.
 - `schema` prints the JSON Schema of one snapshot. It explains every reading, and it accepts fields, sources and reasons that a later version adds.
 
 The first read only begins the windows, so the first output comes about one second after the setup. From then on the agent takes one sample each second, counted from the first read, and never waits inside one. **Each rate covers the time since the sample before, so the windows touch.** If a sample begins late, or if it or its output takes too long, the agent goes on at a later second and does not make up for the skipped ones. It stops on an output error. The count limits the number of samples, not the time.
 
 Sources that take long to open stay open for the whole run. If one fails in three samples in a row, the agent closes it and opens it again. It waits at least a minute between two openings, then twice as long each time, up to one hour. So a counter that is missing right after sign-in can still appear later. A read that only takes too long, because every processor is busy, does not count as a failure. Opening again needs much more computing than a read, so on a busy computer it could cost several samples.
 
-With `--once` and `--count` the agent stores and sends nothing. The background agent keeps [a small log](#the-log) without readings, and it sends snapshots only to [the hub that you paired it with](#what-an-agent-sends). **A snapshot names your hardware:** the model of the computer, the processor and the GPUs, the system version and, on Windows, the PCI address of each GPU. It has no computer name, account, serial number, process list or network data. Its `run_id` is random and new at every start. The clocks still show when the machine was last started, so outputs of the same machine can be matched. Readings and timestamps can still reveal patterns of activity. Keep any redirected output private.
+With `--once` and `--count` the agent stores and sends nothing. The background agent keeps [a small log](#the-log) without readings, and it sends snapshots only to [the hub that you paired it with](#what-an-agent-sends). **A snapshot names your hardware:** the model of the computer, the processor and the GPUs, the system version and, on Windows, the PCI address of each GPU. It has no computer name, account, serial number, process list or network data. **Only if you ask with `--programs` does it also have [names of programs](#programs-on-apple-silicon).** Its `run_id` is random and new at every start. The clocks still show when the machine was last started, so outputs of the same machine can be matched. Readings and timestamps can still reveal patterns of activity. Keep any redirected output private.
 
 ## Run it in the background
 
@@ -309,7 +311,7 @@ The same browser can read the past of one machine at `http://127.0.0.1:7433/t3th
 
 **A paired agent sends only to the hub that it was paired with.** It uses no other server, no proxy and follows no redirect.
 
-- **Each second:** the newest snapshot, with all the fields under [Read a snapshot](#read-a-snapshot). In a test on a Mac this was about 4 KB each time, so about a third of a gigabyte in a day. [In a pause](#pause) it is the last snapshot again and again.
+- **Each second:** the newest snapshot, with all the fields under [Read a snapshot](#read-a-snapshot) except `programs`. In a test on a Mac this was about 4 KB each time, so about a third of a gigabyte in a day. [In a pause](#pause) it is the last snapshot again and again.
 - **Every 10 seconds:** a step with the number, the sum, the lowest and the highest value of each reading, and when the samples were taken, how long the computer slept and how long the agent was paused. The hub stores these steps in its database. Of the snapshots it keeps the newest one and the values of the last 5 minutes, only in memory. The hardware in it also goes into the database, so that the hub still knows it after a restart: the model, the processor and the GPUs with their PCI addresses, the memory, the system version and the version of the agent.
 - **Once, when you pair:** the code, the name of the computer and the random ID from `agent.node`.
 - **Where to:** only `127.0.0.1` or an address in your Tailscale network. Before it sends anything, the agent checks that this machine still has the Tailscale address with which it paired. So the token does not go into another network with the same addresses.
@@ -419,6 +421,7 @@ The agent prints snapshot format 2.
 | `device` | System version, model, processor name, and `laptop` or `desktop`. Each has its source, or is `null` if unknown. |
 | `metrics` | The readings of the whole machine |
 | `gpus` | One entry for each GPU, with a `key`, a `name` and its own `metrics`. The key is `apple` on a Mac. On Windows it is the PCI address, which normally stays the same after a restart. |
+| `programs` | Only with `--programs`, and so far only on Apple Silicon: [the programs that use the most](#programs-on-apple-silicon) |
 
 Each reading has a unit, a source and one of three states:
 
@@ -519,6 +522,27 @@ A fan at full speed can run slightly above its rated maximum, so the agent accep
 - The names of the sensors change with every chip, and no single key works on all of them. The agent therefore has one fixed list per chip. A new chip has no temperature until its sensors are known, instead of a wrong one. The M1 and M4 lists were checked on real Macs. The M2 and M3 lists come from [published readings](https://github.com/dkorunic/iSMC/tree/master/internal/reports).
 - The controller updates the values about once a second. The plain key is not the peak of that second, so a short peak can be higher. A sensor that reads 0 belongs to a part that is off, so the agent skips it. One missing or impossible sensor makes the whole reading `unavailable`, because it could hide the highest one.
 - It covers the CPU and GPU only. Memory, storage, battery and case are not included. The sensors that macOS calls `PMU tdie` sit in the power management chips, so the agent does not use them.
+
+#### Programs on Apple Silicon
+
+```sh
+cargo run --locked -- agent --once --json --programs
+```
+
+With `--programs` each snapshot has the field `programs`: **the names of up to ten programs with their CPU usage and memory,** the five with the highest CPU usage in `by_cpu` and the five with the most memory in `by_memory`. It has no arguments, paths, window titles or names of documents. The name of a program can still tell something about you, so keep the output private.
+
+**Without the option the agent looks at no process. The background agent does not read or send this list yet, also after pairing.** On Windows, on Linux and on an Intel Mac the option is allowed, but the field is missing.
+
+- **Only programs of your account are in it,** so `scope` is `account`. Without administrator rights macOS says nothing about the others, such as the window server and the kernel. Programs that start and end between two reads are missing too. During a build that can be many. So the lines do not add up to `cpu_usage`.
+- **All processes with one name are one program.** A part of an app has the name of the app. Any other program has the name of its file. All Python programs look the same, and so do all programs that run in Node.js.
+- **The name can be only a version, such as `1.2.3`.** Some tools name their file after their version. In a place like `share/example-tool/versions/1.2.3`, also with `lib` or `opt` instead of `share`, the program still has the name of the tool, if the version has no letter. Otherwise only the version is shown, because the name of a folder could be private.
+- **If an update has already deleted the file when the agent first sees the program,** only the name of the file is left, cut to 31 bytes. This is also true for a part of an app, which then has a line of its own.
+- **`cpu_percent` is the share of the whole machine.** 100 means that all processors are full. Activity Monitor counts one core as 100%, so its numbers are higher. The value is the average between two reads, normally of 5 seconds, and in the first sample of about one.
+- **`memory_bytes` need not add up to `memory_used`, in either direction.** It is the physical footprint. That includes memory that is compressed or moved to the disk, so a program can show more than it holds in RAM. Memory that processes share can count twice. A model that is mapped from its file counts little or not at all, although it fills the RAM.
+- **The order can be off by a little.** A program keeps its line until another one uses at least one percentage point more, or a tenth more memory. Otherwise two programs that are about equal would change places all the time.
+- **The list has its own age.** The agent reads the processes every 5 seconds and repeats the list until then. `window_start_unix_ms` and `observed_at_unix_ms` say which time it covers. If a read fails, takes more than 100 ms or could have a hole, the agent keeps the old list and tries again. After 10 seconds without a new one `programs` is `unavailable`, with the reason `read_failed` or `no_window`.
+
+The source is `macos_libproc`. The agent uses `proc_listpids`, `proc_pid_rusage`, `proc_pidpath` and `proc_name`. They need no administrator rights and are in Apple’s public SDK, but **their header `libproc.h` says that it has private interfaces, which can change in future releases.** The path of a program is only used to find its name and is thrown away at once.
 
 ### Windows
 
