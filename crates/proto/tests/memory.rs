@@ -108,6 +108,33 @@ fn a_hostile_body_needs_little_memory() {
         expected,
         2 * BODY,
     );
+    // A list of programs. Its rows and its texts end, however long they were in the request.
+    let programs = |rows: &str| {
+        let list = format!(
+            r#"{{"status": "measured", "source": "a", "scope": "b", "window_start_unix_ms": 1,
+                "observed_at_unix_ms": 2, "by_cpu": {rows}, "by_memory": []}}"#
+        );
+        with("gpus", &format!("[], \"programs\": {list}"))
+    };
+    let row = |name: &str| format!(r#"{{"name":"{name}","cpu_percent":1,"memory_bytes":1}}"#);
+    let short = |item: &str| programs(&list(item, 200_000).0);
+    let long = |letter: &str| {
+        programs(&format!(
+            "[{}]",
+            row(&letter.repeat(200_000 / letter.len()))
+        ))
+    };
+    for (what, body, limit) in [
+        ("rows without names", short(r#"["a",1,1]"#), LITTLE),
+        ("rows with one name", short(&row("a")), LITTLE),
+        ("a long name", long("a"), 1_000_000),
+        ("a long name in another form", long("\\u0061"), 1_000_000),
+    ] {
+        check(what, &body, Ok((1, 0)), limit);
+    }
+    let text = with("gpus", &format!("[], \"programs\": {text}"));
+    check("a text as the list", &text, Err(ReadError::Invalid), LITTLE);
+
     // The largest need of all.
     let deep = list(&format!("{}{}", "[".repeat(100), "]".repeat(100)), 260_000).0;
     let metrics = format!(r#"{{"cpu_usage": {{"status": "measured", "future": {deep}}}}}"#);

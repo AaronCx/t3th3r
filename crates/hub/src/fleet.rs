@@ -12,11 +12,12 @@ use std::fmt::Display;
 use std::iter::once;
 use std::mem;
 use t3th3r_proto::api::{
-    Alert, Device, Devices, Energy, Fact, Facts, Gpu, Machines, Metric, Power, Total, Totals,
-    Value, Word,
+    Alert, Device, Devices, Energy, Fact, Facts, Gpu, Machines, Metric, Power, Programs, Total,
+    Totals, Value, Word,
 };
 use t3th3r_proto::v2::{
-    self, DeviceFacts, Entry, Ingest, MAX_WHOLE, Reason, Status, Unit, WITHOUT_HISTORY,
+    self, DeviceFacts, Entry, Ingest, MAX_WHOLE, Reason, Snapshot, Status, Unit, WITHOUT_HISTORY,
+    clean_name,
 };
 
 /// So long a machine is online after its newest sample or paused after its last word, and a reading counts
@@ -41,8 +42,9 @@ const WRITE_MS: u64 = 60_000;
 const SUM_MS: u64 = 60_000;
 /// A clock that is wrong by more is a problem.
 const MAX_WRONG_MS: u64 = 60_000;
-// A machine can send any text, and everybody gets the answer again each second. With these limits and
-// `MAX_SERIES` one machine adds 64 KB at most. A PC with 16 GPUs needs less than half of that.
+// A machine can send any text, and everybody gets the answer again each second. With these limits,
+// `MAX_SERIES` and ten programs one machine adds 64 KB at most. A PC with 16 GPUs needs less than half of
+// that.
 /// The most GPUs of one machine. A snapshot can have twice as many.
 const MAX_GPUS: usize = 32;
 /// The longest text, such as the name of a processor, in bytes of the JSON.
@@ -61,6 +63,7 @@ const LEVELS: [(&str, &str); 2] = [
 ];
 pub(crate) const MEASURED: &str = "measured";
 const ESTIMATED: &str = "estimated";
+const UNAVAILABLE: &str = "unavailable";
 /// No snapshot has this unit.
 const WATT_HOURS: &str = "watt_hours";
 
@@ -376,6 +379,9 @@ struct Sample {
     readings: BTreeMap<Key, Reading>,
     /// The watts that had a value in this run.
     powers: BTreeSet<Key>,
+    /// Only from this sample. One without a list ends the one before. The names in it are private, so
+    /// they are only here and in the answer.
+    programs: Option<(Programs, Age)>,
 }
 
 /// The key of the GPU and the metric. A metric of the whole machine has no GPU.
@@ -528,6 +534,7 @@ impl Machine {
             gpus: BTreeMap::new(),
             readings: BTreeMap::new(),
             powers,
+            programs: programs(live, age),
         };
         let mut hardware = Hardware {
             agent_version: Some(cut(&live.agent_version, MAX_TEXT)),
@@ -679,6 +686,7 @@ impl Machine {
             main_gpu,
             power: live.and_then(|newest| newest.power(now)),
             energy_today,
+            programs: live.and_then(|newest| newest.programs(now)),
         }
     }
 
@@ -712,6 +720,14 @@ impl Machine {
 }
 
 impl Sample {
+    fn programs(&self, now: Now) -> Option<Programs> {
+        let (programs, age) = self.programs.as_ref()?;
+        Some(Programs {
+            age_ms: age.at(now).min(MAX_WHOLE),
+            ..programs.clone()
+        })
+    }
+
     /// Whether this metric of the machine is high. None if this sample has no value for it.
     fn is_high(&self, metric: &'static str) -> Option<bool> {
         let reading = self.readings.get(&(None, metric));
@@ -1063,7 +1079,7 @@ pub(crate) fn rounded(value: Value) -> Value {
 fn metric(entry: &Entry) -> Metric {
     let (status, value, reason) = match entry.value {
         Ok((is, value)) => (status(is == Status::Estimated), Some(value), None),
-        Err(reason) => ("unavailable".into(), None, Some(word(reason))),
+        Err(reason) => (UNAVAILABLE.into(), None, Some(word(reason))),
     };
     Metric {
         status,
@@ -1074,6 +1090,59 @@ fn metric(entry: &Entry) -> Metric {
         age_ms: None,
         high: false,
     }
+}
+
+/// The list of a sample of this age. None if there is no list, or if its times cannot be true. The reader of
+/// the request has cut the lists and the names already.
+fn programs(live: &Snapshot, age: Age) -> Option<(Programs, Age)> {
+    // `word` cuts every text of a machine, but it does not look for letters that nobody can see.
+    let visible = |text: &dyn Display| word(clean_name(&text.to_string()).unwrap_or_default());
+    let (at_unix_ms, programs) = match live.programs.as_ref()? {
+        v2::Programs::Measured {
+            source,
+            scope,
+            window_start_unix_ms,
+            observed_at_unix_ms,
+            by_cpu,
+            by_memory,
+        } => {
+            let window_ms = observed_at_unix_ms.checked_sub(*window_start_unix_ms)?;
+            let programs = Programs {
+                status: MEASURED.into(),
+                reason: None,
+                source: visible(source),
+                scope: Some(visible(scope)),
+                age_ms: 0,
+                window_ms: Some(window_ms),
+                by_cpu: by_cpu.clone(),
+                by_memory: by_memory.clone(),
+            };
+            (*observed_at_unix_ms, programs)
+        }
+        v2::Programs::Unavailable {
+            source,
+            attempted_at_unix_ms,
+            reason,
+        } => {
+            let programs = Programs {
+                status: UNAVAILABLE.into(),
+                reason: Some(visible(reason)),
+                source: visible(source),
+                scope: None,
+                age_ms: 0,
+                window_ms: None,
+                by_cpu: Vec::new(),
+                by_memory: Vec::new(),
+            };
+            (*attempted_at_unix_ms, programs)
+        }
+    };
+    // Both times are of one clock, so it does not matter whether that is right.
+    let age = Age {
+        ms: age.ms + live.taken_at_unix_ms.saturating_sub(at_unix_ms),
+        ..age
+    };
+    (at_unix_ms <= MAX_WHOLE).then_some((programs, age))
 }
 
 fn status(is_estimated: bool) -> Word {

@@ -290,6 +290,47 @@
         "since_ms": 1800000000000,
         "covered_ms": 9969000,
         "scope": "machine"
+      },
+      "programs": {
+        "status": "measured",
+        "source": "macos_libproc",
+        "scope": "account",
+        "age_ms": 2612,
+        "window_ms": 5000,
+        "by_cpu": [
+          {
+            "name": "Example Browser",
+            "cpu_percent": 12.21,
+            "memory_bytes": 3328599654
+          },
+          {
+            "name": "model-server",
+            "cpu_percent": 4.08,
+            "memory_bytes": 10522669875
+          },
+          {
+            "name": "Beispiel für \"Töne\"",
+            "cpu_percent": 0.0,
+            "memory_bytes": 0
+          }
+        ],
+        "by_memory": [
+          {
+            "name": "model-server",
+            "cpu_percent": 4.08,
+            "memory_bytes": 10522669875
+          },
+          {
+            "name": "Example Browser",
+            "cpu_percent": 12.21,
+            "memory_bytes": 3328599654
+          },
+          {
+            "name": "Beispiel für \"Töne\"",
+            "cpu_percent": 0.0,
+            "memory_bytes": 0
+          }
+        ]
       }
     },
     {
@@ -502,6 +543,14 @@
         "since_ms": 1800000000000,
         "covered_ms": 8990000,
         "scope": "processor_and_gpus"
+      },
+      "programs": {
+        "status": "unavailable",
+        "reason": "switched_off",
+        "source": "windows_process_list",
+        "age_ms": 800,
+        "by_cpu": [],
+        "by_memory": []
       }
     },
     {
@@ -592,7 +641,8 @@
         "since_ms": 1800000000000,
         "covered_ms": 1500000,
         "scope": "machine"
-      }
+      },
+      "programs": null
     },
     {
       "id": "00000000000000000000000000000004",
@@ -682,7 +732,8 @@
         "since_ms": 1800000000000,
         "covered_ms": 9390000,
         "scope": "machine"
-      }
+      },
+      "programs": null
     }
   ]
 }

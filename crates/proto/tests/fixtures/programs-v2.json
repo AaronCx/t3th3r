@@ -1,0 +1,85 @@
+[
+  {
+    "version": 2,
+    "agent_version": "0.1.0",
+    "platform": "macos",
+    "run_id": "00000000000000000000000000000001",
+    "seq": 7,
+    "taken_at_unix_ms": 1700000000000,
+    "boot_ms": 90000000,
+    "awake_ms": 80000000,
+    "device": {
+      "os_version": null,
+      "model": null,
+      "cpu_name": null,
+      "form_factor": null
+    },
+    "metrics": {},
+    "gpus": [],
+    "programs": {
+      "status": "measured",
+      "source": "macos_libproc",
+      "scope": "account",
+      "window_start_unix_ms": 1699999992988,
+      "observed_at_unix_ms": 1699999997988,
+      "by_cpu": [
+        {
+          "name": "Example Browser",
+          "cpu_percent": 12.21,
+          "memory_bytes": 3328599654
+        },
+        {
+          "name": "model-server",
+          "cpu_percent": 4.08,
+          "memory_bytes": 10522669875
+        },
+        {
+          "name": "Beispiel für \"Töne\"",
+          "cpu_percent": 0.0,
+          "memory_bytes": 0
+        }
+      ],
+      "by_memory": [
+        {
+          "name": "model-server",
+          "cpu_percent": 4.08,
+          "memory_bytes": 10522669875
+        },
+        {
+          "name": "Example Browser",
+          "cpu_percent": 12.21,
+          "memory_bytes": 3328599654
+        },
+        {
+          "name": "Beispiel für \"Töne\"",
+          "cpu_percent": 0.0,
+          "memory_bytes": 0
+        }
+      ]
+    }
+  },
+  {
+    "version": 2,
+    "agent_version": "0.1.0",
+    "platform": "windows",
+    "run_id": "00000000000000000000000000000002",
+    "seq": 7,
+    "taken_at_unix_ms": 1700000000000,
+    "boot_ms": 90000000,
+    "awake_ms": 80000000,
+    "device": {
+      "os_version": null,
+      "model": null,
+      "cpu_name": null,
+      "form_factor": null
+    },
+    "metrics": {},
+    "gpus": [],
+    "programs": {
+      "status": "unavailable",
+      "source": "windows_process_list",
+      "attempted_at_unix_ms": 1700000000000,
+      "reason": "switched_off"
+    }
+  }
+]

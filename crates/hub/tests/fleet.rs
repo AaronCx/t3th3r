@@ -5,7 +5,7 @@ use serde_json::{Value as Json, json};
 use t3th3r_hub::fleet::{Fleet, Known, Now, known, write_facts};
 use t3th3r_hub::history::energy::{Day, Today, Used};
 use t3th3r_hub::ingest::store;
-use t3th3r_proto::api::{Alert, Device, Devices, Metric as Shown, Total, Value};
+use t3th3r_proto::api::{Alert, Device, Devices, Metric as Shown, Programs, Total, Value};
 use t3th3r_proto::v2::{
     Gpu, GpuMetrics, Ingest, MAX_WHOLE, Metric, Metrics, Reason, Snapshot, Source, Unit,
 };
@@ -13,6 +13,7 @@ use t3th3r_proto::v2::{
 const MACOS: &str = include_str!("../../proto/tests/fixtures/snapshot-v2-macos.json");
 const WINDOWS: &str = include_str!("../../proto/tests/fixtures/snapshot-v2-windows.json");
 const EXAMPLE: &str = include_str!("../../proto/tests/fixtures/ingest-v2.json");
+const PROGRAMS: &str = include_str!("../../proto/tests/fixtures/programs-v2.json");
 const FROZEN: &str = include_str!("fixtures/devices.json");
 
 /// When the hub starts.
@@ -65,6 +66,30 @@ fn mac_at(ms: u64) -> Snapshot {
 /// processor and has no watts and no memory of its own. Rates end 12 ms before the sample.
 fn pc_at(ms: u64) -> Snapshot {
     example(WINDOWS, ms)
+}
+
+/// The first example with the programs of its account, 2,012 ms older than the sample.
+fn mac_with_programs(ms: u64) -> Snapshot {
+    with_programs(MACOS, 0, ms)
+}
+
+/// The second one, on which somebody has switched the list off.
+fn pc_without_programs(ms: u64) -> Snapshot {
+    with_programs(WINDOWS, 1, ms)
+}
+
+fn with_programs(text: &str, number: usize, ms: u64) -> Snapshot {
+    let mut json: Json = serde_json::from_str(text).unwrap();
+    let mut lists: Json = serde_json::from_str(PROGRAMS).unwrap();
+    json["programs"] = lists[number]["programs"].take();
+    example(&json.to_string(), ms)
+}
+
+/// The same snapshot after a change to its list.
+fn change_list(live: &Snapshot, change: impl Fn(&mut Json)) -> Snapshot {
+    let mut json = json!(live);
+    change(&mut json["programs"]);
+    Snapshot::read(json.to_string().as_bytes()).unwrap()
 }
 
 fn request(live: Snapshot) -> Ingest {
@@ -641,6 +666,239 @@ fn a_new_hub_and_one_that_slept_see_a_pause_at_its_next_message() {
     assert_eq!((&*pc.state, names(&pc)), ("stale", PC_HARDWARE.to_vec()));
     hub.send_paused(1, &last, 9_000_000 + HOUR, 2_000 + HOUR);
     assert_eq!(hub.state(1, 2_000 + HOUR), "paused");
+}
+
+/// The names of the programs with the most memory and the age of the list, if there is one.
+fn list(device: &Device) -> Option<(Vec<&str>, u64)> {
+    let programs = device.programs.as_ref()?;
+    assert_eq!((&*programs.status, &programs.reason), ("measured", &None));
+    let names = programs.by_memory.iter().map(|one| &*one.name);
+    Some((names.collect(), programs.age_ms))
+}
+
+const NAMES: [&str; 3] = ["model-server", "Example Browser", "Beispiel für \"Töne\""];
+
+#[test]
+fn a_list_of_programs_is_as_old_as_its_machine_says() {
+    let mut hub = Hub::new(2);
+    hub.send(2, pc_without_programs(100_000));
+    hub.send(1, mac_with_programs(100_000));
+    for (ms, state) in [
+        (0, "online"),
+        (4_999, "online"),
+        (5_000, "stale"),
+        (59_999, "stale"),
+        (60_000, "offline"),
+    ] {
+        let mac = hub.device(1, at(100_000 + ms));
+        let expected = (state != "offline").then_some((NAMES.to_vec(), 2_012 + ms));
+        assert_eq!((&*mac.state, list(&mac)), (state, expected));
+        let pc = hub.device(2, at(100_000 + ms));
+        assert_eq!(pc.programs.is_none(), state == "offline");
+    }
+    let Some(shown) = hub.device(1, at(100_500)).programs else {
+        panic!("the machine is online");
+    };
+    let first = json!(shown.by_cpu[0]);
+    let browser =
+        json!({"name": "Example Browser", "cpu_percent": 12.21, "memory_bytes": 3_328_599_654_u64});
+    assert_eq!(first, browser);
+    assert_eq!(
+        (&*shown.source, shown.scope.as_deref()),
+        ("macos_libproc", Some("account"))
+    );
+    assert_eq!((shown.age_ms, shown.window_ms), (2_512, Some(5_000)));
+    let off = Programs {
+        status: "unavailable".into(),
+        reason: Some("switched_off".into()),
+        source: "windows_process_list".into(),
+        scope: None,
+        age_ms: 500,
+        window_ms: None,
+        by_cpu: Vec::new(),
+        by_memory: Vec::new(),
+    };
+    assert_eq!(hub.device(2, at(100_500)).programs, Some(off));
+
+    // The hub slept for an hour. Then the list is that old, like all readings.
+    hub.0.look(at(100_000), vec![machine(1), machine(2)]);
+    hub.0.notice(at(100_000 + HOUR));
+    let mac = hub.device(1, at(100_000 + HOUR));
+    assert_eq!(
+        (&*mac.state, list(&mac).unwrap().1),
+        ("stale", HOUR + 2_012)
+    );
+}
+
+#[test]
+fn only_the_list_of_the_newest_sample_counts() {
+    let mut hub = Hub::new(1);
+    let ages = |hub: &Hub, ms| list(&hub.device(1, at(ms))).map(|(_, age)| age);
+    hub.send(1, mac_with_programs(100_000));
+    // An older sample that comes later changes nothing.
+    hub.send_late(1, mac_at(99_000), 99_000, 100_100);
+    assert_eq!(ages(&hub, 100_100), Some(2_112));
+    // The next sample has none, for example from an older agent. Other than a value of a metric, the last list
+    // does not stay for a while.
+    hub.send(1, mac_at(101_000));
+    assert_eq!(hub.device(1, at(101_000)).programs, None);
+    assert!(hub.device(1, at(101_000)).metrics.contains_key("cpu_usage"));
+
+    // A sample waits in the machine for 200 ms, and then its request needs 50 ms more than the fastest one.
+    hub.send_late(1, mac_with_programs(102_000), 102_200, 102_250);
+    assert_eq!(ages(&hub, 102_300), Some(2_012 + 300));
+    // Somebody switches it off, and the names are gone with the next sample.
+    let mut live = mac_at(103_000);
+    live.programs = pc_without_programs(103_000).programs;
+    hub.send(1, live);
+    let programs = hub.device(1, at(103_000)).programs.unwrap();
+    assert_eq!(
+        (programs.reason, programs.by_cpu),
+        (Some("switched_off".into()), vec![])
+    );
+
+    // In a pause nobody sees an old list, also if the agent still sends it, and also while nobody knows
+    // whether the pause goes on.
+    let last = mac_with_programs(104_000);
+    hub.send(1, last.clone());
+    assert_eq!(ages(&hub, 104_000), Some(2_012));
+    for second in 105..200 {
+        hub.send_paused(1, &last, second * 1_000, second * 1_000);
+    }
+    for (ms, state) in [
+        (199_000, "paused"),
+        (204_000, "stale"),
+        (259_000, "offline"),
+    ] {
+        let mac = hub.device(1, at(ms));
+        assert_eq!((&*mac.state, &mac.programs), (state, &None));
+    }
+    hub.send(1, mac_with_programs(260_000));
+    assert_eq!(ages(&hub, 260_000), Some(2_012));
+}
+
+#[test]
+fn a_wrong_clock_never_makes_a_list_younger() {
+    let now = at(100_000);
+    let shown = |live: &Snapshot, sent_wrong_by: i64, now: Now| {
+        let mut hub = Hub::new(1);
+        let mut request = request(live.clone());
+        request.sent_at_unix_ms = (START as i64 + 100_000 + sent_wrong_by) as u64;
+        hub.0.take(1, now, &request);
+        let mac = hub.device(1, now);
+        assert_eq!(mac.state, "online");
+        assert_eq!(mac.metrics["memory_used"].age_ms, Some(0));
+        mac.programs
+    };
+    let good = mac_with_programs(100_000);
+    let expected = shown(&good, 0, now);
+    assert_eq!(expected.as_ref().unwrap().age_ms, 2_012);
+    // The clock of the machine, and then the one of the hub.
+    for wrong_by in [HOUR as i64, -(HOUR as i64)] {
+        let mut wrong = json!(good);
+        move_times(&mut wrong, wrong_by);
+        let wrong = Snapshot::read(wrong.to_string().as_bytes()).unwrap();
+        assert_eq!(shown(&wrong, wrong_by, now), expected);
+        let unix_ms = now.unix_ms.saturating_add_signed(wrong_by);
+        assert_eq!(shown(&good, 0, Now { unix_ms, ..now }), expected);
+    }
+
+    let with = |live: &Snapshot, field: &str, value: u64| {
+        let live = change_list(live, |list| list[field] = json!(value));
+        assert!(live.programs.is_some());
+        shown(&live, 0, now)
+    };
+    let (observed, start) = ("observed_at_unix_ms", "window_start_unix_ms");
+    let taken = START + 100_000;
+    // A time after the sample. The list is not younger than the sample.
+    for later in [taken, taken + 1, taken + HOUR, MAX_WHOLE] {
+        assert_eq!(with(&good, observed, later).unwrap().age_ms, 0);
+    }
+    // Years ago, and the largest number that a browser can hold.
+    let old = change_list(&good, |list| list[start] = json!(0));
+    assert_eq!(with(&old, observed, 0).unwrap().age_ms, taken);
+    // Nobody knows when this was, or how long.
+    for (field, value) in [
+        (observed, MAX_WHOLE + 1),
+        (observed, u64::MAX),
+        (observed, 0),
+        (start, taken),
+        (start, MAX_WHOLE + 1),
+        (start, u64::MAX),
+    ] {
+        assert_eq!(with(&good, field, value), None, "{field} {value}");
+    }
+    let mut off = good.clone();
+    off.programs = pc_without_programs(100_000).programs;
+    let attempted = "attempted_at_unix_ms";
+    assert_eq!(with(&off, attempted, MAX_WHOLE).unwrap().age_ms, 0);
+    assert_eq!(with(&off, attempted, MAX_WHOLE + 1), None);
+}
+
+/// One stolen token must not bring a long or a misleading text into the answer, or change another machine.
+#[test]
+fn a_list_that_lies_harms_only_itself() {
+    let now = at(100_000);
+    let hub = |live: Snapshot| {
+        let mut hub = Hub::new(2);
+        hub.send(2, mac_with_programs(100_000));
+        hub.send(1, live);
+        hub.0.devices(now)
+    };
+    let good = hub(pc_at(100_000));
+    let hidden = "\u{202e}\u{200b}\u{2800}\u{e0041}\n";
+    let long = format!("{hidden}{}", "é".repeat(20_000));
+    let row = |name: &str| json!({"name": name, "cpu_percent": 100, "memory_bytes": MAX_WHOLE});
+    for number in [0, 1] {
+        let live = with_programs(WINDOWS, number, 100_000);
+        let live = change_list(&live, |list| {
+            for (field, value) in list.as_object_mut().unwrap() {
+                match value {
+                    Json::Array(rows) => *rows = vec![row(&long), row(hidden), row("a\u{202e}b")],
+                    Json::String(text) if field != "status" => *text = long.clone(),
+                    _ => {}
+                }
+            }
+        });
+        let mut answer = hub(live);
+        let shown = answer.devices[0].programs.take().unwrap();
+        let word = Some("é".repeat(16));
+        assert_eq!(Some(shown.source.to_string()), word);
+        let texts = [&shown.scope, &shown.reason];
+        let texts = texts.map(|text| text.as_ref().map(ToString::to_string));
+        let (list, expected) = match number {
+            0 => (vec!["é".repeat(64), "ab".into()], [word, None]),
+            _ => (vec![], [None, word]),
+        };
+        assert_eq!(texts, expected);
+        for rows in [&shown.by_cpu, &shown.by_memory] {
+            let names: Vec<_> = rows.iter().map(|one| one.name.clone()).collect();
+            assert!(names == list, "{} names", names.len());
+        }
+        // Everything else is as without the list, also of this machine.
+        assert_eq!(answer, good);
+    }
+}
+
+/// The database keeps the hardware, so nothing of the list may be in there.
+#[test]
+fn the_database_gets_nothing_of_the_list() {
+    let facts = |live: &dyn Fn(u64) -> Snapshot| {
+        let mut hub = Hub::new(1);
+        hub.send(1, live(100_000));
+        let facts = hub.0.new_facts(1, at(100_000)).unwrap();
+        hub.0.facts_written(1, facts.clone());
+        // Another list is no other hardware.
+        hub.send(
+            1,
+            change_list(&mac_with_programs(200_000), |list| {
+                list["by_cpu"] = json!([]);
+            }),
+        );
+        assert_eq!(hub.0.new_facts(1, at(200_000)), None);
+        facts
+    };
+    assert_eq!(facts(&mac_with_programs), facts(&mac_at));
 }
 
 /// An agent from before the pauses in the message is only silent, and an older hub sees a new agent like
@@ -1792,8 +2050,21 @@ fn one_machine_adds_64_kb_to_the_answer_at_most() {
                 live["device"][name] = fact();
             }
             live["agent_version"] = json!(text());
+            let mut rows = || -> Json {
+                let row = |_| {
+                    json!({"name": text(), "cpu_percent": 1.2345678901234567e-300,
+                        "memory_bytes": MAX_WHOLE})
+                };
+                (0..5).map(row).collect()
+            };
+            let (by_cpu, by_memory) = (rows(), rows());
+            let programs = json!({"status": "measured", "source": text(), "scope": text(),
+                "window_start_unix_ms": 0, "observed_at_unix_ms": START / 2,
+                "by_cpu": by_cpu, "by_memory": by_memory});
 
-            let first = read(live).unwrap();
+            let mut first = read(live).unwrap();
+            first.programs =
+                change_list(&mac_with_programs(0), |list| *list = programs.clone()).programs;
             // The hub keeps for a while what the next sample does not have.
             let mut next = first.clone();
             (next.seq, next.boot_ms) = (102_000, BOOT + 102_000);
@@ -1804,6 +2075,7 @@ fn one_machine_adds_64_kb_to_the_answer_at_most() {
             }
         }
     }
+    println!("{most} bytes for one machine");
     assert!(most <= 64 * 1024, "{most}");
 }
 
@@ -1830,16 +2102,26 @@ fn a_pc_with_16_gpus_shows_everything() {
                 "name": {"value": name, "source": "windows_d3dkmt"}})
         })
         .collect();
+    let row = |number: u64| {
+        json!({"name": format!("Example program {number} with a long name"),
+            "cpu_percent": 12.34, "memory_bytes": MAX_WHOLE})
+    };
+    let rows = |numbers: std::ops::Range<u64>| numbers.map(row).collect::<Vec<_>>();
+    live["programs"] = json!({"status": "measured", "source": "windows_process_list",
+        "scope": "machine", "window_start_unix_ms": START, "observed_at_unix_ms": START + 5_000,
+        "by_cpu": rows(0..5), "by_memory": rows(5..10)});
     let mut hub = Hub::new(1);
-    hub.send(1, serde_json::from_value(live).unwrap());
+    hub.send(1, Snapshot::read(live.to_string().as_bytes()).unwrap());
     let pc = hub.device(1, at(100_000));
+    let programs = pc.programs.as_ref().unwrap();
+    assert_eq!((programs.by_cpu.len(), programs.by_memory.len()), (5, 5));
     let all = Metrics::NAMES.len() + 16 * GpuMetrics::NAMES.len();
     assert_eq!((names(&pc).len(), pc.gpus.len()), (all, 16));
     for gpu in &pc.gpus {
         assert_eq!(gpu.name.as_ref().unwrap().value, name);
         assert_eq!(gpu.key.len(), "0000:00:00.0#12".len());
     }
-    // Half of the room is still free, for example for a list of programs.
+    // Half of the room is still free.
     let size = serde_json::to_string(&pc).unwrap().len();
     assert!(size < 32 * 1024, "{size}");
 }
@@ -2452,8 +2734,9 @@ fn only_paired_machines_are_in_the_list() {
     assert_eq!(hub.device(1, at(100_000)).last_seen_ms, None);
 }
 
-/// The answer for a Mac that is hot and short of memory, a PC with a card and a warm processor, a laptop
-/// that went off, and a machine in a pause. Everybody who reads the hub can test with this file.
+/// The answer for a Mac that is hot and short of memory, a PC with a card and a warm processor that sends no
+/// list of programs, a laptop that went off, and a machine in a pause. Everybody who reads the hub can test
+/// with this file.
 #[test]
 fn the_frozen_answer_is_exactly_what_the_hub_says() {
     let mut hub = Hub(Fleet::new(at(0)));
@@ -2468,17 +2751,17 @@ fn the_frozen_answer_is_exactly_what_the_hub_says() {
         ..machine(node)
     });
     hub.0.look(at(0), known.into());
-    hub.send(3, mac_at(6_800_000));
+    hub.send(3, mac_with_programs(6_800_000));
     // It was hot already when the hub started, and its memory became tight later.
     for (ms, pressure) in [(9_950_000, 1), (9_960_000, 2), (9_999_400, 1)] {
-        let mut live = mac_at(ms);
+        let mut live = mac_with_programs(ms);
         let level = |value, source| Metric::measured(value, Unit::Level, source, START + ms);
         live.metrics.thermal_state = Some(level(2, Source::MACOS_PROCESS_INFO));
         live.metrics.memory_pressure = Some(level(pressure, Source::MACOS_SYSCTL));
         hub.send_late(1, live, ms + 10, ms + 10);
     }
     hub.send(2, pc_at(9_998_200));
-    let mut newest = pc_at(9_999_200);
+    let mut newest = pc_without_programs(9_999_200);
     // The card gives no watts this time.
     newest.gpus[0].metrics.board_power = unavailable(Unit::Watts, Source::WINDOWS_NVML, 9_999_200);
     let usage = Metric::measured(
@@ -2496,9 +2779,9 @@ fn the_frozen_answer_is_exactly_what_the_hub_says() {
     let laptop = used(7.7, 1_500_000, &["macos_smc"]);
     let mac = used(51.25, 9_969_000, &["macos_smc"]);
     // It was paused ten minutes ago.
-    let mut paused = json!(mac_at(9_400_000));
+    let mut paused = json!(mac_with_programs(9_400_000));
     paused["device"]["form_factor"]["value"] = json!("desktop");
-    let paused = serde_json::from_value(paused).unwrap();
+    let paused = Snapshot::read(paused.to_string().as_bytes()).unwrap();
     hub.send_paused(4, &paused, 9_999_500, 9_999_500);
     let desktop = used(20.5, 9_390_000, &["macos_smc"]);
     let machines = [(1, mac), (2, pc), (3, laptop), (4, desktop)];

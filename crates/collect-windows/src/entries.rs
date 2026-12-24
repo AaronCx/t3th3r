@@ -175,6 +175,7 @@ mod tests {
             device: DeviceFacts::default(),
             metrics: Metrics::default(),
             gpus,
+            programs: None,
         };
         assert_eq!(violations(&snapshot), [""; 0]);
         snapshot.gpus

@@ -144,6 +144,7 @@ mod tests {
                     device: Default::default(),
                     metrics: Metrics::default(),
                     gpus: Vec::new(),
+                    programs: None,
                 },
                 lines: Vec::new(),
             };

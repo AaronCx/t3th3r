@@ -96,15 +96,18 @@ impl Home {
         self.log_of("hub")
     }
 
-    /// What the log says, without the times.
-    fn log_of(&self, role: &str) -> Vec<String> {
+    fn log_file(&self, role: &str) -> PathBuf {
         let folder = if cfg!(windows) {
             "T3TH3R/logs"
         } else {
             "Library/Logs/T3TH3R"
         };
-        let file = self.0.join(folder).join(format!("{role}.log"));
-        let text = fs::read_to_string(file).unwrap_or_default();
+        self.0.join(folder).join(format!("{role}.log"))
+    }
+
+    /// What the log says, without the times.
+    fn log_of(&self, role: &str) -> Vec<String> {
+        let text = fs::read_to_string(self.log_file(role)).unwrap_or_default();
         let lines = text.lines().map(|line| line.split_once(' ').unwrap().1);
         lines.map(String::from).collect()
     }
@@ -426,6 +429,94 @@ fn devices(port: u16, token: &str) -> Value {
     let (status, devices) = ask(port, "GET /v1/devices", token, "");
     assert_eq!(status, 200, "{devices}");
     serde_json::from_str(&devices).unwrap()
+}
+
+/// The names of programs are private. They are only in the memory of the hub and in the answers for browsers
+/// that are paired.
+#[test]
+fn the_names_of_programs_are_in_no_file() {
+    // No other text of this test has this word.
+    const WORD: &str = "Markerword";
+    let home = Home::new("programs");
+    let mut hub = home.start("first", LOCAL);
+    let port = home.port(1);
+    let (first, second) = (home.token(port, 1, "One"), home.token(port, 2, "Two"));
+    let (_, text, _) = home.say(&["pair", "--viewer"]);
+    let (_, viewer) = show(port, text.split(' ').nth(1).unwrap());
+
+    let row = json!({"name": WORD, "cpu_percent": 1.5, "memory_bytes": 1024});
+    let list = json!({"status": "measured", "source": "macos_libproc", "scope": "account",
+        "window_start_unix_ms": 1, "observed_at_unix_ms": 2, "by_cpu": [row], "by_memory": [row]});
+    let send = |port, token: &str, run: u32, programs: Option<&Value>| {
+        let mut body: Value = serde_json::from_str(EXAMPLE).unwrap();
+        let live = &mut body["live"];
+        live["run_id"] = json!(format!("{run:032x}"));
+        live["device"]["cpu_name"] = json!({"value": "Example CPU", "source": "macos_sysctl"});
+        if let Some(programs) = programs {
+            live["programs"] = programs.clone();
+        }
+        ask(port, "POST /v1/ingest", token, &body.to_string())
+    };
+    let shows_it = |port| {
+        let (status, answer) = ask(port, "GET /v1/devices", &viewer, "");
+        assert_eq!(status, 200);
+        answer.contains(WORD)
+    };
+    // One machine has a list and the other one has none.
+    assert_eq!(send(port, &first, 1, Some(&list)), stored());
+    assert_eq!(send(port, &second, 1, None), stored());
+    assert!(shows_it(port));
+    // The name stands where it does not belong, and the last one of these is no whole snapshot.
+    let mut wrong = list.clone();
+    wrong["by_cpu"][0]["cpu_percent"] = json!(WORD);
+    wrong["by_memory"] = json!(WORD);
+    assert_eq!(send(port, &first, 2, Some(&wrong)), stored());
+    assert_eq!(send(port, &first, 3, Some(&json!(WORD))), stored());
+    let broken = json!({"live": {"version": 2, "programs": list}, "buckets": []}).to_string();
+    let refused = (400, r#"{"error":"bad_request"}"#.into());
+    assert_eq!(ask(port, "POST /v1/ingest", &first, &broken), refused);
+    assert_eq!(send(port, &first, 4, Some(&list)), stored());
+    assert!(shows_it(port));
+
+    // Every byte that the hub leaves behind, after a kill and after its next start.
+    let has = |bytes: &[u8], word: &str| bytes.windows(word.len()).any(|w| w == word.as_bytes());
+    let search = |output: &str| {
+        let folder = home.data("hub.db").parent().unwrap().to_path_buf();
+        let log = home.log_file("hub");
+        let files = ["hub.db", "hub.db-wal", "hub.db-shm"].map(|file| folder.join(file));
+        let mut known = false;
+        for file in files.into_iter().chain([log, home.0.join(output)]) {
+            let bytes = fs::read(&file).unwrap();
+            assert!(!has(&bytes, WORD), "{file:?}");
+            known |= has(&bytes, "Example CPU");
+        }
+        // The search finds what is really there.
+        assert!(known);
+    };
+    let facts = || -> Vec<String> {
+        let db = open(&home.data("hub.db")).unwrap();
+        let mut query = db.prepare("SELECT facts FROM nodes ORDER BY id").unwrap();
+        let rows = query.query_map([], |row| row.get(0));
+        rows.unwrap().map(Result::unwrap).collect()
+    };
+    hub.kill();
+    search("first");
+    let mut hub = home.start("second", LOCAL);
+    let port = home.port(2);
+    // The new hub knows the machine, but not its programs.
+    assert_eq!(
+        devices(port, &viewer)["devices"][0]["programs"],
+        Value::Null
+    );
+    assert!(!shows_it(port));
+    assert_eq!(send(port, &first, 5, Some(&list)), stored());
+    assert!(shows_it(port));
+    let [with, without] = &facts()[..] else {
+        panic!("there are two machines");
+    };
+    assert!(with == without && with.contains("Example CPU"));
+    hub.kill();
+    search("second");
 }
 
 /// The code says it and not the machine, so each pairing decides anew.

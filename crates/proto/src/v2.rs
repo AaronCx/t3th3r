@@ -17,10 +17,12 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use utoipa::{PartialSchema, ToSchema};
 
 mod ingest;
+mod programs;
 mod sampling;
 mod table;
 
 pub use ingest::{Agg, Bucket, Ingest, PairRequest, Paired, Problem, Status, Stored};
+pub use programs::{MAX_PROGRAMS, Programs, checked, clean_name};
 pub use sampling::{Clocks, Collected, Collector, Held, Moment, Previous, SampleWindow};
 pub use table::{Entry, GpuMetrics, MAX_WHOLE, Metrics, Reading, WITHOUT_HISTORY, violations};
 
@@ -55,6 +57,14 @@ pub struct Snapshot {
     pub metrics: Metrics,
     #[serde(deserialize_with = "read_gpus")]
     pub gpus: Vec<Gpu>,
+    /// The programs that use the most. The field is absent if this agent does not list programs.
+    #[serde(
+        default,
+        deserialize_with = "programs::read",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schema(nullable = false)]
+    pub programs: Option<Programs>,
 }
 
 /// Stops at the first GPU above the limit, so that a snapshot cannot fill the memory of a reader.
@@ -184,6 +194,7 @@ open_text! {
         MACOS_IOREPORT = "macos_ioreport",
         MACOS_IOREGISTRY = "macos_ioregistry",
         MACOS_SMC = "macos_smc",
+        MACOS_LIBPROC = "macos_libproc",
         WINDOWS_PDH = "windows_pdh",
         WINDOWS_D3DKMT = "windows_d3dkmt",
         WINDOWS_NVML = "windows_nvml",
@@ -193,13 +204,14 @@ open_text! {
         WINDOWS_TICK_COUNT = "windows_tick_count",
         WINDOWS_REGISTRY = "windows_registry",
         WINDOWS_POWER = "windows_power",
+        WINDOWS_PROCESS_LIST = "windows_process_list",
     }
 }
 
 open_text! {
     /// Why a reading is missing: `no_window`, `not_present`, `no_driver`, `access_denied`,
-    /// `incomplete`, `out_of_range`, `read_failed` or `system_default`. New ones can appear
-    /// within format 2.
+    /// `incomplete`, `out_of_range`, `read_failed`, `system_default` or `switched_off`. New ones can
+    /// appear within format 2.
     Reason {
         NO_WINDOW = "no_window",
         NOT_PRESENT = "not_present",
@@ -209,6 +221,16 @@ open_text! {
         OUT_OF_RANGE = "out_of_range",
         READ_FAILED = "read_failed",
         SYSTEM_DEFAULT = "system_default",
+        SWITCHED_OFF = "switched_off",
+    }
+}
+
+open_text! {
+    /// Whose programs can be in a list: those of the `account` that runs the agent, or all of the
+    /// `machine`. New ones can appear within format 2.
+    Scope {
+        ACCOUNT = "account",
+        MACHINE = "machine",
     }
 }
 
@@ -423,6 +445,36 @@ fn read_number<'de, D: Deserializer<'de>, T: Deserialize<'de>>(json: D) -> Resul
         return Err(D::Error::custom("too long for a number"));
     }
     serde_json::from_str(number).map_err(D::Error::custom)
+}
+
+/// Gives each item of a list to `take`, and keeps none. So a list with a million of them cannot fill the
+/// memory of the reader.
+fn read_items<'de, D: Deserializer<'de>>(
+    json: D,
+    take: impl FnMut(&'de [u8]),
+) -> Result<(), D::Error> {
+    struct Items<F>(F);
+    impl<'de, F: FnMut(&'de [u8])> Visitor<'de> for Items<F> {
+        type Value = ();
+
+        fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+            f.write_str("a list")
+        }
+
+        /// Without this the error would repeat the text.
+        fn visit_str<E: Error>(self, _: &str) -> Result<(), E> {
+            Err(E::custom("a text instead of a list"))
+        }
+
+        fn visit_seq<A: SeqAccess<'de>>(mut self, mut list: A) -> Result<(), A::Error> {
+            while let Some(item) = list.next_element::<&RawValue>()? {
+                self.0(item.get().as_bytes());
+            }
+            Ok(())
+        }
+    }
+    // Not `deserialize_seq`, which never calls `visit_str`.
+    json.deserialize_any(Items(take))
 }
 
 impl Snapshot {

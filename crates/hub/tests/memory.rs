@@ -119,6 +119,31 @@ fn the_last_5_minutes_of_a_machine_need_little_memory() {
     }
 }
 
+/// Ten names of 20 KB in one request. The hub must not keep that much for a machine.
+#[test]
+fn a_list_of_long_names_needs_little_memory() {
+    let _alone = ONE_TEST.lock().unwrap_or_else(PoisonError::into_inner);
+    let row = |number| {
+        let name = format!("{number}{}", "\u{1f600}".repeat(5_000));
+        json!({"name": name, "cpu_percent": 1.5, "memory_bytes": 1})
+    };
+    let rows = |numbers: std::ops::Range<u32>| numbers.map(row).collect::<Vec<_>>();
+    let long = "x".repeat(5_000);
+    let mut request: serde_json::Value = serde_json::from_str(EXAMPLE).unwrap();
+    request["live"]["programs"] = json!({"status": "measured", "source": long, "scope": long,
+        "window_start_unix_ms": 1, "observed_at_unix_ms": 2,
+        "by_cpu": rows(0..5), "by_memory": rows(5..10)});
+    let request = Ingest::read(request.to_string().as_bytes()).unwrap().0;
+    let programs = &request.live.programs;
+    assert!(programs.is_some());
+    let without = needed(1, 1_000, |_, _| ());
+    let with = needed(1, 1_000, |ingest, _| {
+        ingest.live.programs = programs.clone()
+    });
+    println!("{without} bytes without a list and {with} with ten long names");
+    assert!(with < without + 20_000, "{with} bytes instead of {without}");
+}
+
 /// A database with one machine, and its folder.
 fn database() -> (Connection, PathBuf) {
     let name = format!("t3th3r memory {}", std::process::id());

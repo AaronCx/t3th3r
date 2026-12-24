@@ -1,7 +1,9 @@
 //! What an agent sends to the hub, and what the hub answers.
 
-use super::{ReadError, Snapshot, Source, Unit, read_number, read_object, read_short_object};
-use serde::de::{Error, SeqAccess, Visitor};
+use super::{
+    ReadError, Snapshot, Source, Unit, read_items, read_number, read_object, read_short_object,
+};
+use serde::de::Error;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::value::RawValue;
 use std::fmt;
@@ -149,9 +151,8 @@ fn read_series<'de, D: Deserializer<'de>>(json: D) -> Result<Vec<Agg>, D::Error>
     Readable::deserialize(json).map(|series| series.items)
 }
 
-/// The objects of a list that have the right shape. It forgets the other items at once, so that a
-/// list with a million of them cannot fill the memory of the reader. The good ones have the names of
-/// their fields, so there cannot be very many.
+/// The objects of a list that have the right shape. The good ones have the names of their fields, so there
+/// cannot be very many.
 struct Readable<T> {
     items: Vec<T>,
     broken: u64,
@@ -159,33 +160,11 @@ struct Readable<T> {
 
 impl<'de, T: Deserialize<'de>> Deserialize<'de> for Readable<T> {
     fn deserialize<D: Deserializer<'de>>(json: D) -> Result<Self, D::Error> {
-        // Not `deserialize_seq`, which never calls `visit_str`.
-        json.deserialize_any(Self {
-            items: Vec::new(),
-            broken: 0,
-        })
-    }
-}
-
-impl<'de, T: Deserialize<'de>> Visitor<'de> for Readable<T> {
-    type Value = Self;
-
-    fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        f.write_str("a list")
-    }
-
-    /// Without this the error would repeat the text.
-    fn visit_str<E: Error>(self, _: &str) -> Result<Self, E> {
-        Err(E::custom("a text instead of a list"))
-    }
-
-    fn visit_seq<A: SeqAccess<'de>>(mut self, mut list: A) -> Result<Self, A::Error> {
-        while let Some(item) = list.next_element::<&RawValue>()? {
-            match read_short_object(item.get().as_bytes()) {
-                Ok(item) => self.items.push(item),
-                Err(_) => self.broken += 1,
-            }
-        }
-        Ok(self)
+        let (mut items, mut broken) = (Vec::new(), 0);
+        read_items(json, |item| match read_short_object(item) {
+            Ok(item) => items.push(item),
+            Err(_) => broken += 1,
+        })?;
+        Ok(Self { items, broken })
     }
 }
