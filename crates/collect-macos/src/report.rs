@@ -6,6 +6,13 @@ use t3th3r_proto::v2::{Reason, SampleWindow};
 
 pub(crate) const ELEMENT_BYTES: usize = 64;
 
+/// The time right before and right after a read, in ticks.
+#[derive(Clone, Copy)]
+pub(crate) struct Span {
+    pub begin: u64,
+    pub end: u64,
+}
+
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(crate) struct Timebase {
     pub numer: u32,
@@ -33,12 +40,20 @@ impl Timebase {
             .ok_or(Reason::NO_WINDOW)
     }
 
-    pub fn recent(self, observed: u64, timestamp: u64) -> bool {
-        timestamp > 0
-            && observed
-                .checked_sub(timestamp)
-                .and_then(|age| self.duration(age))
-                .is_some_and(|age| age <= Duration::from_millis(20))
+    /// Whether a counter with this timestamp was up to date in a read. One that was old before the
+    /// read stands still, so the read failed. If it only became old during the read, the agent had
+    /// to wait for a processor. That says nothing about the source.
+    pub fn fresh(self, read: Span, timestamp: u64) -> Result<(), Reason> {
+        const LIMIT: Duration = Duration::from_millis(20);
+        let age = |ticks| self.duration(ticks).ok_or(Reason::READ_FAILED);
+        let after = read.end.checked_sub(timestamp).ok_or(Reason::READ_FAILED)?;
+        if timestamp == 0 || age(read.begin.saturating_sub(timestamp))? > LIMIT {
+            return Err(Reason::READ_FAILED);
+        }
+        if age(after)? > LIMIT {
+            return Err(Reason::NO_WINDOW);
+        }
+        Ok(())
     }
 }
 
@@ -68,7 +83,7 @@ fn setup_requires_a_usable_clock_ratio() {
         let clock = Timebase { numer, denom };
         assert!(!clock.valid());
         assert!(clock.duration(1).is_none());
-        assert!(!clock.recent(1, 1));
+        assert!(clock.fresh(Span { begin: 1, end: 1 }, 1).is_err());
     }
     let clock = Timebase {
         numer: 125,
@@ -76,4 +91,39 @@ fn setup_requires_a_usable_clock_ratio() {
     };
     assert!(clock.valid());
     assert_eq!(clock.duration(24_000_000), Some(Duration::from_secs(1)));
+}
+
+#[test]
+fn only_a_counter_that_was_old_before_the_read_failed() {
+    // Ticks of one millisecond.
+    let clock = Timebase {
+        numer: 1_000_000,
+        denom: 1,
+    };
+    let fresh = |begin, end, timestamp| clock.fresh(Span { begin, end }, timestamp);
+    // The source updates its counter in the read, or up to 20 ms before.
+    for (begin, end, timestamp) in [
+        (1_000, 1_000, 1_000),
+        (1_000, 1_001, 1_001),
+        (1_000, 1_000, 980),
+    ] {
+        assert_eq!(fresh(begin, end, timestamp), Ok(()));
+    }
+    // The counter was up to date, but the read took too long.
+    for (begin, end, timestamp) in [
+        (1_000, 1_021, 1_000),
+        (1_000, 1_001, 980),
+        (1_000, 9_000, 1_001),
+    ] {
+        assert_eq!(fresh(begin, end, timestamp), Err(Reason::NO_WINDOW));
+    }
+    // It never had a value, it stands still, or it is ahead of the clock.
+    for (begin, end, timestamp) in [
+        (10, 10, 0),
+        (1_000, 1_000, 979),
+        (1_000, 9_000, 979),
+        (1_000, 1_001, 1_002),
+    ] {
+        assert_eq!(fresh(begin, end, timestamp), Err(Reason::READ_FAILED));
+    }
 }

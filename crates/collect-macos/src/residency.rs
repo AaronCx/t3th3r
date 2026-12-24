@@ -1,7 +1,7 @@
 //! Decoding for a single Apple GPU performance-state channel. The element
 //! layout and time units come from XNU's IOKit/IOReportTypes.h.
 
-use crate::report::{ELEMENT_BYTES, Timebase, identity, word};
+use crate::report::{ELEMENT_BYTES, Span, Timebase, identity, word};
 use std::time::Duration;
 use t3th3r_proto::v2::Reason;
 
@@ -35,6 +35,21 @@ pub(crate) struct Frame {
 
 impl Frame {
     pub fn decode(
+        raw: &[u8],
+        unit: u64,
+        timebase: Timebase,
+        read: Span,
+        label_matches: impl FnMut(usize, &str) -> bool,
+    ) -> Result<Self, Reason> {
+        let frame = Self::parse(raw, unit, timebase, read.end, label_matches);
+        let frame = frame.ok_or(Reason::READ_FAILED)?;
+        // IOStateReporter refreshes the current state. States not visited
+        // since the previous sample can keep their earlier timestamps.
+        timebase.fresh(read, frame.newest)?;
+        Ok(frame)
+    }
+
+    fn parse(
         raw: &[u8],
         unit: u64,
         timebase: Timebase,
@@ -73,11 +88,6 @@ impl Frame {
                 timestamp,
                 ticks,
             };
-        }
-        // IOStateReporter refreshes the current state. States not visited
-        // since the previous sample can keep their earlier timestamps.
-        if !timebase.recent(observed, newest) {
-            return None;
         }
         Some(Self {
             identity,
@@ -187,14 +197,24 @@ mod tests {
         raw
     }
 
+    fn at(time: u64) -> Span {
+        Span {
+            begin: time,
+            end: time,
+        }
+    }
+
+    /// None is a failure and never just a late read.
     fn read(raw: &[u8], unit: u64, observed: u64, names: &[&str]) -> Option<Frame> {
-        Frame::decode(raw, unit, NS, observed, |i, expected| {
+        let frame = Frame::decode(raw, unit, NS, at(observed), |i, expected| {
             if i < 3 {
                 names.get(i) == Some(&expected)
             } else {
                 expected == format!("P{i}")
             }
-        })
+        });
+        let failed = |reason| assert_eq!(reason, Reason::READ_FAILED);
+        frame.map_err(failed).ok()
     }
 
     fn frame(time: u64, counts: &[u64]) -> Frame {
@@ -260,12 +280,10 @@ mod tests {
             let mut extra = valid.clone();
             extra.resize(valid.len() + size, 0);
             for raw in [short, extra.as_slice()] {
-                assert!(
-                    Frame::decode(raw, TICKS_24_MHZ, NS, SECOND, |_, _| {
-                        panic!("a malformed length must be rejected before querying a state name")
-                    })
-                    .is_none()
-                );
+                let frame = Frame::decode(raw, TICKS_24_MHZ, NS, at(SECOND), |_, _| {
+                    panic!("a malformed length must be rejected before querying a state name")
+                });
+                assert_eq!(frame.err(), Some(Reason::READ_FAILED));
             }
         }
     }
@@ -307,6 +325,19 @@ mod tests {
             bad[index] = byte;
             assert!(parse(&bad).is_none());
         }
+    }
+
+    #[test]
+    fn a_state_can_be_updated_during_the_read() {
+        let raw = elements(2 * SECOND, &[24_000_000, 0, 0]);
+        let read = Span {
+            begin: SECOND,
+            end: 2 * SECOND,
+        };
+        let end = Frame::decode(&raw, TICKS_24_MHZ, NS, read, |_, _| true);
+        let percent = frame(SECOND, &[0; 3]).percent(&end.ok().unwrap());
+        // The window ends with the read, not with its begin.
+        assert_eq!(percent, Ok((0.0, Duration::from_secs(1))));
     }
 
     #[test]
