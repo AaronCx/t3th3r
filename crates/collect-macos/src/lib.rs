@@ -87,7 +87,7 @@ fn cpu_percent(
     // that the counters do not describe this window.
     let expected = f64::from(counted) * TICKS_PER_SECOND * elapsed.as_secs_f64();
     (total > 0 && (total as f64 - expected).abs() <= expected * 0.05)
-        .then(|| 100.0 * busy as f64 / total as f64)
+        .then_some(100.0 * busy as f64 / total as f64)
         .ok_or(Reason::READ_FAILED)
 }
 
