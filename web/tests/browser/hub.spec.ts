@@ -62,6 +62,27 @@ test('a typed code pairs the browser, and it stays paired', async ({ page, hub }
   await shows(page, 'Desk', 'Studio');
 });
 
+test('the browser gets gzip, and each event in its second', async ({ page, hub }) => {
+  const names = ['/', '/page.js', '/page.css', '/t3th3r/v1/stream'];
+  const answers = names.map((name) => page.waitForResponse((answer) => new URL(answer.url()).pathname === name));
+  await pair(page, hub);
+  await shows(page, 'Desk', 'Studio');
+  const said = (await Promise.all(answers)).map((answer) => answer.headers()['content-encoding']);
+  expect(said).toEqual(names.map(() => 'gzip'));
+  // The hub and the browser have the same clock here.
+  const waited = await page.evaluate(() => new Promise<number[]>((done) => {
+    const [all, stream]: [number[], EventSource] = [[], new EventSource('/t3th3r/v1/stream')];
+    stream.onmessage = ({ data }) => {
+      if (all.push(Date.now() - JSON.parse(data).now_ms) === 6) {
+        stream.close();
+        done(all);
+      }
+    };
+  }));
+  // If gzip kept each event until the next one, all would wait a second. A slow computer can hold up one or two.
+  expect(waited.filter((ms) => ms < 900).length, `${waited}`).toBeGreaterThan(3);
+});
+
 test.describe('in one browser', { tag: '@once' }, () => {
   // This starts it.
   test.beforeAll(({ silent }) => { expect(silent.address).toBeTruthy(); });

@@ -7,13 +7,14 @@
 
 use super::Hub;
 use super::connection::Line;
+use super::gzip::{self, Gzip};
 use super::stream::Events;
 use crate::fleet::write_facts;
 use crate::history::{self, Question};
 use crate::ingest::store;
 use crate::pairing::{Pairing, hash, is_valid, node, pair, pair_viewer, viewer};
 use axum::Router;
-use axum::body::{Body, HttpBody};
+use axum::body::{Body, Bytes, HttpBody};
 use axum::extract::rejection::PathRejection;
 use axum::extract::{Path, RawQuery, Request, State};
 use axum::http::StatusCode;
@@ -30,7 +31,7 @@ use serde::Deserialize;
 use std::future::poll_fn;
 use std::net::SocketAddr;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 use t3th3r_proto::api::{Devices, History, OneDevice};
 use t3th3r_proto::v2::{Ingest, PairRequest, Paired, Problem, ReadError, Stored, unix_ms};
@@ -124,10 +125,9 @@ pub fn routes(caller: Caller) -> Router {
         .route("/v1/history", get(history))
         .route("/v1/stream", get(stream))
         .route("/v1/pair/viewer", post(pair_browser));
-    // The folder web has the sources of these three.
-    let html = async || file("text/html; charset=utf-8", include_str!("page.html"));
-    let script = async || file("text/javascript; charset=utf-8", include_str!("page.js"));
-    let style = async || file("text/css; charset=utf-8", include_str!("page.css"));
+    let html = async |headers: HeaderMap| HTML.answer(&headers);
+    let script = async |headers: HeaderMap| SCRIPT.answer(&headers);
+    let style = async |headers: HeaderMap| STYLE.answer(&headers);
     let icon = async || file("image/png", include_bytes!("icon.png"));
     Router::new()
         .route("/", get(html))
@@ -205,6 +205,35 @@ fn check_site(headers: &HeaderMap) -> Result<(), Refusal> {
         Ok(())
     } else {
         Err(WRONG_ORIGIN)
+    }
+}
+
+// The folder web has the sources of these three.
+static HTML: Text = Text::new("text/html; charset=utf-8", include_str!("page.html"));
+static SCRIPT: Text = Text::new("text/javascript; charset=utf-8", include_str!("page.js"));
+static STYLE: Text = Text::new("text/css; charset=utf-8", include_str!("page.css"));
+
+/// A file of the page that gzip makes smaller.
+struct Text {
+    kind: &'static str,
+    text: &'static str,
+    /// Made once, for the first caller that takes it.
+    gzip: OnceLock<Bytes>,
+}
+
+impl Text {
+    const fn new(kind: &'static str, text: &'static str) -> Self {
+        let gzip = OnceLock::new();
+        Self { kind, text, gzip }
+    }
+
+    fn answer(&self, headers: &HeaderMap) -> Response {
+        if gzip::is_wanted(headers) {
+            let gzip = self.gzip.get_or_init(|| gzip::whole(self.text));
+            (gzip::HEADER, file(self.kind, gzip.clone())).into_response()
+        } else {
+            file(self.kind, self.text).into_response()
+        }
     }
 }
 
@@ -407,6 +436,10 @@ async fn history(
 ///   more than a few seconds, add it to every age too.
 /// - **If an event has waited more than 10 seconds, end this stream and open a new one.** Nothing waits
 ///   in a new one. This also helps after somebody has set one of the two clocks.
+/// - **With `Accept-Encoding: gzip` the answer is compressed,** and each event still comes at once. But the
+///   network holds many more of these small events for a reader that stops for a while. On a Mac these
+///   were 23 minutes of three machines instead of 48 seconds. When it reads again it gets all of them, so
+///   it needs the rule before this one.
 /// - **One browser can have 4 open streams, and one address 8.** One more ends the oldest one. That one
 ///   gets a last event with the name `closed` and a `Problem`, unless its reader is too slow. If more
 ///   than two streams of one address have to end within a second, only the last two are sure to get it.
@@ -436,10 +469,13 @@ async fn stream(State(caller): State<Caller>, headers: HeaderMap) -> Result<Resp
     let Caller {
         hub, peer, line, ..
     } = caller;
-    let events = Events::new(hub, hash(&token), peer.ip(), line);
+    let is_gzip = gzip::is_wanted(&headers);
+    let gzip = is_gzip.then(Gzip::new);
+    let events = Events::new(hub, hash(&token), peer.ip(), line, gzip);
     // The connection ends with the stream, so that its place is free at once.
     let kind = [(CONTENT_TYPE, "text/event-stream"), (CONNECTION, "close")];
-    let mut answer = (kind, Body::new(events)).into_response();
+    let coding = is_gzip.then_some(gzip::HEADER);
+    let mut answer = (kind, coding, Body::new(events)).into_response();
     // A browser that comes back within 400 days never has to pair again.
     if !headers.contains_key(AUTHORIZATION) {
         set_cookie(&mut answer, &token);
@@ -571,7 +607,7 @@ mod tests {
     use crate::database::in_memory;
     use crate::fleet::known;
     use crate::pairing::{new_code, new_viewer_code, revoke};
-    use axum::body::Bytes;
+    use axum::http::header::ACCEPT_ENCODING;
     use hyper::body::Frame;
     use hyper::service::Service;
     use hyper_util::service::TowerToHyperService;
@@ -956,6 +992,22 @@ mod tests {
         assert_eq!(test.devices()[0].problems, ["unsupported_version"]);
         test.ingest(pc()).unwrap();
         assert_eq!(test.devices()[0].problems, [""; 0]);
+    }
+
+    #[test]
+    fn gzip_works_on_a_file_only_once() {
+        let runtime = tokio::runtime::Builder::new_current_thread().build();
+        let runtime = runtime.unwrap();
+        let headers = HeaderMap::from_iter([(ACCEPT_ENCODING, HeaderValue::from_static("gzip"))]);
+        let [first, second] = [(); 2].map(|()| {
+            let mut body = SCRIPT.answer(&headers).into_body();
+            let frame = poll_fn(|context| Pin::new(&mut body).poll_frame(context));
+            let frame = runtime.block_on(frame).unwrap().unwrap();
+            frame.into_data().unwrap()
+        });
+        // Not only the same bytes, but in the same place.
+        assert_eq!(first.as_ptr(), second.as_ptr());
+        assert!(first.len() < include_str!("page.js").len());
     }
 
     /// A caller that sends one byte at a time. Each comes in a buffer of its own, as from hyper.

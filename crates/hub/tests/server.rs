@@ -1,10 +1,12 @@
 //! The hub over real connections. Every hub here listens only on this computer.
 
+use flate2::write::GzDecoder;
 use rusqlite::Connection;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
+use std::mem;
 use std::net::{Ipv4Addr, SocketAddrV4, TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
@@ -144,6 +146,19 @@ impl Hub {
         self.ask(PAIR, &pair_request(code, node_id, name))
     }
 
+    /// The whole answer as the network brings it: the head without its date, and the body.
+    fn bytes(&self, head: &str) -> (Vec<String>, Vec<u8>) {
+        let mut client = self.connect();
+        client.raw(&format!("{head}\nConnection: close")).unwrap();
+        let mut head = Vec::new();
+        client.stream.read_to_end(&mut head).unwrap();
+        let end = head.windows(4).position(|four| four == b"\r\n\r\n");
+        let body = head.split_off(end.unwrap() + 4);
+        let head = String::from_utf8(head).unwrap();
+        let lines = head.lines().filter(|line| !line.starts_with("date:"));
+        (lines.map(Into::into).collect(), body)
+    }
+
     /// Pairs with a new code and gives the token.
     fn token(&self, node_id: &str, name: &str) -> String {
         let reply = self.pair(&self.code(), node_id, name);
@@ -233,6 +248,8 @@ struct Client {
     host: String,
     /// What came of a stream after the last event.
     rest: String,
+    /// For a stream with gzip.
+    gzip: Option<GzDecoder<Vec<u8>>>,
 }
 
 /// How a stream ended.
@@ -259,7 +276,12 @@ impl Client {
             .unwrap();
         let host = format!("{address}:{port}");
         let rest = String::new();
-        Self { stream, host, rest }
+        Self {
+            stream,
+            host,
+            rest,
+            gzip: None,
+        }
     }
 
     /// Sends a head and a body. The hub may close the connection before it has read everything.
@@ -305,6 +327,8 @@ impl Client {
         let status = head.next().unwrap();
         let status = status.split(' ').nth(1).unwrap().parse().unwrap();
         let head: Vec<_> = head.filter(|line| !line.starts_with("date:")).collect();
+        let is_gzip = head.iter().any(|line| line == "content-encoding: gzip");
+        self.gzip = is_gzip.then(|| GzDecoder::new(Vec::new()));
         let mut lengths = head
             .iter()
             .filter_map(|line| line.strip_prefix("content-length: "));
@@ -341,7 +365,15 @@ impl Client {
             piece.truncate(size);
             if size == 0 {
                 assert_eq!(self.rest, "", "the last event is not complete");
+                if let Some(gzip) = &mut self.gzip {
+                    gzip.try_finish().expect("the data has its end");
+                }
                 return Err(End::Whole);
+            }
+            if let Some(gzip) = &mut self.gzip {
+                gzip.write_all(&piece).unwrap();
+                gzip.flush().unwrap();
+                piece = mem::take(gzip.get_mut());
             }
             self.rest += str::from_utf8(&piece).unwrap();
         }
@@ -1805,6 +1837,127 @@ fn a_slow_or_silent_caller_is_cut_off() {
         .filter(|line| *line != "viewer_paired")
         .collect();
     assert_eq!(lines, ["refused reason=too_slow count=1"]);
+}
+
+fn unzipped(data: &[u8]) -> Vec<u8> {
+    let mut gzip = GzDecoder::new(Vec::new());
+    gzip.write_all(data).unwrap();
+    gzip.finish().expect("the data has its end")
+}
+
+#[test]
+fn only_a_caller_that_takes_gzip_gets_the_page_with_it() {
+    let hub = Hub::start("page with gzip");
+    for path in ["/", "/page.js", "/page.css", "/icon.png"] {
+        let ask = |way: &str, said: &str| hub.bytes(&format!("{way} {path}\nHost: HOST{said}"));
+        let plain = ask("GET", "");
+        for said in [
+            "",
+            "identity",
+            "gzip;q=0",
+            "gzip, deflate, br\nAccept-Encoding: GZIP ; Q=0.000",
+            "*;q=0",
+            "br, gzip2, x gzip",
+            "gzip;gzip",
+            ";q=1,,;",
+        ] {
+            let answer = ask("GET", &format!("\nAccept-Encoding: {said}"));
+            assert!(answer == plain, "{path} {said}");
+        }
+        for said in ["gzip, deflate", "br\nAccept-Encoding:  x ,GZip ; q=0.5"] {
+            let said = format!("\nAccept-Encoding: {said}");
+            let (head, body) = ask("GET", &said);
+            if path == "/icon.png" {
+                assert!((head, body) == plain);
+                continue;
+            }
+            assert!(unzipped(&body) == plain.1, "{path} {said}");
+            assert!(body.len() < plain.1.len());
+            let length = |length: usize| format!("content-length: {length}");
+            let mut rest = head.clone();
+            rest.retain(|line| line != "content-encoding: gzip");
+            assert_eq!(rest.len() + 1, head.len(), "{head:?}");
+            for line in &mut rest {
+                if *line == length(body.len()) {
+                    *line = length(plain.1.len());
+                }
+            }
+            assert_eq!(rest, plain.0);
+            assert_eq!(ask("HEAD", &said), (head, vec![]));
+        }
+        assert_eq!(ask("HEAD", ""), (plain.0, vec![]));
+    }
+}
+
+/// The ages count from another moment in each stream.
+fn without_ages(state: &mut Value) {
+    match state {
+        Value::Object(fields) => {
+            fields.retain(|name, _| name != "now_ms" && name != "age_ms");
+            fields.values_mut().for_each(without_ages);
+        }
+        Value::Array(all) => all.iter_mut().for_each(without_ages),
+        _ => {}
+    }
+}
+
+#[test]
+fn a_stream_with_gzip_says_the_same_at_the_same_time() {
+    const TAKES: &str = "\nAccept-Encoding: gzip, deflate";
+    for (number, path) in BOTH.into_iter().enumerate() {
+        let hub = Hub::start(&format!("stream with gzip {number}"));
+        let of_machine = hub.token(FIRST, "First\u{2028}line");
+        let token = bearer(&hub.viewer("Browser"));
+        let ask = |way: &str, said: &str| {
+            let mut client = hub.connect();
+            let request = format!("{way} {path}/stream\nHost: HOST\n{token}{said}");
+            client.send(&request, b"");
+            let head = client.reply().unwrap().head;
+            (client, head)
+        };
+        let (mut plain, plain_head) = ask("GET", "");
+        let (mut short, mut head) = ask("GET", TAKES);
+        assert!(plain.gzip.is_none() && short.gzip.is_some(), "{head:?}");
+        // These are no streams. Four more would end the first two.
+        for (said, of_get) in [("", &plain_head), (TAKES, &head)].repeat(2) {
+            let (mut client, mut of_head) = ask("HEAD", said);
+            // This one is about the body.
+            of_head.push("transfer-encoding: chunked".into());
+            assert_eq!(of_head.len(), of_get.len());
+            assert!(of_head.iter().all(|line| of_get.contains(line)));
+            assert!(client.reply().is_none());
+        }
+        head.retain(|line| line != "content-encoding: gzip");
+        assert_eq!(head, plain_head);
+        assert_eq!(short.event().unwrap(), "retry: 1000");
+        for second in 0..3 {
+            let mut states = [&mut short, &mut plain].map(|one| {
+                let state = one.state().unwrap();
+                // Nothing holds it back until the next one comes.
+                let waited = unix_ms() - state["now_ms"].as_u64().unwrap();
+                assert!(waited < 900, "{waited} ms");
+                state
+            });
+            states.iter_mut().for_each(without_ages);
+            assert_eq!(states[0], states[1]);
+            if second == 0 {
+                assert_eq!(hub.ingest(&of_machine, EXAMPLE).status, 200);
+            }
+        }
+        // Four new ones end these two.
+        let _more: Vec<_> = (0..4).map(|_| ask("GET", TAKES)).collect();
+        for mut one in [short, plain] {
+            let last = loop {
+                let event = one.event().unwrap();
+                if !event.starts_with("data: ") {
+                    break event;
+                }
+            };
+            let closed = "event: closed\ndata: {\"error\":\"too_many_streams\"}";
+            assert_eq!(last, closed);
+            assert_eq!(one.event(), Err(End::Whole));
+        }
+    }
 }
 
 /// The clock is the real one, so this works at any time of the day.
