@@ -303,9 +303,9 @@ test('a desktop has a bar at the bottom, with its keys and the connection', asyn
   await resize(page, 1360);
   await showWithClock(page, hub, fleet(desk()));
   const bar = page.locator('.keys');
-  const word = bar.locator('span');
-  await expect(bar).toHaveText(/^c Chart\s+Live \d\d:\d\d$/, LINE);
-  await expect(bar.getByRole('button')).toHaveCount(1);
+  const word = bar.locator('> span');
+  await expect(bar).toHaveText(/^c Chart\s+\? Explain\s+Live \d\d:\d\d$/, LINE);
+  await expect(bar.getByRole('button')).toHaveCount(2);
   const height = await page.evaluate(() => (matchMedia('(pointer: coarse)').matches ? 52 : 34));
   // Below the last machine, or at the lower edge of a window that is higher than the page.
   for (const window of [2_400, 860]) {

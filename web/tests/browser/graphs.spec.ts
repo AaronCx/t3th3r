@@ -474,7 +474,7 @@ test('the lines have the colors of their fields, and are pale while nobody knows
 test('a phone has a bar at its end, and the whole height is the button', async ({ page, hub }) => {
   await resize(page, 390);
   await show(page, hub, three());
-  await expect(bar(page)).toHaveText(/^s Sort\s*c Chart\s*h Hide names$/, LINE);
+  await expect(bar(page)).toHaveText(/^s Sort\s*c Chart\s*h Hide names\s*\?$/, LINE);
   const box = async (place: Locator) => (await place.boundingBox())!;
   await key(page).scrollIntoViewIfNeeded();
   const [all, button] = [await box(bar(page)), await box(key(page))];

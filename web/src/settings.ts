@@ -4,6 +4,8 @@ import type { Chart } from './lines.ts';
 import type { Sort } from './programs.ts';
 
 export interface Settings {
+  /** How many columns the cards have, if the machines and the window allow it. */
+  columns: number;
   /** What the graphs show. */
   chart: Chart;
   /** The order of the programs. */
@@ -19,7 +21,8 @@ const RELOAD_MS = 60_000;
 
 const CHARTS: Chart[] = ['usage', 'power'];
 const SORTS: Sort[] = ['cpu', 'memory', 'name'];
-const START: Settings = { chart: 'usage', sort: 'cpu', hide: false };
+const COLUMNS = [1, 2, 3];
+const START: Settings = { columns: 3, chart: 'usage', sort: 'cpu', hide: false };
 
 /** What the browser has kept, and `now` where it has kept nothing. Safari throws already at `localStorage` when
  * somebody has blocked all cookies. So `store` is a function. */
@@ -31,6 +34,7 @@ export function load(store: () => Storage, now = START): Settings {
     // Nobody can read it, so there is none.
   }
   return {
+    columns: COLUMNS.find((one) => one === kept?.columns) ?? now.columns,
     chart: CHARTS.find((one) => one === kept?.chart) ?? now.chart,
     sort: SORTS.find((one) => one === kept?.sort) ?? now.sort,
     hide: typeof kept?.hide === 'boolean' ? kept.hide : now.hide,

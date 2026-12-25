@@ -141,6 +141,11 @@ jobs:
         run: |
           npx --no-install playwright install --only-shell chromium webkit
           npm run browser
+      - name: Try the page of the hub in the Edge of Windows
+        if: runner.os == 'Windows'
+        working-directory: web
+        timeout-minutes: 5
+        run: npx --no-install playwright test --project=edge
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'

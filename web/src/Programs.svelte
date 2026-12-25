@@ -92,16 +92,14 @@
     <button
       class={{ by: isBy }} tabindex="-1" disabled={sort === 'name' && isHidden}
       onclick={({ currentTarget }) => onhead(sort, currentTarget)}
-      onpointerenter={({ currentTarget, pointerType }) => {
-        if (sort === 'memory' && pointerType === 'mouse') note.wait('size', null, currentTarget);
-      }}
+      onpointermove={(event) => { if (sort === 'memory') note.wait('size', null, event); }}
       onpointerleave={note.leave}
     >{#if isBy}<span aria-hidden="true">{sort === 'name' ? '▲ ' : '▼ '}</span>{/if}{text}</button>
   </span>
 {/snippet}
 
 <fieldset class="panel programs">
-  <legend>Programs</legend>
+  <legend><h2>Programs</h2></legend>
   <div style:min-height="{least}px">
     <div bind:this={box} bind:offsetWidth={width} bind:offsetHeight={height}>
       <div class="tabs">

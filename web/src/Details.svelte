@@ -35,10 +35,10 @@
   <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
   <fieldset class="panel" id={isBeside ? 'details' : null} tabindex={isBeside ? -1 : null}>
     <legend id={isBeside ? null : 'panel'}>
-      <span class="name">{#if program}<bdi>{program.label}</bdi>{:else}<Name {name} />{/if}</span>
+      <h2 class="name">{#if program}<bdi>{program.label}</bdi>{:else}<Name {name} />{/if}</h2>
     </legend>
     {#if program}
-      <h4 class="name"><Name {name} /></h4>
+      <h3 class="name"><Name {name} /></h3>
       {#if sign !== 'online'}<p><span class={['on', sign]}><Sign name={sign} />{word}</span></p>{/if}
       {#if silence}<p>{silence}</p>{/if}
       <div class="gauges">{#each program.bars as bar (bar.kind)}{@render gauge(bar)}{/each}</div>
@@ -53,7 +53,7 @@
       <p class="now"><span class={['on', sign]}><Sign name={sign} />{word}</span>{seen}</p>
       {#if silence}<p>{silence}</p>{/if}
       {#each problems as problem}<p class="problem">{problem}</p>{/each}
-      <h4>Hardware</h4>
+      <h3>Hardware</h3>
       <ul>
         {#each hardware as { label, value, source }, index (index)}
           <li class="fact"><span>{label}</span><b>{value}</b>{#if source}<i>{source}</i>{/if}</li>
@@ -63,13 +63,13 @@
         <!-- The key of a GPU can be empty. -->
         {#each groups as { title, bars }, index (index)}
           {#if index < 2}<hr />{/if}
-          <h4>{title}</h4>
+          <h3>{title}</h3>
           {#each bars as bar (bar.kind)}{@render gauge(bar)}{/each}
         {/each}
       </div>
     {/if}
     <hr />
-    <h4>{#if program}<bdi>{name.text}{name.number}</bdi>, power{:else}Power{/if} {power}</h4>
+    <h3>{#if program}<bdi>{name.text}{name.number}</bdi>, power{:else}Power{/if} {power}</h3>
     <ul class={['lines', program && 'short']}>
       {#each parts as { kind, label, value, how }, index (index)}
         {const [first, ...rest] = $derived(how.split(/(?=, )/))}
@@ -88,7 +88,7 @@
       </button>
       {#if isOpen}
         {#each readings as { title, all }, index (index)}
-          <h4>{title}</h4>
+          <h3>{title}</h3>
           <ul>
             {#each all as { id, label, value, how, age } (id)}
               <li class="reading">

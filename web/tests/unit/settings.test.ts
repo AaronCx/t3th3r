@@ -13,12 +13,14 @@ function browser(entry: string | null) {
 }
 
 /** What a browser shows that has kept nothing. */
-const START: Settings = { chart: 'usage', sort: 'cpu', hide: false };
+const START: Settings = { columns: 3, chart: 'usage', sort: 'cpu', hide: false };
 
 test('a choice comes back', () => {
   const { all, store } = browser(null);
   assert.deepEqual(load(store), START);
-  for (const some of [{ chart: 'power' }, { sort: 'memory' }, { sort: 'name' }, { hide: true }, {}] as const) {
+  for (const some of [
+    { chart: 'power' }, { sort: 'memory' }, { sort: 'name' }, { hide: true }, { columns: 1 }, { columns: 2 }, {},
+  ] as const) {
     save(store, { ...START, ...some });
     assert.deepEqual(load(store), { ...START, ...some });
   }
@@ -29,11 +31,13 @@ test('an entry that nobody can read counts as none', () => {
   for (const entry of [
     '', '{', 'null', '7', '"power"', '[]', '{}', '{"chart":null}', '{"chart":"future"}', '{"sort":7}',
     '{"sort":"constructor"}', '{"hide":"no"}', '{"hide":0}',
+    '{"columns":0}', '{"columns":4}', '{"columns":2.5}', '{"columns":-1}', '{"columns":"2"}', '{"columns":[2]}',
+    '{"columns":null}', '{"columns":true}',
   ]) {
     assert.deepEqual(load(browser(entry).store), START, entry);
   }
   // A newer page has kept more, and an older one less.
-  assert.deepEqual(load(browser('{"columns":2,"chart":"power"}').store), { ...START, chart: 'power' });
+  assert.deepEqual(load(browser('{"zoom":2,"chart":"power"}').store), { ...START, chart: 'power' });
 });
 
 test('a browser that keeps nothing still shows the page', () => {
@@ -45,13 +49,14 @@ test('a browser that keeps nothing still shows the page', () => {
 });
 
 test('what a browser cannot say stays as it is', () => {
-  const now: Settings = { chart: 'power', sort: 'name', hide: true };
+  const now: Settings = { columns: 1, chart: 'power', sort: 'name', hide: true };
   // Otherwise another key would show the names again.
-  for (const entry of [null, '{', '{}', '{"hide":0,"sort":7,"chart":null}']) {
+  for (const entry of [null, '{', '{}', '{"hide":0,"sort":7,"chart":null,"columns":9}']) {
     assert.deepEqual(load(browser(entry).store, now), now, `${entry}`);
   }
   assert.deepEqual(load((): Storage => { throw new Error('SecurityError'); }, now), now);
-  assert.deepEqual(load(browser('{"chart":"usage","hide":false}').store, now), { chart: 'usage', sort: 'name', hide: false });
+  assert.deepEqual(
+    load(browser('{"chart":"usage","hide":false}').store, now), { ...now, chart: 'usage', hide: false });
   // An old entry does not come back if the browser cannot keep the new one.
   const { store } = browser('{"hide":false}');
   const full = () => Object.assign(store(), { setItem: () => { throw new Error('QuotaExceededError'); } });

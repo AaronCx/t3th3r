@@ -8,13 +8,13 @@ const press = (key: string, change: Partial<Press> = {}): Press =>
 const inside = (name: string) =>
   ({ closest: (names: string) => (names.split(', ').includes(name) ? {} : null) }) as unknown as EventTarget;
 
-test('the keys for the table and the graphs', () => {
-  for (const key of ['s', 'm', 'c', 'h']) {
+test('the keys for the table, the graphs, the columns and the explanation', () => {
+  for (const key of ['s', 'm', 'c', 'h', '1', '2', '3', '?']) {
     assert.equal(keyOf(press(key)), key);
     // With Caps Lock.
     assert.equal(keyOf(press(key.toUpperCase())), key);
   }
-  for (const key of ['x', 'Enter', 'Tab', 'Home', 'Shift', 'sm', 'constructor', '']) {
+  for (const key of ['x', '0', '4', '/', 'Enter', 'Tab', 'Home', 'Shift', 'sm', 'constructor', '']) {
     assert.equal(keyOf(press(key)), null, key);
   }
 });

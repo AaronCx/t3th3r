@@ -1,4 +1,4 @@
-// Keeps what somebody sees in its place when the end of the page moves up.
+// Keeps what somebody sees in its place when the page above or below it changes.
 
 /** So long the table needs for its new height after another width. */
 const SETTLE_MS = 300;
@@ -38,5 +38,32 @@ export function keepPlace(part: HTMLElement) {
     watcher.disconnect();
     removeEventListener('scroll', onscroll);
     removeEventListener('resize', onresize);
+  };
+}
+
+/** What has stayed in its place, how far from the upper edge, and where the page was then. */
+let held: { part: Element; top: number; at: number } | null = null;
+
+/** Before the cards get other columns. The answer brings the part that somebody looks at back to its place. */
+export function keepSight(): () => void {
+  const parts = [...document.querySelectorAll('.card, .low, .keys')];
+  const height = (part: Element) => {
+    const { top, bottom } = part.getBoundingClientRect();
+    return Math.min(bottom, innerHeight) - Math.max(top, 0);
+  };
+  const seen = parts.filter((part) => height(part) > 0);
+  const find = (rule: string) => seen.find((part) => part.matches(rule));
+  const used = find(':focus-within, .keys:hover');
+  // Without a movement since the last time it is the same part, so that the way back ends where it began.
+  if (held?.at !== scrollY || !held.part.isConnected || (used && used !== held.part)) {
+    const largest = [...seen].sort((a, b) => height(b) - height(a))[0];
+    // At the top of the page somebody sees the head too, and that stays.
+    const part = used ?? (scrollY > 0 ? find(':hover') ?? largest : null);
+    held = part ? { part, top: part.getBoundingClientRect().top, at: scrollY } : null;
+  }
+  return () => {
+    if (!held) return;
+    scrollBy(0, held.part.getBoundingClientRect().top - held.top);
+    held.at = scrollY;
   };
 }

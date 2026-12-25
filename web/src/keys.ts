@@ -3,7 +3,7 @@
 /** What a press of a key has to say, as in a `KeyboardEvent`. */
 export type Press = Pick<KeyboardEvent, 'key' | 'metaKey' | 'ctrlKey' | 'altKey' | 'repeat' | 'target'>;
 
-const KEYS = ['s', 'm', 'c', 'h'] as const;
+export const KEYS = ['s', 'm', 'c', 'h', '1', '2', '3', '?'] as const;
 export type Key = (typeof KEYS)[number];
 
 /** Which key of the page this is. A copy with Cmd+C is none, and neither is a letter that somebody types. */

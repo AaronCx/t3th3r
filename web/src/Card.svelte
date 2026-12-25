@@ -22,7 +22,7 @@
 </script>
 
 <article
-  id="machine-{id}"
+  id="machine-{id}" aria-label={name.text + name.number}
   class={[
     'card', isAlert && 'alert', (isDimmed || isOld) && 'dim', isOld && 'old', state.sign === 'unknown' && 'unknown',
   ]}
