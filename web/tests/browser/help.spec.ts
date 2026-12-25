@@ -142,7 +142,11 @@ test('the key for the next button is the one of this browser', async ({ page, hu
 });
 
 test('the explanation has the sign and the word of each state', async ({ page, hub }) => {
-  await show(page, hub, fleet(studio(), desk('Garage', (device) => { device.state = 'stale'; }), laptop(), attic()));
+  // After a start of the hub it has no reading of this one yet.
+  const den = desk('Den', (device) => { device.state = 'stale'; device.metrics = {}; device.gpus = []; });
+  const garage = desk('Garage', (device) => { device.state = 'stale'; });
+  await show(page, hub, fleet(studio(), garage, laptop(), attic(), den));
+  await expect(cardOf(page, 'Den')).toContainText('waiting');
   const shown = await page.locator('.card .on').evaluateAll((all) =>
     all.map((one) => [one.querySelector('svg')!.innerHTML, one.textContent!.trim().split(' ')[0]]));
   await button(page).click();
@@ -171,6 +175,7 @@ test('what the explanation says', async ({ page, hub }) => {
   // The hub calls a machine stale after 5 s and offline after 60 s.
   await expect(all('Signs and colors')).toHaveText([
     'online', 'Sends readings',
+    'waiting', 'No reading since the hub started',
     'stale', 'Silent for over 5 s',
     'offline', 'Silent for over a minute',
     'paused', 'Its agent is paused',
