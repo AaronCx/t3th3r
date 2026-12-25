@@ -1,8 +1,8 @@
 //! What runs all the time, the agent or the hub: the lock, the log and the pause of the agent.
 
 mod buckets;
-mod client;
-mod files;
+pub mod client;
+pub mod files;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 pub mod hub;
 pub mod install;
@@ -13,7 +13,7 @@ mod outbox;
 pub mod pair;
 mod sender;
 mod timing;
-mod token;
+pub mod token;
 
 use crate::sampling::{self, Event};
 use files::{Files, create_folder, private_file};
@@ -68,7 +68,7 @@ fn own_files(role: &str) -> Result<Files, &'static str> {
 
 /// Waits until no other process holds the lock. Then this one holds it as long as the file is
 /// open. Nobody writes into the file, and nobody deletes it: then two agents could each hold one.
-fn lock(role: &str, files: &Files) -> io::Result<File> {
+pub fn lock(role: &str, files: &Files) -> io::Result<File> {
     create_folder(&files.data)?;
     let lock = private_file().write(true).open(&files.lock)?;
     wait_for_lock(&lock, role)?;

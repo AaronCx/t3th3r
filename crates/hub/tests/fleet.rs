@@ -15,6 +15,7 @@ const WINDOWS: &str = include_str!("../../proto/tests/fixtures/snapshot-v2-windo
 const EXAMPLE: &str = include_str!("../../proto/tests/fixtures/ingest-v2.json");
 const PROGRAMS: &str = include_str!("../../proto/tests/fixtures/programs-v2.json");
 const FROZEN: &str = include_str!("fixtures/devices.json");
+const FROZEN_HARD: &str = include_str!("fixtures/devices-hard.json");
 
 /// When the hub starts.
 const START: u64 = 1_800_000_000_000;
@@ -2800,14 +2801,54 @@ fn the_frozen_answer_is_exactly_what_the_hub_says() {
     let desktop = used(20.5, 9_390_000, &["macos_smc"]);
     let machines = [(1, mac), (2, pc), (3, laptop), (4, desktop)];
     hub.0.set_today(sum_at(9_969_000, machines));
-    let mut answer = hub.0.devices(at(10_000_000));
+    assert_frozen(hub.0.devices(at(10_000_000)), FROZEN);
+}
+
+/// The answer for a PC without a graphics card and without watts, a machine that has just been paired and sent
+/// nothing yet, a laptop whose agent needs an update, and a desktop that is silent for 22 seconds. No price
+/// counts today.
+#[test]
+fn the_frozen_answer_with_the_hard_cases_is_exactly_what_the_hub_says() {
+    let mut hub = Hub(Fleet::new(at(0)));
+    let known = [(1, "Desk"), (2, "Studio"), (3, "Laptop"), (4, "Rack")];
+    let known = known.map(|(node, name)| Known {
+        name: name.into(),
+        ..machine(node)
+    });
+    let [desk, studio, laptop, rack] = known;
+    hub.0
+        .look(at(0), vec![desk.clone(), laptop.clone(), rack.clone()]);
+    hub.send(3, mac_with_programs(25_000));
+    hub.0.other_version(3);
+    hub.run(0, 77_000);
+    hub.send(4, pc_at(78_000));
+    hub.run(78_000, 94_000);
+    hub.0.look(at(94_000), vec![desk, studio, laptop, rack]);
+    hub.run(95_000, 100_000);
+    let mut plain = pc_at(99_400);
+    plain.gpus.clear();
+    let time = START + 99_400;
+    let none = Metric::measured(0, Unit::Count, Source::WINDOWS_D3DKMT, time);
+    plain.metrics.gpu_count = Some(none);
+    let (pdh, reason) = (Source::WINDOWS_PDH, Reason::NOT_PRESENT);
+    plain.metrics.processor_power = Some(Metric::unavailable(Unit::Watts, pdh, time, reason));
+    hub.send(1, plain);
+    let today = sum_at(69_000, [(3, used(0.12, 24_000, &["macos_smc"]))]);
+    hub.0.set_today(today.map(|today| Today {
+        price: None,
+        ..today
+    }));
+    assert_frozen(hub.0.devices(at(100_000)), FROZEN_HARD);
+}
+
+fn assert_frozen(mut answer: Devices, file: &str) {
     // Another version of the hub does not change the file.
     assert_eq!(answer.hub_version, env!("CARGO_PKG_VERSION"));
     answer.hub_version = "0.1.0".into();
     let text = serde_json::to_string_pretty(&answer).unwrap();
     // Compare by line, because Git can check the file out with other line ends.
     let lines = |text: &str| text.lines().map(String::from).collect::<Vec<_>>();
-    assert_eq!(lines(&text), lines(FROZEN), "{text}");
-    let read: Devices = serde_json::from_str(FROZEN).unwrap();
+    assert_eq!(lines(&text), lines(file), "{text}");
+    let read: Devices = serde_json::from_str(file).unwrap();
     assert_eq!(read, answer);
 }

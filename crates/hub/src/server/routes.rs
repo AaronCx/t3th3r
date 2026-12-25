@@ -118,6 +118,13 @@ pub struct Caller {
     pub line: Arc<Line>,
 }
 
+impl Caller {
+    /// Whether this is the token that the hub made at its start, from the computer of the hub.
+    fn is_own(&self, token: &str) -> bool {
+        self.peer.ip() == self.local.ip() && self.hub.own.get() == Some(&hash(token))
+    }
+}
+
 pub fn routes(caller: Caller) -> Router {
     let for_viewers = Router::new()
         .route("/v1/devices", get(devices))
@@ -397,12 +404,15 @@ async fn history(
     headers: HeaderMap,
 ) -> Result<Response, Refusal> {
     let token = viewer_token(&caller, &headers).await?;
+    let is_own = caller.is_own(&token);
     let question = Question::read(&query.unwrap_or_default()).ok_or(BAD_REQUEST)?;
     let Caller { hub, peer, .. } = caller;
     let (own, queue) = (hub.clone(), hash(&token));
     let read = move |db: &mut Connection| {
         // It can have waited, so the token can be gone by now, and the time begins only here.
-        viewer(db, vec![token], peer.ip())?.ok_or(UNAUTHORIZED)?;
+        if !is_own {
+            viewer(db, vec![token], peer.ip())?.ok_or(UNAUTHORIZED)?;
+        }
         let latest = own.with_fleet(|fleet| {
             let now = own.now();
             fleet.latest(now, &question).map(|latest| (now, latest))
@@ -465,7 +475,8 @@ async fn history(
     ),
 ))]
 async fn stream(State(caller): State<Caller>, headers: HeaderMap) -> Result<Response, Refusal> {
-    let token = viewer_token(&caller, &headers).await?;
+    // Not the token of the hub, because `Streams::keep` ends every stream that is not of a browser.
+    let token = browser_token(&caller, &headers).await?;
     let Caller {
         hub, peer, line, ..
     } = caller;
@@ -490,8 +501,17 @@ async fn newest(caller: &Caller, headers: &HeaderMap) -> Result<Devices, Refusal
     hub.devices().ok_or(FAULT)
 }
 
-/// The token with which the caller may read.
+/// The token with which the caller may read. That of the hub needs no database, so its owner gets an answer
+/// also while something holds that up.
 async fn viewer_token(caller: &Caller, headers: &HeaderMap) -> Result<String, Refusal> {
+    match token(headers).filter(|token| caller.is_own(token)) {
+        Some(token) => Ok(token),
+        None => browser_token(caller, headers).await,
+    }
+}
+
+/// The same for the token of a browser.
+async fn browser_token(caller: &Caller, headers: &HeaderMap) -> Result<String, Refusal> {
     // The header wins over the cookie.
     let tokens = match headers.contains_key(AUTHORIZATION) {
         true => token(headers).into_iter().collect(),
@@ -878,6 +898,39 @@ mod tests {
             ask(last, request, String::new()).status().as_u16()
         };
         assert_eq!([2, 3, 1].map(read), [200, 401, 401]);
+    }
+
+    #[test]
+    fn the_token_of_the_hub_works_only_on_its_computer_and_waits_for_nothing() {
+        let test = Test::new();
+        let token = "a".repeat(64);
+        let _ = test.hub.own.set(hash(&token));
+        let past = "/v1/history?device=00000000000000000000000000000001&metric=cpu_usage&range=5m";
+        let ask = |local: [u8; 4], peer: [u8; 4]| {
+            ["/v1/devices", past].map(|path| {
+                let (local, peer) = ((local, 7433).into(), (peer, 50_000).into());
+                let request = Request::get(path)
+                    .header(HOST, SocketAddr::to_string(&local))
+                    .header(AUTHORIZATION, format!("Bearer {token}"))
+                    .body(Body::empty());
+                let app = TowerToHyperService::new(routes(Caller {
+                    hub: test.hub.clone(),
+                    local,
+                    peer,
+                    line: Arc::default(),
+                }));
+                let answer = test.runtime.block_on(app.call(request.unwrap()));
+                answer.unwrap().status().as_u16()
+            })
+        };
+        // All of them have the same number in both places, but the last one is another computer.
+        let (local, own, other) = ([127, 0, 0, 1], [100, 64, 0, 1], [100, 64, 0, 2]);
+        assert_eq!(ask(local, other), [401, 401]);
+        assert_eq!(ask(own, other), [401, 401]);
+        // Something holds up the database. A browser would get its answer only after that.
+        let _held = test.runtime.block_on(test.hub.db.clone().lock_owned());
+        assert_eq!(ask(local, local), [200, 200]);
+        assert_eq!(ask(own, own), [200, 200]);
     }
 
     #[test]

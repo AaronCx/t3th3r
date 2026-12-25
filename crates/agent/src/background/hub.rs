@@ -1,12 +1,15 @@
 //! The commands of the hub, apart from its install.
 
-use super::files::{Files, private_file};
+use super::files::{Files, Replacement, private_file};
 use super::log::Log;
+use super::token::Pairing;
 use super::{HUB, is_locked, own_files, start};
 use crate::{NativeCollector, net::own_tailscale};
 use std::convert::Infallible;
-use std::io::ErrorKind;
+use std::fs;
+use std::io::{self, ErrorKind};
 use std::net::{Ipv4Addr, SocketAddrV4};
+use std::path::Path;
 use t3th3r_hub::database::{self, Connection, OpenError, open_and_migrate};
 use t3th3r_hub::history::energy::Day;
 use t3th3r_hub::pairing::{self, Role};
@@ -58,8 +61,14 @@ fn serve(files: &Files, listen: Vec<SocketAddrV4>, log: Log) -> Result<Infallibl
     // The collector only gives the time. Nobody opens it.
     let clocks = || NativeCollector::default().clocks();
     let boot_ms = move || clocks().expect("the system has clocks").boot_ms;
-    let write = move |line: &str| log.write(line);
-    server::run(db, listen, boot_ms, write).map_err(|error| match error {
+    let of_hub = log.clone();
+    let write = move |line: &str| of_hub.write(line);
+    let viewer = |hub, token: &str| {
+        if leave_token(&files.viewer, hub, token).is_err() {
+            log.write("error Could not write hub.viewer.");
+        }
+    };
+    server::run(db, listen, boot_ms, write, viewer).map_err(|error| match error {
         StartError::Listen(address, error) => {
             let port = address.port();
             // The log must not hold an address, so the text has only the port.
@@ -71,6 +80,26 @@ fn serve(files: &Files, listen: Vec<SocketAddrV4>, log: Log) -> Result<Infallibl
         StartError::Database(_) => NOT_WRITTEN.into(),
         StartError::Network(_) => "Could not use the network.".into(),
     })
+}
+
+/// Writes the file with which the terminal of this account finds the hub. After an error there is none, because
+/// an old one has a token that no longer counts.
+fn leave_token(file: &Path, mut hub: SocketAddrV4, token: &str) -> io::Result<()> {
+    if hub.ip().is_unspecified() {
+        // Nobody can connect to all addresses.
+        hub.set_ip(Ipv4Addr::LOCALHOST);
+    }
+    let pairing = Pairing {
+        hub,
+        // A connection to an own address also comes from there.
+        own: *hub.ip(),
+        token: token.into(),
+    };
+    let left = Replacement::new(file).and_then(|new| pairing.write(new));
+    if left.is_err() {
+        let _ = fs::remove_file(file);
+    }
+    left
 }
 
 /// Opens the database for a command beside the hub, and gives the port of the hub.
@@ -228,7 +257,29 @@ fn price_text(prices: &[(String, Option<f64>)], current: Option<&str>) -> String
 
 #[cfg(test)]
 mod tests {
+    use super::super::files::tests::TestHome;
     use super::*;
+
+    #[test]
+    fn the_terminal_finds_the_hub_in_a_file() {
+        let home = TestHome::new("viewer");
+        let file = home.0.join("hub.viewer");
+        let token = "a".repeat(64);
+        for (hub, own, port) in [
+            ("127.0.0.1:7433", "127.0.0.1", 7433),
+            ("100.64.0.1:7434", "100.64.0.1", 7434),
+            // Nobody can connect to this one.
+            ("0.0.0.0:7435", "127.0.0.1", 7435),
+        ] {
+            leave_token(&file, hub.parse().unwrap(), &token).unwrap();
+            let text = fs::read_to_string(&file).unwrap();
+            assert!(text == format!("{own}:{port}\n{own}\n{token}\n"), "{hub}");
+        }
+        // The new one has no place here, and the old one would not work.
+        fs::create_dir(home.0.join("hub.viewer.new")).unwrap();
+        assert!(leave_token(&file, "127.0.0.1:7433".parse().unwrap(), &token).is_err());
+        assert!(!file.exists());
+    }
 
     #[test]
     fn a_code_comes_with_the_command_for_each_machine() {

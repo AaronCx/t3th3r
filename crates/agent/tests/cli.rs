@@ -495,6 +495,11 @@ fn rejected_arguments_emit_only_usage() {
             "--force",
         ],
         &["run"],
+        &["status"],
+        &["status", "line"],
+        &["status", "--line", "2"],
+        &["status", "--line", "--synthetic-sensitive-input"],
+        &["--line"],
         #[cfg(not(windows))]
         &["agent", "--once", "--json", "--on-mark"],
     ];
@@ -522,6 +527,7 @@ fn there_is_no_background_agent_and_no_hub_on_linux() {
         &["hub", "revoke", "synthetic-sensitive-input"],
         &["hub", "price"],
         &["hub", "price", "0.20", "--from", "2026-01-31"],
+        &["status", "--line"],
     ];
     for command in commands {
         let output = run(command);
@@ -536,16 +542,16 @@ fn there_is_no_background_agent_and_no_hub_on_linux() {
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 #[test]
-fn a_failed_background_command_prints_an_error_and_returns_1() {
+fn a_command_without_a_home_folder_prints_an_error_and_returns_1() {
     for command in [
-        &["run"][..],
-        &["install"],
-        &["uninstall"],
-        &["pair", "http://127.0.0.1:1", "WDJB-MJHT"],
+        &["agent", "run"][..],
+        &["agent", "install"],
+        &["agent", "uninstall"],
+        &["agent", "pair", "http://127.0.0.1:1", "WDJB-MJHT"],
+        &["status", "--line"],
     ] {
         // Without the full path of a home folder nothing is installed or changed.
         let output = Command::new(env!("CARGO_BIN_EXE_t3th3r"))
-            .arg("agent")
             .args(command)
             .env("HOME", "relative")
             .env("LOCALAPPDATA", "relative")

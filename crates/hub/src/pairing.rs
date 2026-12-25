@@ -279,7 +279,7 @@ pub(crate) fn hash(secret: &str) -> Hash {
     Sha256::digest(secret).into()
 }
 
-fn new_token() -> String {
+pub(crate) fn new_token() -> String {
     random::<32>().map(|byte| format!("{byte:02x}")).concat()
 }
 
