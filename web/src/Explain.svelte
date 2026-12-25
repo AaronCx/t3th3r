@@ -13,8 +13,9 @@
     ...hasList ? [['Arrows', 'Go through the programs and the tabs']] : [], ['Esc', 'Close a note'],
   ]);
   const STATES = [
-    ['online', 'online', 'Sends readings'], ['stale', 'stale', 'Silent for over 5 s'],
-    ['offline', 'offline', 'Silent for over a minute'], ['paused', 'paused', 'Its agent is paused'],
+    ['online', 'online', 'Sends readings'], ['stale', 'waiting', 'No reading since the hub started'],
+    ['stale', 'stale', 'Silent for over 5 s'], ['offline', 'offline', 'Silent for over a minute'],
+    ['paused', 'paused', 'Its agent is paused'],
     ['unknown', 'not known', 'The hub does not answer'],
   ] as const;
   const WORDS = [
