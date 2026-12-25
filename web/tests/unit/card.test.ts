@@ -42,7 +42,7 @@ const text = ({ value, unit, isEstimated, below }: Field): string =>
 
 const SOON = { text: 'not there yet, needs your model servers', isProblem: false };
 const some = (kind: Field['kind'], label: string, more: Partial<Field>): Field => ({
-  kind, label, value: '—', unit: '', isEstimated: false, bar: null, cost: '', below: '', tone: 'normal', note: '', ...more,
+  kind, label, value: '—', unit: '', isEstimated: false, bar: null, cost: '', below: '', tone: 'normal', ...more,
 });
 /** The six fields of a Mac without any reading. */
 const empty: Field[] = [
@@ -55,7 +55,7 @@ const empty: Field[] = [
 ];
 /** What the main GPU of the PC says behind its percent. */
 const FULL = [{ value: '5.0', unit: 'of 8 GB' }, { value: '65', unit: '°C' }];
-const part = (label: string, value = '', isHigh = false, note = '') => ({ label, value, isHigh, note });
+const part = (label: string, value = '', isHigh = false) => ({ label, value, isHigh });
 
 test('every machine of the frozen answer of the hub', () => {
   const cards = read().devices.map((device) => card(device, { alerts: ALERTS, price: PRICE }, NOW, true));
@@ -68,11 +68,12 @@ test('every machine of the frozen answer of the hub', () => {
       state: { sign: 'online', word: 'online' },
       isAlert: true,
       isDimmed: false,
+      isSilent: false,
       seen: 1800009999400,
       hasGpu: true,
       fields: [
         some('cpu', 'CPU', { value: '12%', bar: 12.35 }),
-        some('gpu', 'GPU', { value: '100%', bar: 100, note: 'time active, not load' }),
+        some('gpu', 'GPU', { value: '100%', bar: 100 }),
         some('heat', 'Heat', { value: '51', unit: '°C', below: 'hot', tone: 'high' }),
         some('ram', 'RAM', { value: '30.0', unit: 'of 48 GB', bar: 62.5, below: '62% est., pressure raised' }),
         some('swap', 'Swap', { value: '0', unit: 'GB' }),
@@ -90,6 +91,7 @@ test('every machine of the frozen answer of the hub', () => {
       state: { sign: 'online', word: 'online' },
       isAlert: false,
       isDimmed: false,
+      isSilent: false,
       seen: 1800009999200,
       hasGpu: true,
       fields: [
@@ -114,6 +116,7 @@ test('every machine of the frozen answer of the hub', () => {
       state: { sign: 'offline', word: 'offline' },
       isAlert: false,
       isDimmed: false,
+      isSilent: true,
       seen: 1800006800000,
       hasGpu: true,
       fields: empty,
@@ -129,6 +132,7 @@ test('every machine of the frozen answer of the hub', () => {
       state: { sign: 'paused', word: 'paused' },
       isAlert: false,
       isDimmed: false,
+      isSilent: true,
       seen: 1800009400000,
       hasGpu: true,
       fields: empty,
@@ -481,7 +485,7 @@ test('a fan that stands is no missing fan', () => {
     }
   })).foot[0];
   const cool = fan((metric) => ({ ...metric, value: 0 }));
-  assert.deepEqual(cool, part('GPU fan', '0 rpm', false, 'Normal for a cool card'));
+  assert.deepEqual(cool, part('GPU fan', '0 rpm'));
   assert.deepEqual(fan((metric) => failed(metric, 'read_failed')), part('GPU fan', '—'));
   assert.equal(fan((metric) => failed(metric, 'not_present')), null);
   assert.equal(fan(() => undefined), null);

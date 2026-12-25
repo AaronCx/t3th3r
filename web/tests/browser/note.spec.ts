@@ -9,7 +9,7 @@ const views = (page: Page) => page.getByRole('button', { name: 'Fleet Monitor' }
 const close = (page: Page) => note(page).getByRole('button', { name: 'Close' });
 /** WebKit on a Mac gives a button no focus at a click, so this says where the page has put it. */
 const focused = (page: Page) => page.locator(':focus');
-const SILENT = 'Laptops and paused machines make no alert when they are silent.';
+const SILENT = 'Laptops make no alert when they are silent, and a pause makes none.';
 
 for (const width of [1360, 390]) {
   test.describe(`${width} px`, () => {

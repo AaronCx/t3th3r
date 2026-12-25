@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import { clock } from '../../src/age.ts';
 import type { components } from '../../src/api.d.ts';
 import {
-  QUESTION, addEvent, addHistory, asked, begin, draw, due, follow, graph, refused, scale,
+  QUESTION, addEvent, addHistory, asked, begin, draw, due, follow, graph, lastGap, refused, scale,
   type Chart, type Fleet, type Lines, type Piece, type Point,
 } from '../../src/lines.ts';
 
@@ -378,4 +378,29 @@ test('one sentence says what the lines show', () => {
   assert.equal(shown(addHistory(lines, past([]), null), { chart: 'power' }).sentence,
     'Graph: no data in the last 5 minutes');
   assert.equal(shown(start()).sentence, 'Graph: no data yet');
+});
+
+test('the last gap is the one that the hub knows, and only a known reason has a word', () => {
+  const gap = (...breaks: [kind: string, from: number, to: number, ms?: number][]): string => {
+    const history = { ...past([]), breaks: breaks.map(([kind, from, to, ms = to - from]) => (
+      { kind, from_ms: NOW + from, to_ms: NOW + to, ms })) };
+    return lastGap(addHistory(start(), history, null), NOW + 300_000);
+  };
+  const at = (ms: number): string => clock(NOW + ms, NOW);
+  assert.equal(gap(), '');
+  assert.equal(gap(['missing', 100_000, 109_400]), `Gap at ${at(100_000)}: no data for 9 s.`);
+  assert.equal(gap(['asleep', 10_000, 70_000], ['stopped', 200_000, 212_000]),
+    `Gap at ${at(200_000)}: agent stopped, no data for 12 s.`);
+  // It began before the first point of the graph.
+  assert.equal(gap(['asleep', 0, 5_000, 725_000]), `Gap at ${at(-720_000)}: slept, no data for 12 min.`);
+  assert.equal(gap(['future_kind', 0, 9_000]), `Gap at ${at(0)}: future_kind, no data for 9 s.`);
+  // Nobody knows yet how long this one is, and the state of the machine says it.
+  assert.equal(gap(['missing', 100_000, 109_000], ['no_data', 200_000, 300_000]),
+    `Gap at ${at(100_000)}: no data for 9 s.`);
+  // It has left the graph since the answer.
+  const breaks = [{ kind: 'missing', from_ms: NOW, to_ms: NOW + 9_000, ms: 9_000 }];
+  const old = addHistory(start(), { ...past([]), breaks }, null);
+  assert.equal(lastGap(old, NOW + 309_000), `Gap at ${at(0)}: no data for 9 s.`);
+  assert.equal(lastGap(old, NOW + 309_001), '');
+  assert.equal(lastGap(start(), NOW), '');
 });

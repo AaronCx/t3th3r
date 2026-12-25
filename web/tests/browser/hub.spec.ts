@@ -4,7 +4,7 @@ import { createServer, request, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { pipeline } from 'node:stream';
 import { expect, Hub, pair, test as base } from './hub.ts';
-import { cardOf, cards, chip, LINE, part, total } from './look.ts';
+import { cardOf, cards, chip, LINE, note, part, total } from './look.ts';
 
 const test = base.extend<object, { silent: Hub }>({
   /** Its machines soon stop. */
@@ -89,6 +89,18 @@ test.describe('in one browser', { tag: '@once' }, () => {
     await expect(total(page, 'power').locator('.big')).toHaveText('204 W est.', LINE);
     // The graph grows, so the events come.
     await expect(cardOf(page, 'Desk').locator('.chart .cpu polyline').first()).toBeAttached();
+    await cardOf(page, 'Desk').locator('button.power').click();
+    await expect(note(page).locator('.row')).toHaveText([
+      /^Graphics card\s120 W\smeasured, NVIDIA driver, \d.* ago$/,
+      /^Processor\s65\.4 W\sestimate, Windows counters, \d.* ago$/,
+    ], LINE);
+    await page.keyboard.press('Escape');
+    for (const [name, count] of [['Desk', 21], ['Studio', 20]] as const) {
+      await cardOf(page, name).getByRole('heading').getByRole('button').click();
+      await note(page).getByRole('button', { name: `All ${count} readings with source and age` }).click();
+      await expect(note(page).locator('.reading')).toHaveCount(count);
+      await page.keyboard.press('Escape');
+    }
   });
 
   test('after five wrong codes only a new one works', async ({ page, hub }) => {

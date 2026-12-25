@@ -276,13 +276,22 @@ Below is one card for each machine, with its newest readings:
 - **A dash** means that there is no reading, and never 0. A short text says why, for example `not measured`. "est." is an estimate.
 - **Orange** marks a reading at its limit, or something else that you should look at. A machine with [an alert](#the-alerts) has an orange frame.
 
+**You can check every number.** Click or tap a value on a card, or let the mouse wait on it. Its note says:
+
+- how old the reading is, where it comes from, and whether it is measured or an estimate
+- what the number contains and what it does not. For the watts it lists the parts.
+- for a dash, why there is nothing and whether it comes by itself
+- for an orange value, why it is orange
+
+Click or tap the head of a card, or press Tab until it has a frame and then Enter, to see the details of the machine: its hardware, every GPU, the parts of its watts and the last gap. The button below them, for example `All 22 readings with source and age`, opens the list of all readings of the machine and its GPUs. A source or a reason that the page does not know is there with its raw name.
+
 If the hub is silent for 5 seconds, the readings turn gray and the page connects again by itself. After a minute it says `Hub unreachable` and shows dashes, because nobody knows the state of the machines then. The graphs stay, but they are pale and say since when there is no data. The page now tries again every 10 seconds, and at once if you click `Try now`. A page that you cannot see ends its connection and goes on when you come back.
 
 **After an update of the hub, an open page loads itself again,** at the place where you were. If you have opened a note, it waits until you close it.
 
 One browser can show the page four times. One more ends the oldest one. That one says `Open elsewhere` and goes on after a click on `Go on here`.
 
-**This is the first part of the dashboard.** These parts are still missing: graphs of hours and days, the programs on each machine, the source and age of each reading on a card, a choice of the columns, and the other keys. "Active streams", "Decode" and "Models loaded" need adapters for your model servers, which come later. Until then they are dashes.
+**This is the first part of the dashboard.** These parts are still missing: graphs of hours and days, the programs on each machine, a choice of the columns, and the other keys. "Active streams", "Decode" and "Models loaded" need adapters for your model servers, which come later. Until then they are dashes.
 
 #### Read the newest state
 
@@ -759,7 +768,7 @@ On Windows, run `py -3.12 -B scripts/capture_m1_accuracy.py --gpu-temperature` s
 
 ## What’s next
 
-M1, the agent for one machine, is finished, and work on M2, a hub with one dashboard for several machines, has started. The agent can already run in the background. It prints snapshot format 2 and can send it to a hub. The types of that format are in `crates/proto`. The hub is in `crates/hub`. It can pair machines, store what they send, and give the newest readings, the programs that use the most, alerts, the energy of today, the price of electricity and the history to a paired browser as JSON. Its page shows the newest readings of each machine, their last 5 minutes as a graph, the sums with their cost, and the alerts. Next come the source and age of each reading, and the programs.
+M1, the agent for one machine, is finished, and work on M2, a hub with one dashboard for several machines, has started. The agent can already run in the background. It prints snapshot format 2 and can send it to a hub. The types of that format are in `crates/proto`. The hub is in `crates/hub`. It can pair machines, store what they send, and give the newest readings, the programs that use the most, alerts, the energy of today, the price of electricity and the history to a paired browser as JSON. Its page shows the newest readings of each machine, their last 5 minutes as a graph, the sums with their cost, the alerts, and where each reading comes from and how old it is. Next come the programs.
 
 Linux collectors and adapters for oMLX, LM Studio, llama.cpp, Ollama and vLLM follow. Other planned work includes optional local inference routing, vendor API spending and estimates of the electricity cost per million tokens where measured power and throughput are available. The standalone agent has no provider or account integration. Planned subscription readings would use documented Claude Code and Codex interfaces. A versioned API for optional consumers is planned for M5.
 

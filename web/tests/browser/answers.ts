@@ -103,6 +103,7 @@ export function extremes(): Devices {
     set(gpus[1].metrics, { ...main, fan_speed: 12_000, board_power: 1_000 });
     // The second one has a line of its own.
     gpus[0].name = { value: 'Example Card with a name that is much too long', source: 'windows_d3dkmt' };
+    gpus[0].metrics.board_power = { ...gpus[1].metrics.board_power };
     set(gpus[0].metrics, { ...main, vram_total: 96 * GB, vram_used: 95.9 * GB, board_power: 1_000 });
     delete gpus[0].metrics.fan_speed;
     device.power = { ...device.power!, value: 4_250 };

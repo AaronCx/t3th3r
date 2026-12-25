@@ -1,6 +1,8 @@
 // The words of the page for the words of the hub. New ones can come at any time. One that the page does not
 // know is shown as it came.
 
+import { visible } from './names.ts';
+
 type Words = Record<string, string>;
 
 // Without `hasOwn`, "constructor" would be a word too.
@@ -14,6 +16,9 @@ export const heatWord = (level: number): string => ['normal', 'warm', 'hot', 've
 /** Nothing for a normal one. */
 export const pressureWord = (level: number): string =>
   ['', 'pressure raised', 'pressure high'][level] ?? `pressure level ${level}`;
+
+/** The same for a line that begins with "Memory pressure". */
+export const pressureLevel = (level: number): string => pressureWord(level).replace(/^pressure /, '') || 'normal';
 
 /** What stands before and behind the name of the machine. */
 export function alertWords(kind: string): [string, string] {
@@ -39,7 +44,8 @@ const REASONS: Words = {
   incomplete: 'incomplete',
   out_of_range: 'wrong value',
   read_failed: 'read failed',
-  system_default: 'default',
+  // Only the memory limit of the GPU has this.
+  system_default: 'not set, so macOS decides',
 };
 
 /** Why there is no value. Without a reason the machine does not send this metric at all. */
@@ -88,6 +94,64 @@ export function sourceWord(source: string): string {
   return source.startsWith('windows_') ? 'Windows' : source;
 }
 
+/** The same behind a value. */
+export function from(source: string): string {
+  const word = sourceWord(source);
+  return `from ${Object.hasOwn(SOURCES, source) ? 'the ' : ''}${word}`;
+}
+
+/** All readings, in the order of the list. */
+const READINGS: Words = {
+  cpu_usage: 'CPU usage',
+  cpu_physical_cores: 'CPU cores',
+  cpu_logical_cores: 'Logical processors',
+  cpu_power: 'Power of the CPU cores',
+  processor_power: 'Power of the processor',
+  chip_power: 'Power of the chip with its memory',
+  ane_power: 'Power of the Neural Engine',
+  system_power: 'Power of the whole Mac',
+  die_temperature: 'Hottest sensor of CPU and GPU',
+  thermal_state: 'Thermal state',
+  system_fan_speed: 'Fastest fan',
+  memory_total: 'Installed RAM',
+  memory_used: 'RAM in use',
+  memory_pressure: 'Memory pressure',
+  swap_used: 'Swap in use',
+  page_file_used: 'Page file in use',
+  gpu_wired_limit: 'Memory limit for the GPU',
+  gpu_count: 'Number of GPUs',
+  uptime: 'Time since the last restart',
+  active_residency: 'Time switched on',
+  busiest_engine_usage: 'Usage of the busiest part',
+  cores: 'GPU cores',
+  vram_total: 'VRAM',
+  vram_used: 'VRAM in use',
+  temperature: 'Temperature',
+  fan_speed: 'Fan',
+  core_power: 'Power of the GPU',
+  board_power: 'Power of the card',
+};
+const ORDER = Object.keys(READINGS);
+
+export const readingWord = (metric: string, platform: string | null): string =>
+  (metric === 'memory_total' && platform === 'windows' ? 'RAM that Windows can use' : say(READINGS, metric));
+
+/** One that the page does not know comes last. */
+export const placeOf = (metric: string): number => (ORDER.includes(metric) ? ORDER.indexOf(metric) : ORDER.length);
+
+const STATUSES: Words = { measured: 'measured', estimated: 'estimate' };
+
+/** How the agent has got a reading, or why it has none, and where it comes from. */
+export function how(
+  { status, reason, unit }: { status: string; reason?: string; unit?: string }, sources: string[],
+): string {
+  // "Processor: none here" would say that the machine has no processor.
+  const why = reason === 'not_present' && unit === 'watts' ? 'not measured here' : reasonWord(reason);
+  return visible(list([
+    status === 'unavailable' ? why : say(STATUSES, status), ...new Set(sources.map(sourceWord)),
+  ]));
+}
+
 const PROBLEMS: Words = {
   unsupported_version: 'Its agent does not fit this hub. Install the same build on both, the hub first.',
   wrong_clock: 'Clock wrong by over a minute. The readings are right.',
@@ -110,7 +174,7 @@ export const SIGNS = {
 } as const;
 
 export const NOT_YET = 'Not there yet: needs your model servers';
-export const SILENT = 'Laptops and paused machines make no alert when they are silent.';
+export const SILENT = 'Laptops make no alert when they are silent, and a pause makes none.';
 export const WAITING = 'Waiting for the first readings of the hub.';
 export const UNREADABLE = 'This page does not fit the hub any more. Reload it.';
 export const CLOSED = 'This page is open too many times. The hub has ended the oldest one, and that is this one.';

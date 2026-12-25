@@ -38,6 +38,8 @@ export class Fake {
   devices: Devices = nobody();
   /** The past of each machine. A promise is a late answer. */
   past: (device: string) => Past | Promise<Past> = () => [];
+  /** The times without data of each machine in it. */
+  breaks: (device: string) => History['breaks'] = () => [];
   /** What the page asked, without the questions for the past. */
   asked: string[] = [];
   /** The machines of those questions. */
@@ -148,7 +150,8 @@ export class Fake {
     const past = await this.past(device);
     end();
     const { now_ms: to_ms } = this.devices;
-    const history: History = { device, from_ms: to_ms - 300_000, to_ms, step_ms: 1_000, series: [], breaks: [] };
+    const breaks = this.breaks(device);
+    const history: History = { device, from_ms: to_ms - 300_000, to_ms, step_ms: 1_000, series: [], breaks };
     response.setHeader('Content-Type', 'application/json');
     if (typeof past === 'number') response.statusCode = past;
     const all = typeof past === 'number' ? {} : { ...history, series: past };

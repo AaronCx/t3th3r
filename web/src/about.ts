@@ -2,6 +2,8 @@
 
 import { clock } from './age.ts';
 import type { components } from './api.d.ts';
+import { inWords } from './cost.ts';
+import type { Name } from './names.ts';
 import { DASH, count } from './numbers.ts';
 import { rows, totals, type Behind, type Row, type Sum } from './totals.ts';
 import { CLOSED, WAITING, type CHIPS } from './words.ts';
@@ -10,11 +12,20 @@ type Devices = components['schemas']['Devices'];
 
 export interface About {
   title: string;
+  /** The machine, if this is about one. */
+  name: Name | null;
   sum: Sum;
-  rows: Row[];
+  /** The number is orange. */
+  isHigh: boolean;
+  /** `kind` is the one of the color, if not all rows have the same. */
+  rows: (Row & { kind?: string; isHigh?: boolean })[];
   texts: string[];
   /** Empty if there is nothing to type. */
   command: string;
+  /** The words of the agent for the source and the reason. */
+  code: string;
+  /** The machine is silent, so this is an old value. */
+  isDimmed: boolean;
 }
 
 const TITLES: Record<Behind, string> = {
@@ -33,7 +44,10 @@ const MONTH = 'For the month: only if they draw this much for 30 days. It is no 
 const SET = 'If you have not set a price yet, do it on the computer with the hub, in dollars for a kilowatt-hour:';
 
 export function about(kind: Behind, all: Devices, now: number, isKnown: boolean): About {
-  const one = { title: TITLES[kind], sum: totals(all, now, isKnown)[kind], texts: [], command: '' };
+  const sum = totals(all, now, isKnown)[kind];
+  const one = {
+    title: TITLES[kind], name: null, sum, isHigh: false, texts: [], command: '', code: '', isDimmed: false,
+  };
   const { price } = all;
   if (kind !== 'cost' && kind !== 'energy') {
     return { ...one, rows: rows(kind, all, now, isKnown) };
@@ -44,8 +58,10 @@ export function about(kind: Behind, all: Devices, now: number, isKnown: boolean)
   }
   const since = `${price.cents_per_kwh} cent${price.cents_per_kwh === 1 ? '' : 's'} per kWh since ${price.from}.`;
   const least = one.sum.value === DASH ? [] : kind === 'cost' ? [LEAST, MONTH] : [LEAST];
-  const unit = one.sum.unit.replace('¢', 'cents').replace('/h', ' an hour').trim();
-  return { ...one, sum: { ...one.sum, unit }, rows: rows(kind, all, now, isKnown), texts: [...least, since] };
+  return {
+    ...one, sum: { ...one.sum, unit: inWords(one.sum.unit) }, rows: rows(kind, all, now, isKnown),
+    texts: [...least, since],
+  };
 }
 
 export const alertsTitle = (number: number, isKnown: boolean): string =>
