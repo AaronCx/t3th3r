@@ -14,10 +14,11 @@ const read = (path: string) => readFileSync(new URL(path, import.meta.url));
 const [html, script, style] = ['html', 'js', 'css'].map((kind) =>
   read(`../../../crates/hub/src/server/page.${kind}`));
 
+// 60,000 was enough until the table of the programs came, with its details, tabs and keys: about 9,100 more.
 test('the page stays small', () => {
   const sizes = [html, script, style].map((file) => gzipSync(file, { level: 9 }).length);
   const total = sizes.reduce((sum, size) => sum + size);
-  assert.ok(total <= 60_000, `${total} bytes after gzip`);
+  assert.ok(total <= 66_000, `${total} bytes after gzip`);
 });
 
 test('the script begins with the whole licenses of the packages in it', () => {

@@ -2,8 +2,9 @@
 import type { Place } from './source.ts';
 import type { Behind } from './totals.ts';
 
-/** `machine` has the details of one, and a `Place` is a value on its card. */
-export type Kind = Behind | Place | 'machine' | 'alerts' | 'views' | 'hub';
+/** `machine` and `program` have the details of one, a `Place` is a value on a card, and `size` explains the memory of
+ * the programs. */
+export type Kind = Behind | Place | 'machine' | 'program' | 'size' | 'alerts' | 'views' | 'hub';
 
 export interface Open {
   kind: Kind;
@@ -22,6 +23,8 @@ export const isSheet = (): boolean => matchMedia('(max-width: 813px), (pointer: 
 
 class Note {
   open: Open | null = $state.raw(null);
+  /** When the last one closed, by the own clock. */
+  closed = 0;
   #timer: ReturnType<typeof setTimeout> | undefined;
 
   /** After a click. The next one on the same button closes the note. */
@@ -52,6 +55,7 @@ class Note {
 
   close() {
     this.stay();
+    this.closed = Date.now();
     this.open = null;
   }
 }

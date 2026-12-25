@@ -1,10 +1,15 @@
 // What this browser keeps. The hub stores nothing for it, because a paired browser can only read.
 
 import type { Chart } from './lines.ts';
+import type { Sort } from './programs.ts';
 
 export interface Settings {
   /** What the graphs show. */
   chart: Chart;
+  /** The order of the programs. */
+  sort: Sort;
+  /** Whether the names of the programs are hidden. */
+  hide: boolean;
 }
 
 const NAME = 't3th3r';
@@ -12,19 +17,30 @@ const NAME = 't3th3r';
 const PAGE = 't3th3r-page';
 const RELOAD_MS = 60_000;
 
-/** Safari throws already at `localStorage` when somebody has blocked all cookies. So `store` is a function. */
-export function load(store: () => Storage): Settings {
+const CHARTS: Chart[] = ['usage', 'power'];
+const SORTS: Sort[] = ['cpu', 'memory', 'name'];
+const START: Settings = { chart: 'usage', sort: 'cpu', hide: false };
+
+/** What the browser has kept, and `now` where it has kept nothing. Safari throws already at `localStorage` when
+ * somebody has blocked all cookies. So `store` is a function. */
+export function load(store: () => Storage, now = START): Settings {
   let kept: Partial<Settings> | null = null;
   try {
     kept = JSON.parse(store().getItem(NAME) ?? 'null');
   } catch {
     // Nobody can read it, so there is none.
   }
-  return { chart: kept?.chart === 'power' ? 'power' : 'usage' };
+  return {
+    chart: CHARTS.find((one) => one === kept?.chart) ?? now.chart,
+    sort: SORTS.find((one) => one === kept?.sort) ?? now.sort,
+    hide: typeof kept?.hide === 'boolean' ? kept.hide : now.hide,
+  };
 }
 
 export function save(store: () => Storage, settings: Settings) {
   try {
+    // The old one must not come back if the new one does not fit.
+    store().removeItem(NAME);
     store().setItem(NAME, JSON.stringify(settings));
   } catch {
     // Then the choice counts only until the page closes.

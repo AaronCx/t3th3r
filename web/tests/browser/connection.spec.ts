@@ -37,7 +37,7 @@ test.describe('a hub that does not answer', () => {
     await seconds(page, 10);
     await expect(chip(page)).toContainText('Live');
     await expect(told(page)).toHaveCount(0);
-    await expect(page.locator('.on')).toHaveText(['online', 'online', 'offline']);
+    await expect(page.locator('.card .on')).toHaveText(['online', 'online', 'offline']);
   });
 
   test('a click tries at once, and one more changes nothing', async ({ page, hub }) => {
@@ -465,8 +465,11 @@ test.describe('an update of the hub', () => {
     expect(seen.loads).toBe(1);
     // It is there again.
     hub.back();
-    await seconds(page, 10);
-    await expect.poll(() => seen.loads).toBe(2);
+    // Not in one go, or the new stream is silent for too long before its first state can come.
+    await expect(async () => {
+      await seconds(page, 1);
+      expect(seen.loads).toBe(2);
+    }).toPass({ timeout: 10_000 });
   });
 
   test('nobody loses a half typed code', async ({ page, hub }) => {

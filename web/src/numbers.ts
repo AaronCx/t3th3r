@@ -80,6 +80,12 @@ export function used(bytes: Reading, total: Reading): Shown {
   return { value: short(part / (all.unit === 'TB' ? TB : GB)), unit };
 }
 
+/** A part of something that is no hardware, in the unit of that: "5.2" and "of 16.5 GB". */
+export function partOf(bytes: number, all: number): Shown {
+  const { value, unit } = memory(all);
+  return { value: short(bytes / (unit === 'TB' ? TB : GB)), unit: `of ${value} ${unit}` };
+}
+
 export function watts(value: Reading): string {
   return value == null ? DASH : short(value);
 }

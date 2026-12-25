@@ -47,10 +47,10 @@ test('each state has its word and its sign', async ({ page, hub }) => {
     laptop('New', (device) => { device.state = 'stale'; }),
     studio('Later', (device) => { device.state = 'future_state'; }),
   ));
-  await expect(page.locator('.on')).toHaveText(
+  await expect(page.locator('.card .on')).toHaveText(
     ['online', 'stale 22 s', 'offline', 'paused', 'update needed', 'waiting', 'future_state'], LINE);
   // A shape for each one, because not everybody sees the colors.
-  const signs = await page.locator('.on svg').evaluateAll((all) =>
+  const signs = await page.locator('.card .on svg').evaluateAll((all) =>
     all.map((sign) => new XMLSerializer().serializeToString(sign)));
   expect(new Set(signs).size).toBe(6);
   await expect(cardOf(page, 'Garage')).toHaveClass(/dim/);
@@ -233,7 +233,7 @@ test('old values are dimmed after 5 s and gone after 60 s', async ({ page, hub }
   await expect(part(page, 'Desk', '.m').first()).toHaveText('CPU 93%', LINE);
   await seconds(page, 1);
   await expect(chip(page)).toHaveText('Hub unreachable');
-  await expect(page.locator('.on')).toHaveText(['not known', 'not known', 'not known']);
+  await expect(page.locator('.card .on')).toHaveText(['not known', 'not known', 'not known']);
   await expect(part(page, 'Desk', '.m')).toHaveText(
     ['CPU —', 'GPU —', 'Heat —', 'RAM — of 32 GB', 'VRAM — of 8 GB', 'Power —'], LINE);
   await expect(page.locator('.alert, .dim')).toHaveCount(0);
@@ -319,13 +319,13 @@ test('a page that the hub has closed waits for a click', async ({ page, hub }) =
   await expect(cardOf(page, 'Desk')).not.toHaveClass(/dim/);
   // Another try would end the next page.
   await seconds(page, 60);
-  await expect(page.locator('.on')).toHaveText('not known');
+  await expect(page.locator('.card .on')).toHaveText('not known');
   await expect(chip(page)).toHaveText('Open elsewhere');
   await expect.poll(() => hub.asked).toEqual([DEVICES, STREAM]);
   await page.getByRole('button', { name: 'Go on here' }).click();
   await expect(chip(page)).toContainText('Live');
   await expect(page.locator('.told')).toHaveCount(0);
-  await expect(page.locator('.on')).toHaveText('online');
+  await expect(page.locator('.card .on')).toHaveText('online');
   await expect.poll(() => hub.asked).toEqual([DEVICES, STREAM, DEVICES, STREAM]);
 });
 
@@ -337,11 +337,11 @@ test('a hidden page has no stream, and shows no old value when it comes back', a
   let arrive!: (status: number) => void;
   hub.answers = [new Promise((done) => { arrive = done; })];
   await hide(page, false);
-  await expect(page.locator('.on')).toHaveText('not known');
+  await expect(page.locator('.card .on')).toHaveText('not known');
   await expect(part(page, 'Desk', '.m').first()).toHaveText('CPU —', LINE);
   await expect(chip(page)).toHaveText('Reconnecting');
   arrive(200);
-  await expect(page.locator('.on')).toHaveText('online');
+  await expect(page.locator('.card .on')).toHaveText('online');
   await expect.poll(() => hub.streams).toBe(1);
 });
 

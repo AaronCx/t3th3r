@@ -1,6 +1,6 @@
 # T3TH3R
 
-T3TH3R is an [MIT-licensed](LICENSE), local-first fleet monitor for people running models on their own machines. **The current build is a read-only Rust agent for one machine.** It prints hardware readings as JSON on macOS and Windows. It can also [run in the background](#run-it-in-the-background) all the time. If you [pair it with a hub](#pair-a-machine), it sends its readings there, and [the hub](#the-hub) stores the history of several machines. **On Apple Silicon and on 64-bit Windows it also sends [the names of the programs](#programs) that use the most,** unless you [stop that](#send-no-names-of-programs). [A paired browser](#pair-a-browser) shows [the newest readings of all machines, their last 5 minutes, their sums and the alerts](#the-page) live. **The rest of the dashboard is not there yet.** An agent without a hub uses no network, and no agent needs elevated privileges.
+T3TH3R is an [MIT-licensed](LICENSE), local-first fleet monitor for people running models on their own machines. **The current build is a read-only Rust agent for one machine.** It prints hardware readings as JSON on macOS and Windows. It can also [run in the background](#run-it-in-the-background) all the time. If you [pair it with a hub](#pair-a-machine), it sends its readings there, and [the hub](#the-hub) stores the history of several machines. **On Apple Silicon and on 64-bit Windows it also sends [the names of the programs](#programs) that use the most,** unless you [stop that](#send-no-names-of-programs). [A paired browser](#pair-a-browser) shows [the newest readings of all machines, their last 5 minutes, their sums, the alerts and these programs](#the-page) live. **The rest of the dashboard is not there yet.** An agent without a hub uses no network, and no agent needs elevated privileges.
 
 | Reading | macOS | Windows |
 | --- | --- | --- |
@@ -19,7 +19,7 @@ Linux metrics, inference-server adapters, the rest of the fleet dashboard and op
 
 ## Goals
 
-The plan is one dashboard that shows every machine you own, the models each one is serving and how much of your AI subscriptions you have used. **Most of this is planned.** Only the hardware readings in the table above, the background agent and a hub with [a first page](#the-page) exist today.
+The plan is one dashboard that shows every machine you own, the models each one is serving and how much of your AI subscriptions you have used. **Most of this is planned.** Only the readings in the table above, the background agent and a hub with [a first page](#the-page) exist today.
 
 1. One install per machine, with no required setup on a local or Tailscale network. *Planned.*
 2. Support for any inference server through adapters. *Planned.*
@@ -140,7 +140,7 @@ The first line of each pair begins the pause, and the second ends it. The log th
 
 ### Send no names of programs
 
-A paired agent on a Mac with Apple Silicon or on 64-bit Windows sends [the names of up to ten programs](#programs) with its readings. **Every paired browser sees these names, for all machines. The name of a program can tell something about you.** On Windows the list has the programs of all accounts of the PC, so also those of other people. If a machine should not send any, create an empty file with the name `agent.no-programs` in its data folder. On a Mac:
+A paired agent on a Mac with Apple Silicon or on 64-bit Windows sends [the names of up to ten programs](#programs) with its readings. **Every paired browser sees these names, for all machines. The name of a program can tell something about you.** The `h` key of [the page](#the-programs-on-the-page) only hides them there. On Windows the list has the programs of all accounts of the PC, so also those of other people. If a machine should not send any, create an empty file with the name `agent.no-programs` in its data folder. On a Mac:
 
 ```sh
 touch ~/Library/"Application Support"/T3TH3R/agent.no-programs
@@ -283,7 +283,7 @@ Below is one card for each machine, with its newest readings:
 - for a dash, why there is nothing and whether it comes by itself
 - for an orange value, why it is orange
 
-Click or tap the head of a card, or press Tab until it has a frame and then Enter, to see the details of the machine: its hardware, every GPU, the parts of its watts and the last gap. The button below them, for example `All 22 readings with source and age`, opens the list of all readings of the machine and its GPUs. A source or a reason that the page does not know is there with its raw name.
+Click or tap the head of a card, or press Tab until it has a frame and then Enter, to see the details of the machine: its hardware, every GPU, the parts of its watts and the last gap. In a wide window they stand beside [the programs](#the-programs-on-the-page), and `Back to the programs` leads back. In a narrow one and on a touch screen they open above the page. The button below them, for example `All 22 readings with source and age`, opens the list of all readings of the machine and its GPUs. A source or a reason that the page does not know is there with its raw name.
 
 If the hub is silent for 5 seconds, the readings turn gray and the page connects again by itself. After a minute it says `Hub unreachable` and shows dashes, because nobody knows the state of the machines then. The graphs stay, but they are pale and say since when there is no data. The page now tries again every 10 seconds, and at once if you click `Try now`. A page that you cannot see ends its connection and goes on when you come back.
 
@@ -291,7 +291,21 @@ If the hub is silent for 5 seconds, the readings turn gray and the page connects
 
 One browser can show the page four times. One more ends the oldest one. That one says `Open elsewhere` and goes on after a click on `Go on here`.
 
-**This is the first part of the dashboard.** These parts are still missing: graphs of hours and days, the programs on each machine, a choice of the columns, and the other keys. "Active streams", "Decode" and "Models loaded" need adapters for your model servers, which come later. Until then they are dashes.
+#### The programs on the page
+
+Below the cards is a table of [the programs](#programs) that use the most CPU or memory, **at most ten for each machine and not all that run.** From four machines with a list on, it begins with 12 rows and a button for the others.
+
+- **Sort it** with a click or tap on `Program`, `CPU` or `Memory`, or with `s`. The browser remembers your choice.
+- **See one machine** with its tab, or go through all of them with `m`. The tabs are there if at least two machines have a list. A line below the table says why a machine has none.
+- **The numbers are new at once, but the rows change places at most every 5 seconds.** They stay where they are while you use the table with the mouse or the keyboard, and 2 seconds longer. If the mouse only lies there, they go on after 30 seconds.
+- **Click or tap a program to see its details:** its part of what the whole machine uses, and the watts of that machine. They begin with the first program of the table and stay with it while it is in the list, until you choose another program or another tab. The watts of a single program are not known. If the program leaves the list, it can still run.
+- **Some names are easier to read here.** `svchost` is `Windows services`, for example. Let the mouse wait on the name, or open the details, to see the real one. A program whose name is only a version is `unnamed (1.2.3)`.
+
+**To hide the names, press `h`, or click or tap `Hide names` at the bottom,** for example before you show the page to somebody. Then the page says `hidden` instead of each name, also in the details, until you press `h` again. **This changes only what this browser shows,** in all its pages that are open. The browser remembers it, but it still gets the names, and so does every other paired browser. To stop that, [let the machine send none](#send-no-names-of-programs).
+
+#### What the page does not have yet
+
+**This is the first part of the dashboard.** These parts are still missing: graphs of hours and days, a choice of the columns, and a page that explains all keys. "Active streams", "Decode" and "Models loaded" need adapters for your model servers, which come later. Until then they are dashes.
 
 #### Read the newest state
 
@@ -768,7 +782,7 @@ On Windows, run `py -3.12 -B scripts/capture_m1_accuracy.py --gpu-temperature` s
 
 ## What’s next
 
-M1, the agent for one machine, is finished, and work on M2, a hub with one dashboard for several machines, has started. The agent can already run in the background. It prints snapshot format 2 and can send it to a hub. The types of that format are in `crates/proto`. The hub is in `crates/hub`. It can pair machines, store what they send, and give the newest readings, the programs that use the most, alerts, the energy of today, the price of electricity and the history to a paired browser as JSON. Its page shows the newest readings of each machine, their last 5 minutes as a graph, the sums with their cost, the alerts, and where each reading comes from and how old it is. Next come the programs.
+M1, the agent for one machine, is finished, and work on M2, a hub with one dashboard for several machines, has started. The agent can already run in the background. It prints snapshot format 2 and can send it to a hub. The types of that format are in `crates/proto`. The hub is in `crates/hub`. It can pair machines, store what they send, and give the newest readings, the programs that use the most, alerts, the energy of today, the price of electricity and the history to a paired browser as JSON. Its page shows the newest readings of each machine, their last 5 minutes as a graph, the sums with their cost, the alerts, the programs that use the most, and where each reading comes from and how old it is. Next come a choice of the columns and a page that explains all keys.
 
 Linux collectors and adapters for oMLX, LM Studio, llama.cpp, Ollama and vLLM follow. Other planned work includes optional local inference routing, vendor API spending and estimates of the electricity cost per million tokens where measured power and throughput are available. The standalone agent has no provider or account integration. Planned subscription readings would use documented Claude Code and Codex interfaces. A versioned API for optional consumers is planned for M5.
 

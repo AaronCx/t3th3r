@@ -306,9 +306,16 @@ test('a desktop has a bar at the bottom, with its keys and the connection', asyn
   const word = bar.locator('span');
   await expect(bar).toHaveText(/^c Chart\s+Live \d\d:\d\d$/, LINE);
   await expect(bar.getByRole('button')).toHaveCount(1);
-  const place = (await bar.boundingBox())!;
   const height = await page.evaluate(() => (matchMedia('(pointer: coarse)').matches ? 52 : 34));
-  expect([place.y + place.height, place.height, place.width]).toEqual([860, height, 1360]);
+  // Below the last machine, or at the lower edge of a window that is higher than the page.
+  for (const window of [2_400, 860]) {
+    await page.setViewportSize({ width: 1360, height: window });
+    const place = (await bar.boundingBox())!;
+    const end = await page.evaluate(() => document.documentElement.scrollHeight);
+    expect(place.y + place.height).toBeCloseTo(end, 0);
+    expect([place.height, place.width]).toEqual([height, 1360]);
+    expect(end === window).toBe(window === 2_400);
+  }
   expect((await edges(bar.locator('b'))).left).toBeCloseTo(24, 0);
   expect((await edges(word)).right).toBeCloseTo(1336, 0);
   // The head of a phone has the word.

@@ -457,10 +457,12 @@ test('an agent that does not fit the hub does not come back by itself', () => {
   for (const index of [OFF, PAUSED]) {
     const seen = clock(read().devices[index]!.last_seen_ms!, NOW);
     for (const place of ['cpu', 'ram', 'power', 'up'] as const) {
-      const { sum, texts } = of(place, index, old('offline'));
+      const { sum, texts, code } = of(place, index, old('offline'));
       assert.equal(sum.below, 'Its agent does not fit this hub, so the hub cannot use its readings.');
       assert.equal(texts[0], `${FIT} Last reading ${seen}.`);
       assert.doesNotMatch(texts.join(' '), /by themselves|silent/);
+      // The same words as behind the state.
+      assert.equal(code, `offline, unsupported_version${place === 'ram' ? ', macos_sysctl' : ''}`, place);
     }
   }
   for (const state of ['online', 'stale', 'offline']) {
@@ -476,7 +478,9 @@ test('an agent that does not fit the hub does not come back by itself', () => {
   const waiting = of('cpu', PC, (device) => { old('stale')(device); device.metrics = {}; device.gpus = []; });
   assert.match(waiting.sum.below, /does not fit this hub/);
   // If the hub itself is gone, nobody knows even that.
-  assert.match(of('cpu', PC, old('offline'), 61_000, false).sum.below, /The hub has been silent/);
+  const gone = of('cpu', PC, old('offline'), 61_000, false);
+  assert.match(gone.sum.below, /The hub has been silent/);
+  assert.equal(gone.code, '');
 });
 
 test('the age goes on between two events', () => {

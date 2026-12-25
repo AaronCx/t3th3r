@@ -186,7 +186,8 @@ export function source(
   const sized = size ? `Size ${from(size.source)}.` : '';
   if (shown.isSilent) {
     const [below, then] = silence(device, now, isKnown);
-    const code = visible(list([isKnown ? device.state : '', size?.source ?? '']));
+    const own = isKnown ? [device.state, ...device.problems] : [];
+    const code = visible(list([...own, size?.source ?? '']));
     return note({ below }, { texts: [then, sized], code });
   }
   if (place === 'power') {

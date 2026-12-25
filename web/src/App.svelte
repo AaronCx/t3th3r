@@ -4,16 +4,22 @@
   import { clock, freshness, hubNow } from './age.ts';
   import Card from './Card.svelte';
   import { card } from './card.ts';
+  import { chosen } from './chosen.svelte.ts';
   import { details } from './details.ts';
+  import Details from './Details.svelte';
   import Head from './Head.svelte';
+  import { keepPlace } from './keep.ts';
   import KeyBar from './KeyBar.svelte';
-  import { keyOf } from './keys.ts';
+  import { keyOf, type Key } from './keys.ts';
   import { begin } from './lines.ts';
   import { chip, untilNext } from './link.ts';
+  import { fullName } from './names.ts';
   import { note, type Open } from './note.svelte.ts';
   import Notes from './Notes.svelte';
   import Pairing from './Pairing.svelte';
-  import { keepPage, load, save } from './settings.ts';
+  import { nextSort, nextTab, programOf, table, type Sort, type Table } from './programs.ts';
+  import Programs from './Programs.svelte';
+  import { keepPage, load, save, type Settings } from './settings.ts';
   import { gone, source, type Place } from './source.ts';
   import { hub } from './state.svelte.ts';
   import Told from './Told.svelte';
@@ -34,16 +40,15 @@
   const now = $derived(hub.link.times ? hubNow(hub.link.times, hub.time) : (hub.all?.now_ms ?? 0));
   type Devices = NonNullable<typeof hub.all>;
 
-  /** What the open note says. */
+  /** What the open note says. Null if it is about something else than a number. */
   function noteOf({ kind, device }: Open, all: Devices, now: number, isKnown: boolean) {
-    const none = { about: null, details: null };
-    if (kind === 'alerts' || kind === 'views' || kind === 'hub') return none;
-    if (device === null) return { ...none, about: about(kind as Behind, all, now, isKnown) };
+    if (['alerts', 'views', 'hub', 'size'].includes(kind)) return null;
+    if (device === null) return about(kind as Behind, all, now, isKnown);
     const one = all.devices.find(({ id }) => id === device);
-    if (!one) return { ...none, about: gone('The hub does not have this machine any more.') };
-    if (kind === 'machine') return { ...none, details: details(one, all, now, isKnown) };
+    if (!one) return gone('The hub does not have this machine any more.');
+    if (kind === 'machine' || kind === 'program') return null;
     const own = source(kind as Place, one, all, now, isKnown, age === 'old');
-    return { ...none, about: own ?? gone('The card does not show this any more.') };
+    return own ?? gone('The card does not show this any more.');
   }
 
   /** Null before the first answer, and if the hub is newer than this page and sends something else. The old
@@ -63,6 +68,35 @@
     }
   });
   const sums = $derived(shown?.totals ?? totals(null, now, false));
+
+  /** The table from before. Its rows stay for a while, and so does the choice. */
+  let before: Table | null = null;
+  /** The programs and the details beside them. Null without a machine. */
+  const low = $derived.by(() => {
+    const { all, lines } = hub;
+    if (!all || !shown?.cards.length) return null;
+    const { cards } = shown;
+    const isKnown = age !== 'gone';
+    try {
+      before = table(before, all, cards, now, isKnown, {
+        sort: settings.sort, tab: chosen.tab, isAll: chosen.isAll, isHidden: settings.hide, picked: chosen.picked,
+        isHeld: chosen.isHeld(hub.time),
+      });
+      const { program, machine } = before;
+      const index = all.devices.findIndex(({ id }) => id === (machine ?? program!.device));
+      const device = all.devices[index]!;
+      const own = lines.get(device.id) ?? NO_LINES;
+      return {
+        table: before,
+        lines: own,
+        details: details(device, all, now, isKnown, age === 'old'),
+        program: machine === null
+          ? programOf(program!, device, cards[index]!, own, all, now, isKnown, settings.hide) : null,
+      };
+    } catch {
+      return null;
+    }
+  });
   /** The clock for the graphs. Between two events it stands still, because each one draws all of them again. */
   const time = $derived.by(() => {
     const { times } = hub.link;
@@ -70,6 +104,13 @@
   });
   // Four machines look better in two rows of two.
   const columns = $derived(shown?.cards.length === 4 ? 2 : Math.min(shown?.cards.length ?? 1, 3));
+
+  /** The dialog has the same details as the place beside the table, which stands far below it. */
+  const inDialog = $derived(
+    low && !shown?.note && ['machine', 'program'].includes(note.open?.kind ?? '')
+      ? { details: low.details, program: low.program, lines: low.lines }
+      : { details: null, program: null, lines: NO_LINES },
+  );
 
   const heard = $derived(hub.all && clock(hub.all.now_ms, now));
   /** What a screen reader says after each change. Without the seconds, or it would never be quiet. */
@@ -83,20 +124,61 @@
   let settings = $state.raw(load(store));
   const hasGraphs = $derived(!isPairing && !!shown?.cards.length);
 
-  function onchart() {
-    settings = { ...settings, chart: settings.chart === 'power' ? 'usage' : 'power' };
+  /** Another page of this browser can have changed them. */
+  function read() {
+    settings = load(store, settings);
+  }
+
+  function change(some: Partial<Settings>) {
+    read();
+    settings = { ...settings, ...some };
     save(store, settings);
   }
 
+  /** What the keys do now. One that would change nothing is not there. */
+  const actions = $derived.by(() => {
+    const all: { key: Key; text: string; next: string; run: () => void }[] = [];
+    if (!hasGraphs) return all;
+    const { chart, hide } = settings;
+    if (low && low.table.rows.length > 1) {
+      const sort = nextSort(low.table.sort, hide);
+      const next = `by ${{ cpu: 'CPU', memory: 'memory', name: 'name' }[sort]}`;
+      all.push({ key: 's', text: 'Sort', next, run: () => change({ sort }) });
+    }
+    if (low && low.table.tabs.length > 0) {
+      const tab = nextTab(low.table);
+      const name = hub.all!.devices.find(({ id }) => id === tab)?.name;
+      const next = `show the programs of ${name === undefined ? 'all' : fullName(name)}`;
+      all.push({ key: 'm', text: 'Machine', next, run: () => { chosen.tab = tab; } });
+    }
+    const next = `show ${chart === 'power' ? 'CPU and GPU' : 'power'}`;
+    all.push({ key: 'c', text: 'Chart', next, run: () => change({ chart: chart === 'power' ? 'usage' : 'power' }) });
+    if (low && (low.table.rows.length > 0 || low.table.program)) {
+      const next = `in this browser, the names of all programs ${hide ? 'are hidden now' : 'become “hidden”'}`;
+      all.push({ key: 'h', text: hide ? 'Show names' : 'Hide names', next, run: () => change({ hide: !hide }) });
+    }
+    return all;
+  });
+
   function onkeydown(event: KeyboardEvent) {
     // Nobody can use what is behind an open sheet, so no key changes it.
-    if (hasGraphs && !document.querySelector('dialog:modal') && keyOf(event) === 'c') onchart();
+    if (document.querySelector('dialog:modal')) return;
+    const key = keyOf(event);
+    actions.find((one) => one.key === key)?.run();
+  }
+
+  /** From the details of a machine to the programs. */
+  async function onback() {
+    chosen.picked = null;
+    await tick();
+    document.querySelector<HTMLElement>('#programs [tabindex="0"]')?.focus({ preventScroll: true });
   }
 
   const start = () => hub.send({ kind: 'start' });
 
-  /** The page went away or came back. */
+  /** The page went away or came back. While it was away, nobody told it what other pages do. */
   function look() {
+    read();
     if (hasLink || document.hidden) hub.send({ kind: 'hidden' });
     else start();
   }
@@ -162,7 +244,7 @@
 </script>
 
 <svelte:document onvisibilitychange={look} />
-<svelte:window onhashchange={open} onpageshow={({ persisted }) => { if (persisted) look(); }} {onkeydown} />
+<svelte:window onhashchange={open} onpageshow={({ persisted }) => { if (persisted) look(); }} {onkeydown} onstorage={read} />
 
 {#if isPairing}
   <Pairing {onpaired} />
@@ -196,12 +278,23 @@
       {/each}
     </main>
   {/if}
-  <KeyBar {word} {now} chart={hasGraphs ? settings.chart : null} {onchart} />
+  {#if low}
+    <section class={['low', !low.program && 'whole']} aria-label="Programs and details" {@attach keepPlace}>
+      <Programs
+        table={low.table} isHidden={settings.hide} isOld={age === 'old'} onsort={(sort: Sort) => change({ sort })}
+      />
+      <Details
+        details={low.details} program={low.program} lines={low.lines} {time} isOld={age === 'old'} isBeside
+        onback={low.table.program ? onback : undefined}
+      />
+    </section>
+  {/if}
+  <KeyBar {word} {now} {actions} />
   {#if note.open}
     <Notes
       open={note.open} chip={CHIPS[word]} connection={connection(word, hub.all?.now_ms ?? null, now)}
-      about={shown?.note?.about ?? null} details={shown?.note?.details ?? null} alerts={shown?.alerts ?? null}
-      isOld={age === 'old'} lines={hub.lines.get(note.open.device ?? '') ?? NO_LINES} {time} {onshow}
+      about={shown?.note ?? null} alerts={shown?.alerts ?? null} {...inDialog}
+      isOld={age === 'old'} {time} {onshow}
     />
   {/if}
 {/if}
