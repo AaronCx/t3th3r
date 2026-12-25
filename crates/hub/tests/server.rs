@@ -1714,7 +1714,8 @@ fn a_slow_or_silent_caller_is_cut_off() {
             took(20);
         });
         scope.spawn(|| {
-            // Asks again and again, and never reads an answer.
+            // Asks again and again, and never reads an answer. The 30 seconds of the hub begin when the system
+            // takes the last bytes for this caller. On a Mac that can be 5 seconds after all the others.
             let mut client = hub.connect();
             client.stream.set_nonblocking(true).unwrap();
             let request = client.head("GET /page.js\nHost: HOST");
@@ -1723,7 +1724,7 @@ fn a_slow_or_silent_caller_is_cut_off() {
                 match client.stream.write(rest) {
                     // The hub has stopped reading, too.
                     Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                        assert!(start.elapsed() < Duration::from_secs(40));
+                        assert!(start.elapsed() < Duration::from_secs(60));
                         thread::sleep(Duration::from_millis(100));
                     }
                     Err(_) => break,
@@ -1732,7 +1733,7 @@ fn a_slow_or_silent_caller_is_cut_off() {
                     Ok(_) => rest = request.as_bytes(),
                 }
             }
-            took(30);
+            assert!(start.elapsed() >= Duration::from_secs(30));
         });
         scope.spawn(|| {
             // A browser that is revoked or paired again loses its streams. The others keep theirs.
