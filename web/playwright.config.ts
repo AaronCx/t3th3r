@@ -1,4 +1,8 @@
-import { defineConfig } from '@playwright/test';
+import { defineConfig, type PlaywrightTestOptions } from '@playwright/test';
+
+/** What the hub does is the same for each browser, so these tests need only one. */
+const once = /@once/;
+const desktop: Partial<PlaywrightTestOptions> = { viewport: { width: 1360, height: 860 } };
 
 export default defineConfig({
   testDir: 'tests/browser',
@@ -6,9 +10,12 @@ export default defineConfig({
   forbidOnly: !!process.env.CI,
   reporter: 'list',
   projects: [
-    { name: 'webkit', use: { browserName: 'webkit', viewport: { width: 1360, height: 860 } } },
+    // They start first, because one of them waits for a minute.
+    { name: 'hub', grep: once, use: { browserName: 'webkit', ...desktop } },
+    { name: 'webkit', grepInvert: once, use: { browserName: 'webkit', ...desktop } },
     {
       name: 'iphone',
+      grepInvert: once,
       use: {
         browserName: 'webkit',
         viewport: { width: 390, height: 844 },
@@ -17,6 +24,6 @@ export default defineConfig({
         hasTouch: true,
       },
     },
-    { name: 'chromium', use: { browserName: 'chromium', viewport: { width: 1360, height: 860 } } },
+    { name: 'chromium', grepInvert: once, use: { browserName: 'chromium', ...desktop } },
   ],
 });

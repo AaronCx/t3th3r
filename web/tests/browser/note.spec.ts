@@ -1,16 +1,14 @@
 import type { Page } from '@playwright/test';
-import { alert, desk, extremes, fleet, laptop, studio, sums } from './answers.ts';
+import { alert, desk, extremes, fleet, laptop, nobody, studio, sums } from './answers.ts';
 import { expect, test } from './fake.ts';
-import { cardOf, cards, chip, LINE, misplaced, note, resize, seconds, show, showWithClock, style, total, WIDTHS }
-  from './look.ts';
+import { cardOf, cards, chip, LINE, misplaced, note, resize, seconds, show, showWithClock, small, style, TAB, total,
+  WIDTHS } from './look.ts';
 
 const three = () => fleet(studio(), desk(), laptop());
 const views = (page: Page) => page.getByRole('button', { name: 'Fleet Monitor' }).first();
 const close = (page: Page) => note(page).getByRole('button', { name: 'Close' });
 /** WebKit on a Mac gives a button no focus at a click, so this says where the page has put it. */
 const focused = (page: Page) => page.locator(':focus');
-/** Without the other key, WebKit on a Mac goes only to a field for text. */
-const TAB = 'Alt+Tab';
 const SILENT = 'Laptops and paused machines make no alert when they are silent.';
 
 for (const width of [1360, 390]) {
@@ -294,7 +292,7 @@ test('a note does not come back when the browser is paired again', async ({ page
   hub.drop();
   await expect.poll(() => hub.streams).toBe(0);
   await seconds(page, 1);
-  await expect(page.getByText('This browser is not paired.')).toBeVisible();
+  await expect(page.getByText('This browser is not paired')).toBeVisible();
   await page.evaluate(() => { location.hash = 'WDJBMJHT'; });
   await page.getByRole('button', { name: 'Pair this browser' }).click();
   await expect(cards(page)).toHaveCount(3);
@@ -453,15 +451,6 @@ test.describe('with a mouse', () => {
 test.describe('with a finger', () => {
   test.use({ hasTouch: true });
 
-  /** Buttons that a tap misses 22 px away from their middle. */
-  const small = (all: Element[]): string[] => all.filter((one) => {
-    one.scrollIntoView({ block: 'center' });
-    const { x, y, width, height } = one.getBoundingClientRect();
-    const hits = ([dx, dy]: number[]) =>
-      one.contains(document.elementFromPoint(x + width / 2 + dx, y + height / 2 + dy));
-    return ![[-21.5, 0], [21.5, 0], [0, -21.5], [0, 21.5]].every(hits);
-  }).map(({ className, textContent }) => className || textContent);
-
   test('every target has at least 44 px at every width', async ({ page, hub }) => {
     test.slow();
     await show(page, hub, alert(three(), 'Studio'));
@@ -475,6 +464,15 @@ test.describe('with a finger', () => {
         await page.touchscreen.tap(20, 20);
         await expect(note(page)).toHaveCount(0);
       }
+    }
+  });
+
+  test('without a machine too', async ({ page, hub }) => {
+    // There is a price, but nothing has used energy yet.
+    await show(page, hub, nobody());
+    for (const width of WIDTHS) {
+      await resize(page, width);
+      expect(await page.locator('button:visible').evaluateAll(small), `${width} px`).toEqual([]);
     }
   });
 

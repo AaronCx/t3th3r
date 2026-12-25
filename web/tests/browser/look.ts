@@ -5,6 +5,8 @@ import { expect, type Fake } from './fake.ts';
 
 export const WIDTHS =
   [320, 360, 375, 389, 390, 430, 466, 669, 678, 813, 814, 951, 1215, 1216, 1330, 1359, 1360, 1440];
+/** Without the other key, WebKit on a Mac goes only to a field for text. */
+export const TAB = 'Alt+Tab';
 export const LINE = { useInnerText: true, ignoreCase: true };
 
 export const cards = (page: Page) => page.getByRole('article');
@@ -46,6 +48,15 @@ export const edges = (place: Locator) => place.first().evaluate((one) => {
   return { left, right };
 });
 
+/** Buttons that a tap misses 22 px away from their middle. */
+export const small = (all: Element[]): string[] => all.filter((one) => {
+  one.scrollIntoView({ block: 'center' });
+  const { x, y, width, height } = one.getBoundingClientRect();
+  const hits = ([dx, dy]: number[]) =>
+    one.contains(document.elementFromPoint(x + width / 2 + dx, y + height / 2 + dy));
+  return ![[-21.5, 0], [21.5, 0], [0, -21.5], [0, 21.5]].every(hits);
+}).map(({ className, textContent }) => className || textContent);
+
 /** Texts that leave their place or run into another one, and a page that is too wide. */
 export function misplaced(): string[] {
   const { scrollWidth, clientWidth } = document.documentElement;
@@ -58,6 +69,7 @@ export function misplaced(): string[] {
     const nodes = document.createTreeWalker(box, NodeFilter.SHOW_TEXT);
     while (nodes.nextNode()) {
       const node = nodes.currentNode;
+      if (getComputedStyle(node.parentElement!).visibility === 'hidden') continue;
       const text = node.textContent!.trim();
       const range = document.createRange();
       range.selectNodeContents(node);

@@ -21,8 +21,12 @@ export interface Link {
   since: number;
   /** When the next try begins. Only in `wait`. */
   next: number | null;
+  /** The ticks since the last start or error. */
+  ticks: number;
   /** The errors since the last event. */
   tries: number;
+  /** The status of the last answer, if the hub has answered with an error. */
+  error: number | null;
   /** Since when the page tries without a rest. */
   trying: number;
   /** The time of the last step. */
@@ -57,21 +61,23 @@ const SILENCE_MS = 5_000;
 const UNREACHABLE_MS = 60_000;
 const WAITS_MS = [1_000, 2_000, 4_000, 8_000];
 const LAST_WAIT_MS = 10_000;
+/** So much before its second can a tick come. Otherwise the page would wait for the one after it. */
+const EARLY_MS = 200;
 
 /** Before the first start. */
 export const newLink = (time: number): Link => ({
-  start: 0, phase: 'hidden', since: time, next: null, tries: 0, trying: time, looked: time, heard: null, times: null,
-  clears: 0, paired: null,
+  start: 0, phase: 'hidden', since: time, next: null, ticks: 0, tries: 0, error: null, trying: time, looked: time,
+  heard: null, times: null, clears: 0, paired: null,
 });
 
 /** Ends the start before. */
 const end = (link: Link, phase: Phase, time: number): Link => ({
-  ...link, start: link.start + 1, phase, since: time, next: null, looked: time,
+  ...link, start: link.start + 1, phase, since: time, next: null, ticks: 0, looked: time,
 });
 
-function fail(link: Link, time: number): Link {
+function fail(link: Link, time: number, error: number | null = null): Link {
   const wait = WAITS_MS[link.tries] ?? LAST_WAIT_MS;
-  return { ...end(link, 'wait', time), next: time + wait, tries: link.tries + 1 };
+  return { ...end(link, 'wait', time), next: time + wait, tries: link.tries + 1, error };
 }
 
 /** Somebody has set the own clock back. Without this, old values would look new again when it shows the time
@@ -94,7 +100,7 @@ export function step(before: Link, event: Event, time: number): Link {
   }
   const same = { ...link, looked: time };
   if (event.kind === 'tick') {
-    return tick(same, time);
+    return tick({ ...same, ticks: link.ticks + 1 }, time);
   }
   if (event.kind === 'paired') {
     return { ...same, paired: true };
@@ -118,7 +124,7 @@ export function step(before: Link, event: Event, time: number): Link {
 function tick(link: Link, time: number): Link {
   switch (link.phase) {
     case 'wait':
-      return time >= (link.next ?? 0) ? end(link, 'ask', time) : link;
+      return time >= (link.next ?? 0) - EARLY_MS ? end(link, 'ask', time) : link;
     case 'ask':
     case 'open':
       return time - link.since >= ANSWER_MS ? fail(link, time) : link;
@@ -134,7 +140,7 @@ function answer(link: Link, status: number, now_ms: number | null, time: number)
     return { ...link, phase: 'pairing', since: time, paired: false, heard: null, times: null };
   }
   if (status !== 200 || now_ms === null || !Number.isFinite(now_ms)) {
-    return fail(link, time);
+    return fail(link, time, status === 200 ? null : status);
   }
   return { ...begin(link, now_ms, time), phase: 'open', since: time, paired: true };
 }
@@ -175,6 +181,11 @@ export function chip(link: Link, time: number): 'connecting' | 'live' | 'reconne
   }
   return link.heard === null ? 'connecting' : 'reconnecting';
 }
+
+/** The seconds until the next try, or null while the page tries. No tick comes after exactly a second, so by the
+ * clock some of them would leave out a number. */
+export const untilNext = ({ next, since, ticks }: Link): number | null =>
+  (next === null ? null : Math.max(1, (next - since) / 1_000 - ticks));
 
 /** The version in this `/` for which the page has to load itself again, or null. `own` is the version of the
  * page, and `last` the one for which it did that before. */

@@ -2,14 +2,16 @@
 // it and ends it.
 import { hubNow } from './age.ts';
 import type { components } from './api.d.ts';
+import { limited } from './ask.ts';
 import { addHistory, asked, due, follow, QUESTION, refused, type Fleet, type Lines } from './lines.ts';
-import { newLink, step, type Event } from './link.ts';
+import { newLink, newPage, step, type Event } from './link.ts';
+import { lastPage } from './settings.ts';
 
 type Schemas = components['schemas'];
 type Devices = Schemas['Devices'];
 
-/** After that the next machine gets its turn. */
-const ANSWER_MS = 10_000;
+/** The version of this page. */
+const OWN = new URL(import.meta.url).searchParams.get('v') ?? '';
 
 class Hub {
   /** The own clock when something happened last. */
@@ -19,6 +21,8 @@ class Hub {
   all: Devices | null = $state.raw(null);
   /** The graphs. */
   lines: Fleet = $state.raw(new Map());
+  /** The version of the page that the hub has now, if this one has to load itself again for it. */
+  newer: string | null = $state(null);
   /** Ends the open question or stream. */
   #end = new AbortController();
   /** Ends the open question for a history. There is never more than one, because the hub lets them wait for
@@ -36,6 +40,7 @@ class Hub {
       this.#end = new AbortController();
       this.#question?.abort();
       this.#question = null;
+      this.newer = null;
     }
     // A clock was set, so the old points have wrong times.
     if (this.link.clears !== clears) this.lines = new Map();
@@ -46,6 +51,7 @@ class Hub {
     if (isNew || this.link.phase !== phase) {
       if (this.link.phase === 'ask') this.#ask();
       if (this.link.phase === 'open') this.#listen();
+      if (this.link.phase === 'live') this.#compare();
     }
     this.#past();
   }
@@ -67,18 +73,19 @@ class Hub {
     const question = new AbortController();
     this.#question = question;
     this.#change(id, asked);
-    const limit = setTimeout(() => question.abort(), ANSWER_MS);
     let past: Schemas['History'] | undefined;
     let isRefused = false;
     try {
       const address = `/t3th3r/v1/history?device=${encodeURIComponent(id)}&${QUESTION}`;
-      const answer = await fetch(address, { signal: question.signal });
-      isRefused = answer.status === 400;
-      if (answer.status === 200) past = await answer.json();
+      // After the limit the next machine gets its turn.
+      past = await limited(async (signal) => {
+        const answer = await fetch(address, { signal });
+        isRefused = answer.status === 400;
+        return answer.status === 200 ? answer.json() : undefined;
+      }, question);
     } catch {
       // The line stays as it is.
     }
-    clearTimeout(limit);
     // Another connection has begun, and it asks for itself.
     if (this.#question !== question) return;
     this.#question = null;
@@ -111,6 +118,22 @@ class Hub {
       // There is no answer, or it is no JSON.
     }
     this.send(event, all);
+  }
+
+  /** Somebody can have updated the hub since this page has loaded. */
+  async #compare() {
+    const question = new AbortController();
+    this.#end.signal.addEventListener('abort', () => question.abort());
+    let html = '';
+    try {
+      html = await limited(async (signal) => {
+        const answer = await fetch('/', { signal });
+        return answer.status === 200 ? answer.text() : '';
+      }, question);
+    } catch {
+      // Then nobody knows.
+    }
+    this.newer = newPage(html, OWN, lastPage(() => sessionStorage));
   }
 
   // The browser would open the stream again by itself. After `closed` that ends another page, and after a 401

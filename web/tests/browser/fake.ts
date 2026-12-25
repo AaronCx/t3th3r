@@ -48,6 +48,8 @@ export class Fake {
   sent: { type?: string; origin?: string; body: string } | undefined;
   /** The cookie of the last request to the API. */
   cookie: string | undefined;
+  /** What the page is called after an update of the hub. Null is the built one. */
+  version: string | null = null;
   address = '';
   #isGone = false;
   #open = 0;
@@ -64,7 +66,8 @@ export class Fake {
       response.setHeader('Content-Type', type);
       response.setHeader('Content-Security-Policy', POLICY);
       response.setHeader('Referrer-Policy', 'no-referrer');
-      response.end(file);
+      const isNew = path === '/' && this.version !== null;
+      response.end(isNew ? file.toString().replace(/\?v=\w+/g, `?v=${this.version}`) : file);
       return;
     }
     this.cookie = request.headers.cookie;
@@ -119,6 +122,17 @@ export class Fake {
     for (const stream of this.#streams) stream.end();
   }
 
+  /** The hub stops. It still has the files, so that the page can load. */
+  leave() {
+    this.#isGone = true;
+    this.drop();
+  }
+
+  /** It runs again. */
+  back() {
+    this.#isGone = false;
+  }
+
   async #answer(device: string, response: ServerResponse) {
     // The end of the one before can still be on its way.
     if (this.#open > 0) await new Promise((done) => { setTimeout(done, 100); });
@@ -164,6 +178,28 @@ export async function hide(page: Page, isHidden: boolean) {
   }, isHidden);
 }
 
+/** Collects what no page may do: an error, something that the policy blocks, a question to another address. */
+export async function watch(page: Page, address: string): Promise<string[]> {
+  const faults: string[] = [];
+  page.on('pageerror', (error) => { faults.push(error.message); });
+  page.on('console', (message) => {
+    // The browser reports an answer like 401 itself. The page also asks for `/`.
+    const { url } = message.location();
+    const isAnswer = url.startsWith(`${address}/t3th3r/`)
+      || (url === `${address}/` && message.text().startsWith('Failed to load resource'));
+    if (message.type() === 'error' && !isAnswer) faults.push(message.text());
+  });
+  page.on('request', (request) => {
+    if (new URL(request.url()).origin !== address) faults.push(request.url());
+  });
+  await page.addInitScript(() => {
+    addEventListener('securitypolicyviolation', ({ effectiveDirective, blockedURI }) => {
+      console.error(`blocked by ${effectiveDirective}: ${blockedURI}`);
+    });
+  });
+  return faults;
+}
+
 export const test = base.extend<{ hub: Fake; faults: string[] }>({
   hub: async ({}, use) => {
     const hub = new Fake();
@@ -173,23 +209,11 @@ export const test = base.extend<{ hub: Fake; faults: string[] }>({
   },
   baseURL: ({ hub }, use) => use(hub.address),
   faults: [async ({ page, hub }, use) => {
-    const faults: string[] = [];
-    page.on('pageerror', (error) => { faults.push(error.message); });
-    page.on('console', (message) => {
-      // The browser reports an answer like 401 itself.
-      const isAnswer = message.location().url.startsWith(`${hub.address}/t3th3r/`);
-      if (message.type() === 'error' && !isAnswer) faults.push(message.text());
-    });
+    const faults = await watch(page, hub.address);
     page.on('request', (request) => {
-      const { origin, pathname, searchParams } = new URL(request.url());
-      if (origin !== hub.address) faults.push(request.url());
+      const { pathname, search, searchParams } = new URL(request.url());
       if (pathname.endsWith('/history')) hub.questions.push(searchParams.get('device')!);
-      else if (pathname.startsWith('/t3th3r/')) hub.asked.push(`${request.method()} ${pathname}`);
-    });
-    await page.addInitScript(() => {
-      addEventListener('securitypolicyviolation', ({ effectiveDirective, blockedURI }) => {
-        console.error(`blocked by ${effectiveDirective}: ${blockedURI}`);
-      });
+      else if (pathname.startsWith('/t3th3r/')) hub.asked.push(`${request.method()} ${pathname}${search}`);
     });
     await use(faults);
     expect(faults).toEqual([]);
