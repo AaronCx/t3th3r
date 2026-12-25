@@ -1,49 +1,80 @@
 <script lang="ts">
   import Bar from './Bar.svelte';
-  import type { Card } from './card.ts';
+  import { spoken, type Card, type Part } from './card.ts';
   import Field from './Field.svelte';
   import Graph from './Graph.svelte';
   import Icon from './Icon.svelte';
   import type { Chart, Lines } from './lines.ts';
-  import { DASH } from './numbers.ts';
+  import { DASH, joined } from './numbers.ts';
+  import Opener from './Opener.svelte';
   import Picture from './Picture.svelte';
   import Sign from './Sign.svelte';
+  import { list } from './words.ts';
 
   /** `isOld`: the hub has been silent for some seconds. `time` is the one of the graph. */
   let { card, isOld, lines, chart, time }: {
     card: Card; isOld: boolean; lines: Lines; chart: Chart; time: number;
   } = $props();
-  const { name, picture, hardware, state, isAlert, isDimmed, fields, foot, more, bottom } = $derived(card);
+  const { id, name, picture, hardware, state, isAlert, isDimmed } = $derived(card);
+  const { isSilent, fields, foot, more, bottom } = $derived(card);
   // On their own, so that the graph is drawn only once for each event and not with each new card.
   const { seen, hasGpu } = $derived(card);
 </script>
 
 <article
-  id="machine-{card.id}"
+  id="machine-{id}"
   class={[
     'card', isAlert && 'alert', (isDimmed || isOld) && 'dim', isOld && 'old', state.sign === 'unknown' && 'unknown',
   ]}
 >
   <header>
     <Picture name={picture} />
-    <h2 title={name.text + name.number}><bdi>{name.text}</bdi><i>{name.number}</i></h2>
-    <span class={['on', state.sign]}><Sign name={state.sign} />{state.word}</span>
+    <!-- The whole head is this button. -->
+    <h2 title={name.text + name.number}>
+      <Opener kind="machine" device={id} name="head"><bdi>{name.text}</bdi><i>{name.number}</i></Opener>
+    </h2>
+    <Opener kind="state" device={id} name={['on', state.sign]} tabindex={-1} label="State: {state.word}">
+      <Sign name={state.sign} />{state.word}
+    </Opener>
     <p><span>{hardware[0]}</span> <span>{hardware[1]}</span></p>
   </header>
-  <div class="ms">{#each fields as field (field.kind)}<Field {field} />{/each}</div>
-  <div class="foot">
-    {#each foot as part}
-      <!-- Also an empty one, so that the uptime stays on the right. -->
-      <span class={{ high: part?.isHigh }}>{part?.label}{#if part?.value}{' '}<b>{part.value}</b>{/if}</span>
-    {/each}
-  </div>
+  <div class="ms">{#each fields as field (field.kind)}<Field {field} device={id} />{/each}</div>
+  {#snippet text(part: Part)}{part.label}{#if part.value}{' '}<b>{part.value}</b>{/if}{/snippet}
+  {#if isSilent}
+    <!-- Both parts are about the state. -->
+    <Opener
+      kind="state" device={id} name="foot" tabindex={-1}
+      label={list(foot.map((part) => (part ? `${part.label} ${part.value}`.trim() : '')))}
+    >
+      {#each foot as part}<span class={{ high: part?.isHigh }}>{#if part}{@render text(part)}{/if}</span>{/each}
+    </Opener>
+  {:else}
+    <div class="foot">
+      {#each foot as part, index}
+        {#if part}
+          <Opener
+            kind={index === 0 ? 'fan' : 'up'} device={id} name="part" tabindex={-1}
+            label={spoken(part.label, { value: part.value, unit: '' })}
+          >
+            {@render text(part)}
+          </Opener>
+        {:else}
+          <!-- So that the uptime stays on the right. -->
+          <span></span>
+        {/if}
+      {/each}
+    </div>
+  {/if}
   <Graph {lines} {chart} {seen} {hasGpu} now={time} />
   {#if more}
-    <div class={['more', more.value === DASH && 'missing', more.isHigh && 'high']}>
+    <Opener
+      kind="more" device={id} name={['more', more.value === DASH && 'missing', more.isHigh && 'high']} tabindex={-1}
+      label={spoken(more.label, { value: more.value, unit: '' }, ...more.rest.map(joined))}
+    >
       <Icon name="gpu" /><span>{more.label}</span><b>{more.value}</b>
       {#if more.bar !== null}<Bar percent={more.bar} />{/if}
       <i>{#each more.rest as { value, unit }, index}{index > 0 ? ', ' : ''}<b>{value}</b>{` ${unit}`}{/each}</i>
-    </div>
+    </Opener>
   {/if}
   <!-- They need the model servers, which nobody can add yet. -->
   <div class="ai">

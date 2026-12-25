@@ -1,9 +1,10 @@
 // The lines of the graphs of one machine: the history of the hub, and then one point for each new reading. All
 // times are by the clock of the hub.
 
-import { clock } from './age.ts';
+import { clock, old } from './age.ts';
 import type { components } from './api.d.ts';
 import { percent, watts } from './numbers.ts';
+import { breakWord, list } from './words.ts';
 
 type Schemas = components['schemas'];
 type Device = Schemas['Device'];
@@ -24,6 +25,8 @@ export interface Lines {
   /** Only the main GPU. */
   gpu: Piece[];
   power: Piece[];
+  /** The times without data that the hub knows, from its last answer. */
+  breaks: History['breaks'];
   /** When to ask for the history, also for what the agent has sent late. */
   again: number | null;
   /** The question after that one. */
@@ -47,7 +50,7 @@ const SILENT_MS = 60_000;
 /** A new connection asks for the history at once and again 15 s later. `lines` is null for a new machine and after
  * a clock was set. */
 export function begin(lines: Lines | null, now: number): Lines {
-  return { cpu: [], gpu: [], power: [], answer: 'waiting', ...lines, again: now, after: now + LATE_MS };
+  return { cpu: [], gpu: [], power: [], breaks: [], answer: 'waiting', ...lines, again: now, after: now + LATE_MS };
 }
 
 /** After the question that `again` wanted. */
@@ -162,8 +165,23 @@ export function addHistory(lines: Lines, history: History, main_gpu: string | nu
     cpu: merge(lines.cpu, ['cpu_usage'], null),
     gpu: merge(lines.gpu, ['active_residency', 'busiest_engine_usage'], main_gpu),
     power: merge(lines.power, ['power'], null),
+    breaks: history.breaks,
     answer: 'here',
   };
+}
+
+/** The last time without data in the graph. Its lines have holes too, but one of them can miss only one reading, and
+ * only the hub knows a reason. After a gap the page asks it. */
+export function lastGap({ breaks }: Lines, now: number): string {
+  // How long the one at the end gets, nobody knows. The caption has its beginning.
+  const all = breaks.filter(({ kind, to_ms }) => kind !== 'no_data' && to_ms >= now - SPAN_MS);
+  const last = all.sort((a, b) => a.to_ms - b.to_ms).at(-1);
+  if (!last) {
+    return '';
+  }
+  const { kind, to_ms, ms } = last;
+  const why = kind === 'missing' ? '' : breakWord(kind);
+  return `Gap at ${clock(to_ms - ms, now)}: ${list([why, `no data for ${old(ms)}`])}.`;
 }
 
 /** The size of the picture. It is one wide for each second, and its last line is at the bottom. */

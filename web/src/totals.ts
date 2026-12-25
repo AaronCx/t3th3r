@@ -247,7 +247,6 @@ function alerts(all: Devices, now: number): Totals['alerts'] {
 
 /** One machine in the list behind a sum. */
 export interface Row {
-  id: string;
   name: Name;
   value: string;
   about: string;
@@ -259,7 +258,7 @@ export type Behind = 'machines' | 'cores' | 'gpu' | 'memory' | 'power' | 'cost' 
 export function rows(kind: Behind, all: Devices, now: number, isKnown: boolean): Row[] {
   const { devices, now_ms, price } = all;
   return devices.map((device) => {
-    const head = { id: device.id, name: nameOf(device.name) };
+    const head = { name: nameOf(device.name) };
     if (!isKnown) {
       return { ...head, value: DASH, about: 'not known' };
     }

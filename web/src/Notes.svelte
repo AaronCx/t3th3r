@@ -1,5 +1,8 @@
 <script lang="ts">
   import { type About, alertsTitle } from './about.ts';
+  import DetailsOf from './Details.svelte';
+  import type { Details } from './details.ts';
+  import type { Lines } from './lines.ts';
   import Name from './Name.svelte';
   import Note from './Note.svelte';
   import type { Open } from './note.svelte.ts';
@@ -9,37 +12,48 @@
   import type { AlertLine } from './totals.ts';
   import { NOT_YET, SILENT } from './words.ts';
 
-  /** `about` is for a total, and `alerts` is null if nobody knows them. */
-  let { open, chip, connection, about, alerts, isOld, onshow }: {
-    open: Open; chip: string; connection: string; about: About | null; alerts: AlertLine[] | null; isOld: boolean;
-    onshow: (device: string) => void;
+  /** `about` is for a number, and `alerts` is null if nobody knows them. `time` is the one of the graphs. */
+  let { open, chip, connection, about, details, alerts, isOld, lines, time, onshow }: {
+    open: Open; chip: string; connection: string; about: About | null; details: Details | null;
+    alerts: AlertLine[] | null; isOld: boolean; lines: Lines; time: number; onshow: (device: string) => void;
   } = $props();
 
   const VIEWS = ['Fleet Monitor', 'Models', 'Benchmark', 'Race'];
-  const title = $derived(about?.title
-    ?? { hub: chip, views: 'Views', alerts: alertsTitle(alerts?.length ?? 0, alerts !== null) }[open.kind as 'hub']);
+  const title = $derived(about?.title ?? {
+    hub: chip, views: 'Views', machine: 'Details', alerts: alertsTitle(alerts?.length ?? 0, alerts !== null),
+  }[open.kind as 'hub']);
 </script>
 
 {#key open.from}
-  <Note {title} news={alerts} {isOld}>
+  <Note
+    {title} name={about?.name} news={[alerts, about, details]} isLarge={open.kind === 'machine'}
+    isOld={isOld || !!(about ?? details)?.isDimmed}
+  >
     {#snippet children(close)}
-      {#if about}
-        {const { sum: { value, unit, isEstimated, below }, rows, texts, command } = $derived(about)}
-        <p class="big">
+      {#if details}
+        <DetailsOf {details} {lines} {time} />
+      {:else if about}
+        {const { sum: { value, unit, isEstimated, below }, isHigh, rows, texts, command, code } = $derived(about)}
+        <p class={['big', isHigh && 'high']}>
           <span>{value}{#if unit}<small>{` ${unit}`}</small>{/if}</span>{#if isEstimated}{' '}<small>est.</small>{/if}
         </p>
         {#if below}<p class="ok">{below}</p>{/if}
-        <ul class={open.kind}>
-          {#each rows as { id, name, value, about } (id)}
-            <li class="row">
-              <span class="name"><Name {name} /></span>
-              <b class={{ none: value === DASH }}>{value}</b>
-              <i><Parts text={about} /></i>
-            </li>
-          {/each}
-        </ul>
+        {#if rows.length > 0}
+          <!-- A class of a card would bring its whole style. -->
+          <ul class={open.kind === 'more' ? 'gpu' : open.kind}>
+            <!-- Two GPUs can have the same name. -->
+            {#each rows as { name, value, about, kind, isHigh }, index (index)}
+              <li class={['row', kind, isHigh && 'high']}>
+                <span class="name"><Name {name} /></span>
+                <b class={{ none: value === DASH }}>{value}</b>
+                <i><Parts text={about} /></i>
+              </li>
+            {/each}
+          </ul>
+        {/if}
         {#each texts as text}<p>{text}</p>{/each}
         {#if command}<code class="cmd">{command}</code>{/if}
+        {#if code}<code class="raw">{code}</code>{/if}
       {:else if open.kind === 'alerts'}
         <ul>
           {#each alerts ?? [] as { device, kind, before, name, after, since } (device + kind)}

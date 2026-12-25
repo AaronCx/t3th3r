@@ -34,8 +34,6 @@ export interface Field {
   below: string;
   /** `high` is orange. */
   tone: 'normal' | 'high' | 'missing';
-  /** What the note of this value has to say. */
-  note: string;
 }
 
 /** One of the two small texts below the numbers. */
@@ -43,7 +41,6 @@ export interface Part {
   label: string;
   value: string;
   isHigh: boolean;
-  note: string;
 }
 
 /** The GPUs that are not the main one. */
@@ -66,6 +63,8 @@ export interface Card {
   /** The frame is orange. */
   isAlert: boolean;
   isDimmed: boolean;
+  /** Without any reading. The state says why. */
+  isSilent: boolean;
   /** When the hub has heard it last. */
   seen: number | null;
   /** False only if the machine says so. */
@@ -89,7 +88,22 @@ export const covers = ({ gpus }: Device, scope: string): string =>
   scopeWord(scope, gpus.filter((gpu) => valueOf(gpu.metrics, 'board_power') !== undefined).length);
 
 const isMissing = (value: number | undefined): value is undefined => value === undefined;
-const part = (label: string, value = '', isHigh = false, note = ''): Part => ({ label, value, isHigh, note });
+const part = (label: string, value = '', isHigh = false): Part => ({ label, value, isHigh });
+
+/** What a screen reader says for a value. It would skip the dash. */
+export const spoken = (label: string, { value, unit }: Shown, ...more: string[]): string =>
+  `${label}: ${list([value === DASH ? 'no value' : `${value} ${unit}`.trim(), ...more])}`;
+
+/** The names of all GPUs by their keys. Those with the same name have a number. */
+export function gpuNames({ platform, gpus }: Device): Map<string, string> {
+  const names = gpus.map((gpu) =>
+    visible(gpu.name?.value ?? '').trim() || (isCard(platform, gpu) ? 'Graphics card' : 'GPU'));
+  return new Map(gpus.map(({ key }, index) => {
+    const name = names[index]!;
+    const before = names.slice(0, index).filter((other) => other === name).length;
+    return [key, names.indexOf(name) === names.lastIndexOf(name) ? name : `${name} (${before + 1})`];
+  }));
+}
 
 /** `isKnown` is false when the hub has been silent for too long. Then only the names and the hardware stay. */
 export function card(device: Device, { alerts, price }: Hub, now: number, isKnown: boolean): Card {
@@ -107,6 +121,7 @@ export function card(device: Device, { alerts, price }: Hub, now: number, isKnow
     state: isKnown ? state(device, isWaiting, now) : { sign: 'unknown', word: 'not known' },
     isAlert: own.length > 0,
     isDimmed: isKnown && device.state === 'stale',
+    isSilent,
     seen: device.last_seen_ms,
     hasGpu: valueOf(device.metrics, 'gpu_count') !== 0,
     fields: fields(device, price, isSilent),
@@ -124,7 +139,13 @@ function hasReading({ metrics, gpus }: Device): boolean {
   return all.some((metric) => metric.age_ms !== undefined);
 }
 
-const mainGpu = ({ gpus, main_gpu }: Device): Gpu | undefined => gpus.find((gpu) => gpu.key === main_gpu);
+export const mainGpu = ({ gpus, main_gpu }: Device): Gpu | undefined => gpus.find((gpu) => gpu.key === main_gpu);
+
+/** All of them, the main one first. */
+export function gpusOf(device: Device): Gpu[] {
+  const main = mainGpu(device);
+  return main ? [main, ...device.gpus.filter((gpu) => gpu !== main)] : device.gpus;
+}
 
 function picture({ platform, facts }: Device): Card['picture'] {
   const form = facts.form_factor?.value;
@@ -185,7 +206,7 @@ function fields(device: Device, price: Hub['price'], isSilent: boolean): Field[]
   const why = (metric: Metric): string => (isSilent ? '' : reasonWord(metric?.reason));
 
   const field = (kind: Field['kind'], label: string, more: Partial<Field>): Field => ({
-    kind, label, value: DASH, unit: '', isEstimated: false, bar: null, cost: '', below: '', tone: 'missing', note: '',
+    kind, label, value: DASH, unit: '', isEstimated: false, bar: null, cost: '', below: '', tone: 'missing',
     ...more,
   });
   const tone = (...metrics: Metric[]): Field['tone'] => (metrics.some((metric) => metric?.high) ? 'high' : 'normal');
@@ -198,12 +219,12 @@ function fields(device: Device, price: Hub['price'], isSilent: boolean): Field[]
     return field(kind, label, { bar: below ? null : 0, below });
   };
   /** A percent. */
-  const usage = (kind: Field['kind'], label: string, metric: Metric, note = ''): Field => {
+  const usage = (kind: Field['kind'], label: string, metric: Metric): Field => {
     const value = metric?.value;
     if (isMissing(value)) {
       return unused(kind, label, metric);
     }
-    const more = { value: percent(value), bar: value, tone: tone(metric), note };
+    const more = { value: percent(value), bar: value, tone: tone(metric) };
     return field(kind, label, { ...more, isEstimated: isEstimated(metric) });
   };
   /** A part of something that has a size. The size is hardware, so it always stays. */
@@ -229,7 +250,7 @@ function fields(device: Device, price: Hub['price'], isSilent: boolean): Field[]
 
   const graphics = (): Field => {
     if (isMac) {
-      return usage('gpu', 'GPU', main.active_residency, 'time active, not load');
+      return usage('gpu', 'GPU', main.active_residency);
     }
     if (gpu) {
       return usage('gpu', 'GPU', main.busiest_engine_usage);
@@ -290,9 +311,8 @@ function foot(device: Device): Card['foot'] {
   const main: Metrics = mainGpu(device)?.metrics ?? {};
   const fan = isMac ? machine.system_fan_speed : main.fan_speed;
   const uptime = machine.uptime?.value;
-  const note = !isMac && fan?.value === 0 ? 'Normal for a cool card' : '';
   return [
-    fan && fan.reason !== 'not_present' ? part(isMac ? 'Fan' : 'GPU fan', rpm(fan.value), false, note) : null,
+    fan && fan.reason !== 'not_present' ? part(isMac ? 'Fan' : 'GPU fan', rpm(fan.value)) : null,
     isMissing(uptime) ? null : part('Up', duration(uptime)),
   ];
 }

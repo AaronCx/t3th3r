@@ -61,7 +61,7 @@ export const small = (all: Element[]): string[] => all.filter((one) => {
 export function misplaced(): string[] {
   const { scrollWidth, clientWidth } = document.documentElement;
   const found = scrollWidth > clientWidth ? [`the page has ${scrollWidth} px`] : [];
-  for (const box of document.querySelectorAll('.card, .top, .sub, .stats, .box, .keys, .note .in')) {
+  for (const box of document.querySelectorAll('.card, .top, .sub, .stats, .box, .keys, .note .in, .panel')) {
     const { left, right, bottom } = box.getBoundingClientRect();
     const { paddingLeft, paddingRight } = getComputedStyle(box);
     const place = { left: left + parseFloat(paddingLeft) - 2, right: right - parseFloat(paddingRight) + 2, bottom };

@@ -1,10 +1,14 @@
 // Which note is open, and what opens it: a click, or a mouse that waits on a button.
+import type { Place } from './source.ts';
 import type { Behind } from './totals.ts';
 
-export type Kind = Behind | 'alerts' | 'views' | 'hub';
+/** `machine` has the details of one, and a `Place` is a value on its card. */
+export type Kind = Behind | Place | 'machine' | 'alerts' | 'views' | 'hub';
 
 export interface Open {
   kind: Kind;
+  /** The `id` of the machine. Null if the note is about all of them. */
+  device: string | null;
   /** The button. The focus goes back to it. */
   from: HTMLElement;
   /** After a click the note stays open when the mouse goes away. */
@@ -21,21 +25,21 @@ class Note {
   #timer: ReturnType<typeof setTimeout> | undefined;
 
   /** After a click. The next one on the same button closes the note. */
-  hold(kind: Kind, from: HTMLElement) {
+  hold(kind: Kind, device: string | null, from: HTMLElement) {
     if (this.open?.from === from && this.open.isHeld) {
       this.close();
       from.focus({ preventScroll: true });
       return;
     }
     this.stay();
-    this.open = { kind, from, isHeld: true };
+    this.open = { kind, device, from, isHeld: true };
   }
 
   /** The mouse is on the button. */
-  wait(kind: Kind, from: HTMLElement) {
+  wait(kind: Kind, device: string | null, from: HTMLElement) {
     if (isSheet() || this.open?.isHeld) return;
     this.stay();
-    this.#timer = setTimeout(() => { this.open = { kind, from, isHeld: false }; }, WAIT_MS);
+    this.#timer = setTimeout(() => { this.open = { kind, device, from, isHeld: false }; }, WAIT_MS);
   }
 
   /** The mouse has gone from the button or from the note. */

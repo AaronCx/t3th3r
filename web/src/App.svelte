@@ -4,18 +4,20 @@
   import { clock, freshness, hubNow } from './age.ts';
   import Card from './Card.svelte';
   import { card } from './card.ts';
+  import { details } from './details.ts';
   import Head from './Head.svelte';
   import KeyBar from './KeyBar.svelte';
   import { keyOf } from './keys.ts';
   import { begin } from './lines.ts';
   import { chip, untilNext } from './link.ts';
-  import { note } from './note.svelte.ts';
+  import { note, type Open } from './note.svelte.ts';
   import Notes from './Notes.svelte';
   import Pairing from './Pairing.svelte';
   import { keepPage, load, save } from './settings.ts';
+  import { gone, source, type Place } from './source.ts';
   import { hub } from './state.svelte.ts';
   import Told from './Told.svelte';
-  import { alertLines, totals } from './totals.ts';
+  import { alertLines, totals, type Behind } from './totals.ts';
   import Totals from './Totals.svelte';
   import { CHIPS, CLOSED, unanswered, UNREADABLE, WAITING } from './words.ts';
 
@@ -30,18 +32,31 @@
   const word = $derived(chip(hub.link, hub.time));
   const age = $derived(freshness(hub.link.times, hub.time));
   const now = $derived(hub.link.times ? hubNow(hub.link.times, hub.time) : (hub.all?.now_ms ?? 0));
+  type Devices = NonNullable<typeof hub.all>;
+
+  /** What the open note says. */
+  function noteOf({ kind, device }: Open, all: Devices, now: number, isKnown: boolean) {
+    const none = { about: null, details: null };
+    if (kind === 'alerts' || kind === 'views' || kind === 'hub') return none;
+    if (device === null) return { ...none, about: about(kind as Behind, all, now, isKnown) };
+    const one = all.devices.find(({ id }) => id === device);
+    if (!one) return { ...none, about: gone('The hub does not have this machine any more.') };
+    if (kind === 'machine') return { ...none, details: details(one, all, now, isKnown) };
+    const own = source(kind as Place, one, all, now, isKnown, age === 'old');
+    return { ...none, about: own ?? gone('The card does not show this any more.') };
+  }
+
   /** Null before the first answer, and if the hub is newer than this page and sends something else. The old
    * cards would look live then. */
   const shown = $derived.by(() => {
     const { all } = hub;
-    const kind = note.open?.kind;
     const isKnown = age !== 'gone';
     try {
       return all && {
         cards: all.devices.map((one) => card(one, all, now, isKnown)),
         totals: totals(all, now, isKnown),
         alerts: isKnown ? alertLines(all, now) : null,
-        about: !kind || kind === 'alerts' || kind === 'views' || kind === 'hub' ? null : about(kind, all, now, isKnown),
+        note: note.open && noteOf(note.open, all, now, isKnown),
       };
     } catch {
       return null;
@@ -185,7 +200,8 @@
   {#if note.open}
     <Notes
       open={note.open} chip={CHIPS[word]} connection={connection(word, hub.all?.now_ms ?? null, now)}
-      about={shown?.about ?? null} alerts={shown?.alerts ?? null} isOld={age === 'old'} {onshow}
+      about={shown?.note?.about ?? null} details={shown?.note?.details ?? null} alerts={shown?.alerts ?? null}
+      isOld={age === 'old'} lines={hub.lines.get(note.open.device ?? '') ?? NO_LINES} {time} {onshow}
     />
   {/if}
 {/if}

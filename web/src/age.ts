@@ -86,3 +86,7 @@ export function old(ms: number): string {
   }
   return ms < 60_000 ? `${Math.floor(ms / 1_000)} s` : duration(ms / 1_000);
 }
+
+/** The age of a reading. Below 10 s with a tenth, because a new one comes each second. */
+export const exactly = (ms: number): string =>
+  (ms < 10_000 ? `${(Math.floor(Math.max(0, ms) / 100) / 10).toFixed(1)} s` : old(ms));

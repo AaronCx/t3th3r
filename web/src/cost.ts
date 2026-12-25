@@ -26,6 +26,9 @@ export function perHour(watts: number, price: number): Shown {
   return { value: cents.toFixed(places), unit: '¢/h' };
 }
 
+/** The unit of `perHour` for a sentence. */
+export const inWords = (unit: string): string => unit.replace('¢', 'cents').replace('/h', ' an hour').trim();
+
 /** What a month costs if nothing changes. */
 export function monthly(watts: number, price: number): string {
   const cents = costOf(watts, price) * MONTH_HOURS;

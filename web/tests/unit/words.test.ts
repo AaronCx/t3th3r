@@ -3,7 +3,8 @@ import { test } from 'node:test';
 import { LETTERS } from '../../src/code.ts';
 import * as words from '../../src/words.ts';
 
-const { CHIPS, alertWords, breakWord, heatWord, pressureWord, problemWord, reasonWord, scopeWord, sourceWord } = words;
+const { CHIPS, alertWords, breakWord, heatWord, pressureWord, problemWord, reasonWord, readingWord } = words;
+const { from, scopeWord, sourceWord } = words;
 const { ANSWERLESS, answered, nextTry, noSuchLetter, QUESTION, unanswered } = words;
 
 test('the four thermal states and the three levels of memory pressure', () => {
@@ -14,7 +15,8 @@ test('the four thermal states and the three levels of memory pressure', () => {
 test('each reason without a value', () => {
   const reasons = {
     no_window: 'in a moment', not_present: 'none here', no_driver: 'no driver', access_denied: 'not allowed',
-    incomplete: 'incomplete', out_of_range: 'wrong value', read_failed: 'read failed', system_default: 'default',
+    incomplete: 'incomplete', out_of_range: 'wrong value', read_failed: 'read failed',
+    system_default: 'not set, so macOS decides',
   };
   for (const [word, text] of Object.entries(reasons)) {
     assert.equal(reasonWord(word), text);
@@ -45,6 +47,8 @@ test('where a reading comes from', () => {
   for (const [word, text] of Object.entries(sources)) {
     assert.equal(sourceWord(word), text);
   }
+  assert.deepEqual(['macos_sysctl', 'windows_registry', 'windows_d3dkmt', 'future_source'].map(from),
+    ['from macOS', 'from Windows', 'from the Windows graphics driver', 'from future_source']);
 });
 
 test('a word of a newer hub is shown as it came', () => {
@@ -55,6 +59,7 @@ test('a word of a newer hub is shown as it came', () => {
     assert.equal(scopeWord(word, 1), word);
     assert.equal(sourceWord(word), word);
     assert.equal(problemWord(word), word);
+    assert.equal(readingWord(word, 'macos'), word);
     assert.deepEqual(alertWords(word), [`${word}: `, '']);
   }
   assert.equal(heatWord(4), 'level 4');

@@ -1,4 +1,4 @@
-// How the page writes a number. The note of a value has the exact one.
+// How the page writes a number. The list of all readings has the exact one.
 
 export const DASH = '—';
 
@@ -19,6 +19,9 @@ const TB = 1024 * GB;
 const LARGE = 999.5 * GB;
 
 const whole = (value: number): string => Math.round(value).toLocaleString('en-US');
+/** The hub gives at most two decimals. */
+const digits = (value: number, least = 0): string =>
+  value.toLocaleString('en-US', { minimumFractionDigits: least, maximumFractionDigits: 2 });
 
 /** With one decimal below 100. Something small is not 0. */
 function short(value: number): string {
@@ -106,6 +109,27 @@ export function duration(seconds: Reading): string {
     return `${Math.floor(hours / 24)} d ${hours % 24} h`;
   }
   return hours > 0 ? `${hours} h ${minutes % 60} min` : `${minutes} min`;
+}
+
+const MB = 2 ** 20;
+const EXACT: Record<string, (value: number) => string> = {
+  percent: (value) => `${digits(value)}%`,
+  count: (value) => digits(value),
+  bytes: (value) => (value === 0 ? '0 GB' : value < MB ? '<1 MB'
+    : value < GB / 10 ? `${whole(value / MB)} MB` : `${digits(value / GB, 2)} GB`),
+  seconds: duration,
+  watts: (value) => `${digits(value)} W`,
+  celsius: (value) => `${digits(value)} °C`,
+  rpm,
+  level: (value) => `level ${value}`,
+};
+
+/** With all that the hub says, for the list of all readings. */
+export function exact(value: Reading, unit: string): string {
+  if (value == null) {
+    return DASH;
+  }
+  return Object.hasOwn(EXACT, unit) ? EXACT[unit]!(value) : `${digits(value)} ${unit}`;
 }
 
 /** "1 GPU" or "2 GPUs". */

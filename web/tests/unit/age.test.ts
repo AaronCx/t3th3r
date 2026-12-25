@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { arrive, clock, freshness, hubNow, old, type Times } from '../../src/age.ts';
+import { arrive, clock, exactly, freshness, hubNow, old, type Times } from '../../src/age.ts';
 
 const HOUR = 3_600_000;
 /** The clock of the hub and the one of this browser do not agree. */
@@ -112,4 +112,11 @@ test('an age in words', () => {
   for (const [ms, text] of cases) {
     assert.equal(old(ms), text);
   }
+});
+
+test('the age of a reading has a tenth below 10 s', () => {
+  const ages: [number, string][] =
+    [[-50, '0.0 s'], [0, '0.0 s'], [612, '0.6 s'], [9_999, '9.9 s'], [10_000, '10 s'], [59_999, '59 s'],
+      [60_000, '1 min']];
+  for (const [ms, text] of ages) assert.equal(exactly(ms), text);
 });
