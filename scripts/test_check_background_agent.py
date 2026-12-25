@@ -469,6 +469,21 @@ class WindowsTests(NativeCase, unittest.TestCase):
         shutil.copyfile(os.environ["COMSPEC"], program)
         return self.spawn([str(program), "/d", "/q", "/k"])
 
+    def test_a_few_milliseconds_of_work_count(self):
+        # Windows itself counts processor time in steps of 15.6 ms, so there this would be 0 or 15.6.
+        works = ("import sys, time\nfor line in sys.stdin:\n    end = time.perf_counter() + 0.007\n"
+                 "    while time.perf_counter() < end: pass")
+        # In a virtual environment, `sys.executable` only starts the real one.
+        self.machine.program = Path(sys._base_executable).resolve()
+        agent = self.spawn([str(self.machine.program), "-I", "-c", works])
+        time.sleep(2)
+        first = self.machine.usage(agent.pid)
+        agent.stdin.write(b"\n")
+        agent.stdin.flush()
+        time.sleep(0.5)
+        worked = self.machine.usage(agent.pid).cpu_s - first.cpu_s
+        self.assertTrue(0.003 < worked < 0.013, worked)
+
     def test_the_files_are_where_the_agent_puts_them(self):
         machine = check.Windows(Path(r"C:\local"))
         self.assertEqual(machine.program, Path(r"C:\local\Programs\T3TH3R\t3th3r-agent.exe"))

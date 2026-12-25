@@ -9,6 +9,7 @@ the new one. The exit code is 0 for a pass, 1 for a value outside its limit, and
 
 import argparse
 from contextlib import contextmanager
+import ctypes
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
 import json
@@ -167,9 +168,29 @@ class Mac(Machine):
 
 
 class Windows(Machine):
+    QUERY = 0x1000  # PROCESS_QUERY_LIMITED_INFORMATION
+
     def __init__(self, local):
         data = local / "T3TH3R"
         super().__init__(data, data / "logs/agent.log", local / "Programs/T3TH3R/t3th3r-agent.exe")
+        self.cycles_per_second = None
+
+    @staticmethod
+    def cycles(ask, handle):
+        count = ctypes.c_uint64()
+        return count.value if ask(ctypes.c_void_p(handle), ctypes.byref(count)) else None
+
+    def measure_cycles(self, kernel):
+        """How many cycles one core counts in a second. Whatever interrupts a turn makes it smaller."""
+        # Microsoft advises against this, because some processors change the speed of this counter. Current x64
+        # ones do not.
+        thread, best = kernel.GetCurrentThread(), 0
+        for _ in range(20):
+            first, begin = self.cycles(kernel.QueryThreadCycleTime, thread), time.perf_counter()
+            while (seconds := time.perf_counter() - begin) < 0.02:
+                pass
+            best = max(best, (self.cycles(kernel.QueryThreadCycleTime, thread) - first) / seconds)
+        return best
 
     def ask(self, pid, command):
         """Runs PowerShell with the agent as `$agent`. Its open handle keeps the PID from getting a new owner."""
@@ -183,13 +204,23 @@ class Windows(Machine):
         return [int(number) for number in result.stdout.split()] if result.returncode == 0 else None
 
     def usage(self, pid):
-        # PowerShell can take seconds to start on a busy PC, so it reads the clock itself.
-        numbers = self.ask(pid, "[Diagnostics.Stopwatch]::GetTimestamp(); [Diagnostics.Stopwatch]::Frequency; "
-                                "$agent.TotalProcessorTime.Ticks; $agent.WorkingSet64")
-        if numbers is None:
+        # The processor time of Windows is no use here. It looks only 64 times a second at who is working, and can miss
+        # an agent every time that works for 2 ms each second. Cycles count everything.
+        kernel = ctypes.WinDLL("kernel32")
+        kernel.OpenProcess.restype = kernel.GetCurrentThread.restype = ctypes.c_void_p
+        # The same for both ends of a measurement, or a small difference would count for the whole life of the agent.
+        self.cycles_per_second = self.cycles_per_second or self.measure_cycles(kernel)
+        # The open handle keeps the PID from getting a new owner.
+        if not (agent := kernel.OpenProcess(self.QUERY, False, pid)):
             return None
-        clock, per_second, cpu, memory = numbers
-        return Usage(clock / per_second, cpu / 10_000_000, memory)
+        try:
+            numbers = self.ask(pid, "$agent.WorkingSet64")
+            clock, cycles = time.perf_counter(), self.cycles(kernel.QueryProcessCycleTime, agent)
+        finally:
+            kernel.CloseHandle(ctypes.c_void_p(agent))
+        if numbers is None or cycles is None:
+            return None
+        return Usage(clock, cycles / self.cycles_per_second, *numbers)
 
     def size(self, pid):
         numbers = self.ask(pid, "$agent.PrivateMemorySize64; $agent.HandleCount")
