@@ -1,6 +1,7 @@
 //! How a terminal writes a number, a time and a name: exactly as the page (`web/src`). `shown.json` has the
 //! cases, and `shown.rs` the test.
 
+use super::cells::cut;
 use t3th3r_proto::v2::clean_name;
 
 /// A half goes up here, as in `toFixed` of a browser. Rust takes the even number.
@@ -23,13 +24,51 @@ fn whole(value: f64) -> String {
     text
 }
 
-/// With one decimal below 100. Something small is not 0.
-pub fn watts(value: f64) -> String {
+/// Watts, GB and TB: with one decimal below 100. Something small is not 0.
+pub fn short(value: f64) -> String {
     match value {
         0.0 => "0".into(),
         ..0.05 => "<0.1".into(),
         ..99.95 => fixed(value, 1),
         _ => whole(value),
+    }
+}
+
+/// Cut, so that 89.99% is below the limit of 90%, and 100% is really full.
+pub fn percent(value: f64) -> String {
+    match value {
+        value if value > 0.0 && value < 1.0 => "<1%".into(),
+        _ => format!("{}%", value.floor()),
+    }
+}
+
+/// A part of the memory, and all of it: "14.9" and "of 16 GB".
+pub fn memory(bytes: f64, total: f64) -> (String, String) {
+    const GB: f64 = (1_u64 << 30) as f64;
+    let (part, total) = (bytes / GB, total / GB);
+    // Whole from 4 GB on, because a system keeps a little of it for itself: 15.99 GB are "16 GB".
+    let all = if total < 4.0 { total } else { total.round() };
+    // Without this, 31.2 of 31.2 GB would be "31.2 of 31 GB".
+    let part = if part <= total { part.min(all) } else { part };
+    match total {
+        ..4.0 => (short(part), format!("of {} GB", short(all))),
+        ..999.5 => (short(part), format!("of {} GB", whole(all))),
+        // Not "1,000 GB".
+        _ => (
+            short(part / 1_024.0),
+            format!("of {} TB", short(total / 1_024.0)),
+        ),
+    }
+}
+
+/// The thermal state of a Mac.
+pub fn heat(level: f64) -> String {
+    match level {
+        0.0 => "normal".into(),
+        1.0 => "warm".into(),
+        2.0 => "hot".into(),
+        3.0 => "very hot".into(),
+        _ => format!("level {level}"),
     }
 }
 
@@ -76,6 +115,49 @@ pub fn old(ms: u64) -> String {
     }
 }
 
+/// A time in the zone of this computer, which is the one of the hub. None if it cannot be read. So far only a Mac
+/// can say it.
+#[cfg(not(target_os = "macos"))]
+pub fn clock(_: u64, _: u64) -> Option<String> {
+    None
+}
+
+#[cfg(target_os = "macos")]
+pub fn clock(ms: u64, now_ms: u64) -> Option<String> {
+    let local = |ms: u64| {
+        let seconds = libc::time_t::try_from(ms / 1_000).ok()?;
+        // SAFETY: zeros are a valid `tm`.
+        let mut time = unsafe { std::mem::zeroed::<libc::tm>() };
+        // SAFETY: both point to values that live until the end of the call.
+        let is_read = unsafe { !libc::localtime_r(&seconds, &mut time).is_null() };
+        let day = seconds.checked_add(time.tm_gmtoff)?.div_euclid(24 * 3_600);
+        is_read.then_some((time, day))
+    };
+    let ((at, day), (now, today)) = (local(ms)?, local(now_ms)?);
+    let days = day.abs_diff(today);
+    if days > 6 {
+        let year = match at.tm_year == now.tm_year {
+            true => String::new(),
+            false => format!(" {}", 1_900 + at.tm_year),
+        };
+        let month = MONTHS.get(usize::try_from(at.tm_mon).ok()?)?;
+        return Some(format!("{} {month}{year}", at.tm_mday));
+    }
+    let time = format!("{:02}:{:02}", at.tm_hour, at.tm_min);
+    if days == 0 {
+        return Some(time);
+    }
+    let weekday = WEEKDAYS.get(usize::try_from(at.tm_wday).ok()?)?;
+    Some(format!("{weekday} {time}"))
+}
+
+#[cfg(target_os = "macos")]
+const WEEKDAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+#[cfg(target_os = "macos")]
+const MONTHS: [&str; 12] = [
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+];
+
 /// Text of a machine or of the hub on one line, without the letters that nobody can see and without a code for
 /// the terminal.
 pub fn visible(raw: &str) -> String {
@@ -95,7 +177,14 @@ pub fn visible(raw: &str) -> String {
 /// The name of a machine.
 pub fn name(raw: &str) -> String {
     let line = visible(raw);
-    // What the hub adds to the second machine with the same name, such as " (2)".
+    match split(line.trim_end()) {
+        ("", number) => format!("unnamed{number}"),
+        (text, number) => format!("{}{number}", text.trim_start()),
+    }
+}
+
+/// A name, and what the hub adds to the second machine with the same one, such as " (2)".
+pub fn split(name: &str) -> (&str, &str) {
     let is_number = |text: &str| {
         let digits = text
             .strip_prefix(" (")
@@ -104,10 +193,9 @@ pub fn name(raw: &str) -> String {
             (1..=4).contains(&digits.len()) && digits.bytes().all(|digit| digit.is_ascii_digit())
         })
     };
-    match line.trim_end() {
-        "" => "unnamed".into(),
-        number if is_number(number) => format!("unnamed{number}"),
-        name => name.trim_start().into(),
+    match name.rfind(" (") {
+        Some(place) if is_number(&name[place..]) => name.split_at(place),
+        _ => (name, ""),
     }
 }
 
@@ -119,6 +207,19 @@ pub fn alert(kind: &str, machine: &str) -> String {
         "memory_pressure" => format!("Memory tight on {machine}"),
         "stale" => format!("{machine} does not answer"),
         _ => format!("{}: {machine}", visible(kind).trim()),
+    }
+}
+
+/// The same in a few words, for a line. `machine` is cut already. `value` is the heat or the part of the memory in
+/// use, if the alert is about that and the machine says it.
+pub fn short_alert(kind: &str, machine: &str, value: Option<&str>) -> String {
+    match (kind, value) {
+        ("heat", Some(degrees)) => format!("{machine} {degrees} °C hot"),
+        ("heat", None) => format!("{machine} hot"),
+        ("memory_pressure", Some(percent)) => format!("{machine} RAM {percent}"),
+        ("memory_pressure", None) => format!("{machine} RAM tight"),
+        ("offline" | "stale", _) => format!("{machine} {kind}"),
+        _ => format!("{}: {machine}", cut(visible(kind).trim(), 9)),
     }
 }
 
@@ -138,5 +239,22 @@ mod tests {
             assert_eq!(name(raw), expected);
         }
         assert_eq!(alert("\u{1b}[2Jnew\n", "Desk"), "[2Jnew: Desk");
+    }
+
+    /// The page has only the long words, so `shown.json` does not have these.
+    #[test]
+    fn an_alert_in_a_few_words() {
+        for (kind, value, expected) in [
+            ("offline", None, "Desk offline"),
+            ("stale", None, "Desk stale"),
+            ("heat", Some("97"), "Desk 97 °C hot"),
+            ("heat", None, "Desk hot"),
+            ("memory_pressure", Some("93%"), "Desk RAM 93%"),
+            ("memory_pressure", None, "Desk RAM tight"),
+            ("fan", None, "fan: Desk"),
+            ("\u{1b}[2Jdisk almost full\n", None, "[2Jdisk…: Desk"),
+        ] {
+            assert_eq!(short_alert(kind, "Desk", value), expected);
+        }
     }
 }
