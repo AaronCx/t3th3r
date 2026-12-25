@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import { freshness, hubNow } from '../../src/age.ts';
 import type { components } from '../../src/api.d.ts';
 import { card } from '../../src/card.ts';
-import { chip, newLink, newPage, step, type Event, type Link } from '../../src/link.ts';
+import { chip, newLink, newPage, step, untilNext, type Event, type Link } from '../../src/link.ts';
 import { rows, totals } from '../../src/totals.ts';
 
 const MINUTE = 60_000;
@@ -129,6 +129,62 @@ test('after an error the page tries again after 1, 2, 4, 8 and then every 10 s',
   // After an event it begins with 1 s again.
   page.answer().event().failed();
   assert.equal(page.link.next, page.time + 1_000);
+});
+
+test('the seconds until the next try go down to 1, and a try has none', () => {
+  const page = new Page();
+  const seconds = () => untilNext(page.link);
+  assert.equal(seconds(), null);
+  for (const wait of [1, 2, 4, 8, 10, 10]) {
+    // The ticks do not come at the moment of the error.
+    page.ms += 400;
+    page.failed();
+    page.ms += 600;
+    const seen: (number | null)[] = [seconds()];
+    while (page.link.phase === 'wait') {
+      page.wait(1_000);
+      if (page.link.phase === 'wait') seen.push(seconds());
+    }
+    assert.deepEqual(seen, Array.from({ length: wait }, (_, index) => wait - index));
+    assert.equal(seconds(), null);
+  }
+  assert.equal(untilNext(page.answer().link), null);
+  assert.equal(untilNext(page.event().link), null);
+});
+
+test('the countdown leaves out no number, although no tick comes after exactly a second', () => {
+  const round = Array.from({ length: 10 }, (_, index) => 10 - index);
+  // How long after a tick the try fails. Mostly at once, but not on a slow way or after a click.
+  for (const behind of [0, 3, 250, 490, 500, 510, 750, 999]) {
+    for (const second of [997, 1_000, 1_003]) {
+      const page = new Page();
+      for (let wait = 0; wait < 5; wait += 1) page.failed().wait(10_000);
+      const tick = page.ms;
+      page.ms += behind;
+      page.failed();
+      const seen = [untilNext(page.link)];
+      for (let number = Math.ceil((behind + 1) / second); ; number += 1) {
+        page.ms = tick + number * second;
+        page.send({ kind: 'tick' });
+        if (page.link.phase !== 'wait') break;
+        seen.push(untilNext(page.link));
+      }
+      // The last one can stay for one more tick, but not after a try that has failed at once.
+      const more = seen.length - round.length;
+      assert.deepEqual(more ? seen.slice(0, -1) : seen, round, `${behind} ms, ${second} ms`);
+      if (behind <= 3) assert.equal(more, 0, `${behind} ms, ${second} ms`);
+      assert.ok(page.ms - tick - behind >= 9_800);
+    }
+  }
+});
+
+test('the page knows whether the hub was silent or answered with an error', () => {
+  const page = open();
+  const errors = [500, 431].map((status) => page.failed().wait(10_000).answer(status).link.error);
+  assert.deepEqual(errors, [500, 431]);
+  // During the next try it still counts.
+  assert.equal(page.wait(10_000).link.error, 431);
+  assert.equal(page.failed().link.error, null);
 });
 
 test('any other answer is an error', () => {

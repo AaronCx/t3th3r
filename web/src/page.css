@@ -191,9 +191,39 @@ li:nth-of-type(4) .dot {
 }
 
 .told button {
+  position: relative;
   height: 32px;
+  outline-offset: 0;
   color: #6EA8F5;
   font-weight: 600;
+  white-space: nowrap;
+}
+
+.told.unreachable {
+  gap: 9px;
+}
+
+.told.unreachable button {
+  padding: 0 6px;
+}
+
+/* Wide enough for "10 s", so that nothing beside it moves. */
+.next {
+  display: inline-block;
+  min-width: 7.4em;
+}
+
+:is(.narrow, .next) {
+  white-space: nowrap;
+}
+
+/* Only for a screen reader. */
+.unseen {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
   white-space: nowrap;
 }
 
@@ -1190,7 +1220,12 @@ h3 {
   white-space: normal;
 }
 
-.box p {
+/* It gets the focus only from the page, for a screen reader. */
+.box h1 {
+  outline: 0;
+}
+
+.box :is(p, label) {
   color: #D6D3D1;
   font-size: 15px;
   line-height: 1.5;
@@ -1221,6 +1256,100 @@ h3 {
   font-weight: 600;
 }
 
+.go:disabled {
+  background: #2C3340;
+  color: #A8A29E;
+}
+
+.go ~ .quiet {
+  margin-top: 12px;
+}
+
+form + .quiet {
+  margin-top: 20px;
+}
+
+.box .warn {
+  display: flex;
+  gap: 9px;
+  color: #F97316;
+}
+
+.warn .sign {
+  margin-top: 5px;
+}
+
+form {
+  margin-top: 10px;
+}
+
+label {
+  display: block;
+}
+
+/* What is still missing stands behind the letters in the field. */
+.code {
+  display: grid;
+  height: 60px;
+  margin-top: 14px;
+  border: 1.5px solid #6B7280;
+  border-radius: 10px;
+  background: #0C0E12;
+  color: #F5F5F4;
+  font: 26px/57px "SF Mono", ui-monospace, "Cascadia Mono", Menlo, Consolas, monospace;
+  letter-spacing: .14em;
+  white-space: pre;
+}
+
+.code:focus-within {
+  border-color: #6EA8F5;
+}
+
+.code > * {
+  grid-area: 1 / 1;
+  min-width: 0;
+  overflow: hidden;
+  padding: 0 16px;
+}
+
+.code input {
+  width: 100%;
+  border: 0;
+  outline: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+}
+
+.code i {
+  visibility: hidden;
+  font-style: normal;
+}
+
+.rest {
+  color: #A8A29E;
+}
+
+/* Both hints have the same place, so that the button stays where it is. */
+.hint {
+  display: grid;
+  margin-top: 10px;
+}
+
+.box .hint p {
+  grid-area: 1 / 1;
+  margin: 0;
+}
+
+.box .hint .warn {
+  display: block;
+}
+
+.hint .warn + p {
+  visibility: hidden;
+}
+
 .cmd {
   display: block;
   margin-top: 12px;
@@ -1233,9 +1362,11 @@ h3 {
   overflow-wrap: anywhere;
 }
 
+/* The bar keeps its height, so that no card jumps. */
 @media (pointer: coarse) {
   .told button {
     height: 44px;
+    margin-block: -4px;
   }
 
   .keys {
@@ -1244,6 +1375,10 @@ h3 {
 }
 
 @media (min-width: 814px) {
+  .narrow {
+    display: none;
+  }
+
   :is(.c2, .c3) {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
@@ -1287,6 +1422,11 @@ h3 {
   .st:is(.power, .cost) .s:has(span + span) + .p {
     display: block;
   }
+
+  /* As high as with its text, so that no card moves when the hub is gone. */
+  .st.power .s {
+    min-height: 36px;
+  }
 }
 
 /* One row. The two that change each second have room for one digit more, so that the others stand still. If the
@@ -1310,6 +1450,11 @@ h3 {
 
   .st.cost {
     min-width: 124px;
+  }
+
+  /* As high as with its text, so that no card moves when the hub is gone. */
+  .st.cost .s {
+    min-height: 36px;
   }
 
   .st.cost .s span:only-child {
@@ -1382,7 +1527,7 @@ h3 {
   .told {
     display: block;
     width: 100%;
-    margin: 12px 12px 0;
+    margin: 12px 12px 4px;
     border: 1px solid #FFFFFF33;
     border-radius: 10px;
     padding: 10px 14px 2px;
@@ -1390,9 +1535,21 @@ h3 {
     line-height: 1.45;
   }
 
-  .told button {
+  .told.unreachable {
+    border-color: #F9731688;
+  }
+
+  .told .sign {
+    display: none;
+  }
+
+  /* The frame of the focus is inside, between the text above and the end of the box. */
+  .told button,
+  .told.unreachable button {
     height: 44px;
-    padding-right: 12px;
+    margin: 0 0 0 -10px;
+    outline-offset: -5px;
+    padding: 0 10px;
   }
 
   .cards {

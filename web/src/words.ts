@@ -115,47 +115,82 @@ export const WAITING = 'Waiting for the first readings of the hub.';
 export const UNREADABLE = 'This page does not fit the hub any more. Reload it.';
 export const CLOSED = 'This page is open too many times. The hub has ended the oldest one, and that is this one.';
 
-/** What the pairing page says. The first sentence is large. */
+/** What stands beside "Try now". `since` is the time of the last answer, or null without one. `error` is the status
+ * of an answer without readings. */
+export const unanswered = (since: string | null, error: number | null): string =>
+  (error === null ? `No answer from the hub ${since === null ? 'yet' : `since ${since}`}.`
+    : `The hub reports an error (${error}).`);
+/** `seconds` is null while the page tries. */
+export const nextTry = (seconds: number | null): string =>
+  (seconds === null ? 'Trying now.' : `Next try in ${seconds} s.`);
+
+/** What the pairing page says, from top to bottom. */
 export interface Said {
   title: string;
-  text?: string;
+  warning?: string;
+  texts?: string[];
+  /** What stands above the field for a code. Without it there is no field. */
+  field?: string;
+  hint?: string;
+  how?: string;
   command?: string;
 }
 
-const NEW_CODE = {
-  how: 'Run this command on the computer with the hub. It prints a link. Open that link in this browser:',
-  command: 't3th3r hub pair --viewer',
+const COMMAND = 't3th3r hub pair --viewer';
+const HOW = 'Run this command on the computer with the hub. It prints a link. Open that link in this browser:';
+
+const UNPAIRED: Said = {
+  title: 'This browser is not paired',
+  field: 'Open the link of the hub here, or type its code:',
+  hint: '8 letters. Small letters and no dash are fine too.',
+  how: 'On the computer with the hub, run this command. It prints a code and a link. The code works once, '
+    + 'within 10 minutes.',
+  command: COMMAND,
 };
 
+/** For a zero, "no such letter" alone would lead to an O, and no code has that either. */
+export const noSuchLetter = (sign: string): string => `No code has “${sign}”: no digits, no A, E, I, O, U, Y.`;
 export const QUESTION: Said = {
   title: 'Pair this browser with the hub?',
-  text: 'It can then read the names, the hardware, the newest readings and the last 7 days of all your machines, '
-    + 'the names of the programs that use the most there, and your price of electricity.',
+  texts: [
+    'It can then read the names, the hardware, the newest readings and the last 7 days of all your machines, '
+      + 'the names of the programs that use the most there, and your price of electricity.',
+    'It cannot change anything.',
+  ],
+  how: 'The browser keeps a cookie for 400 days. It counts only for this address. '
+    + 'To take it away: t3th3r hub revoke NAME.',
 };
 export const ANSWERLESS: Said = {
   title: 'The hub does not answer.',
-  text: 'Check that it runs and that Tailscale is on. Then reload this page.',
+  texts: ['Check that it runs and that Tailscale is on. Then reload this page.'],
 };
 
 /** Why the page shows no machines: the status of the answer to the code, or null without a code, and of the
  * one to the question for the machines. */
 export function answered(code: number | null, seen: number): Said {
   if (seen !== 401) {
-    return { title: `The hub reported an error (${seen}).`, text: 'Reload this page to try again.' };
+    return { title: `The hub reported an error (${seen}).`, texts: ['Reload this page to try again.'] };
   }
-  const { how, command } = NEW_CODE;
   switch (code) {
     case null:
-      return { title: 'This browser is not paired.', text: how, command };
+      return UNPAIRED;
     case 200:
       return {
         title: 'This browser did not keep the cookie of the hub.',
-        text: `Allow cookies for this page first. ${how}`,
-        command,
+        texts: [`Allow cookies for this page first. ${HOW}`],
+        command: COMMAND,
       };
     case 403:
-      return { title: 'This code is wrong, too old or used already.', text: how, command };
+      return {
+        ...UNPAIRED,
+        // It stays while somebody types the next one.
+        warning: 'The hub refused that code. It was wrong, older than 10 minutes or used already.',
+        field: 'Type another code:',
+        hint: 'After five wrong codes the hub cancels all open ones. A code for a machine does not work here.',
+      };
     default:
-      return { title: `The hub reported an error (${code}) and did not pair this browser.`, text: how, command };
+      return {
+        title: `The hub reported an error (${code}) and did not pair this browser.`, texts: [HOW], command: COMMAND,
+      };
   }
 }

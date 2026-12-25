@@ -345,6 +345,19 @@ test('a hidden page has no stream, and shows no old value when it comes back', a
   await expect.poll(() => hub.streams).toBe(1);
 });
 
+test('a page out of the memory of the browser starts again', async ({ page, hub }) => {
+  await showWithClock(page, hub, fleet(desk()));
+  const streams = () => hub.asked.filter((one) => one === STREAM).length;
+  const comes = (persisted: boolean) => page.evaluate((persisted) => {
+    dispatchEvent(new PageTransitionEvent('pageshow', { persisted }));
+  }, persisted);
+  // This one has just loaded.
+  await comes(false);
+  await comes(true);
+  await expect.poll(streams).toBe(2);
+  await expect.poll(() => hub.streams).toBe(1);
+});
+
 test('a page that comes back is asked for twice and starts once', async ({ page, hub }) => {
   await showWithClock(page, hub, fleet(desk()));
   const streams = () => hub.asked.filter((one) => one === STREAM).length;
@@ -387,7 +400,7 @@ test('a browser that the hub has thrown out can pair again', async ({ page, hub 
   hub.drop();
   await expect.poll(() => hub.streams).toBe(0);
   await seconds(page, 1);
-  await expect(page.getByText('This browser is not paired.')).toBeVisible();
+  await expect(page.getByText('This browser is not paired')).toBeVisible();
   await expect(cards(page)).toHaveCount(0);
   await seconds(page, 60);
   expect(hub.asked).toEqual([DEVICES, STREAM, DEVICES]);

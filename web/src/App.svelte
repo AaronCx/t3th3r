@@ -1,22 +1,23 @@
 <script lang="ts">
   import { tick } from 'svelte';
   import { about, connection } from './about.ts';
-  import { freshness, hubNow } from './age.ts';
+  import { clock, freshness, hubNow } from './age.ts';
   import Card from './Card.svelte';
   import { card } from './card.ts';
   import Head from './Head.svelte';
   import KeyBar from './KeyBar.svelte';
   import { keyOf } from './keys.ts';
   import { begin } from './lines.ts';
-  import { chip } from './link.ts';
+  import { chip, untilNext } from './link.ts';
   import { note } from './note.svelte.ts';
   import Notes from './Notes.svelte';
   import Pairing from './Pairing.svelte';
-  import { load, save } from './settings.ts';
+  import { keepPage, load, save } from './settings.ts';
   import { hub } from './state.svelte.ts';
+  import Told from './Told.svelte';
   import { alertLines, totals } from './totals.ts';
   import Totals from './Totals.svelte';
-  import { CHIPS, CLOSED, UNREADABLE, WAITING } from './words.ts';
+  import { CHIPS, CLOSED, unanswered, UNREADABLE, WAITING } from './words.ts';
 
   // Whether a link with a code is open. Every website can open one, so the page asks the hub for nothing then.
   let hasLink = $state(false);
@@ -54,6 +55,14 @@
   });
   // Four machines look better in two rows of two.
   const columns = $derived(shown?.cards.length === 4 ? 2 : Math.min(shown?.cards.length ?? 1, 3));
+
+  const heard = $derived(hub.all && clock(hub.all.now_ms, now));
+  /** What a screen reader says after each change. Without the seconds, or it would never be quiet. */
+  const spoken = $derived.by(() => {
+    if (word === 'closed') return CLOSED;
+    if (word !== 'unreachable') return CHIPS[word];
+    return `${CHIPS[word]}. ${unanswered(heard, hub.link.error)} The page tries again by itself.`;
+  });
 
   const store = () => localStorage;
   let settings = $state.raw(load(store));
@@ -110,6 +119,27 @@
   open();
   // A note goes away with the numbers that it explains.
   $effect(() => { if (isPairing || !shown) note.close(); });
+  // "Try now" and "Go on here" go away with their state, and the focus must not go with them.
+  $effect.pre(() => {
+    const button = word && document.querySelector('.told :focus');
+    if (button) tick().then(() => { if (!button.isConnected) document.querySelector<HTMLElement>('.state')?.focus(); });
+  });
+  // The hub has another page now. If the last one is less than a minute old, this waits for its end. A note that
+  // somebody reads stays, and a half typed code is safe, because there is no stream on the pairing page.
+  $effect(() => {
+    if (hub.newer === null || note.open?.isHeld || !keepPage(() => sessionStorage, hub.newer, hub.time)) return;
+    history.replaceState({ top: scrollY }, '');
+    location.reload();
+  });
+  // WebKit looks for the place on the page before there is a card, and stays at the top. The place is read only here,
+  // because the old page still draws for a moment after `reload` and would use it up.
+  let top = history.state?.top;
+  history.replaceState(null, '');
+  $effect(() => {
+    if (!shown || !top) return;
+    scrollTo(0, top);
+    top = 0;
+  });
   $effect(() => {
     const seconds = setInterval(() => hub.send({ kind: 'tick' }), 1_000);
     return () => clearInterval(seconds);
@@ -125,10 +155,11 @@
   <Head {word} {now} spend={sums.spend} isOld={age === 'old'} hasNews={shown !== null} />
   <div class="sub">
     <h1>Fleet</h1>
-    {#if word === 'closed'}
-      <div class="told"><p>{CLOSED}</p><button onclick={start}>Go on here</button></div>
+    {#if word === 'closed' || word === 'unreachable'}
+      <Told {word} {heard} error={hub.link.error} next={untilNext(hub.link)} onclick={start} />
     {/if}
   </div>
+  <p class="unseen" role="status">{spoken}</p>
   <Totals totals={sums} isOld={age === 'old'} hasNews={shown !== null} />
   {#if !shown}
     <main class="box"><p>{hub.all ? UNREADABLE : WAITING}</p></main>

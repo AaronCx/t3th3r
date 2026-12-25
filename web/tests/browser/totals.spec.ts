@@ -87,7 +87,9 @@ test('without a price there is no amount, and with one but no watts it does not 
 
   hub.send(unmeasured(three()));
   await expect(total(page, 'cost')).toHaveText('Cost —', LINE);
-  await expect(page.locator('.spend')).toHaveText('—', LINE);
+  // Nobody would know what a dash alone means.
+  await expect(page.locator('.spend')).toBeHidden();
+  await expect(chip(page)).toHaveText(/^Live\s\d\d:\d\d$/, LINE);
   await resize(page, 1360);
   await expect(total(page, 'cost')).toHaveText('Cost — not measured', LINE);
   await expect(page.locator('.spend')).toHaveText('— today', LINE);

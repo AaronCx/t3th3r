@@ -197,7 +197,7 @@ The hub is the same program in another role. It runs on one computer and keeps t
 | `t3th3r hub pair` | Prints a code for one machine. The code works once, within 10 minutes. After five wrong codes it stops working. |
 | `t3th3r hub pair --may-sleep` | The same for a machine that you often turn off or let sleep. It makes [no alert](#the-alerts) when it is silent. |
 | `t3th3r agent pair URL CODE` | Runs on the machine that you want to add. See [Pair a machine](#pair-a-machine). |
-| `t3th3r hub pair --viewer [NAME]` | Prints a link for one browser, with a code of the same kind. See [Pair a browser](#pair-a-browser). |
+| `t3th3r hub pair --viewer [NAME]` | Prints a code of the same kind for one browser, and a link with it. See [Pair a browser](#pair-a-browser). |
 | `t3th3r hub revoke NAME` | The hub takes nothing more from the machine, or the browser can no longer read. The history of a machine stays. Put a name with spaces in quotation marks. |
 | `t3th3r hub price 0.20 [--from 2026-01-01]` | Sets your price of electricity in dollars, from this date on or from today on. See [What it costs](#what-it-costs). |
 | `t3th3r hub price` | Prints all prices and says which one counts today |
@@ -247,6 +247,8 @@ A paired browser can read the names, the hardware, the newest readings and the l
 
 2. Open the link that fits in the browser that you want to pair. Another device needs Tailscale, signed in to the same network. Then click `Pair this browser`. If everything went well, [your machines](#the-page) appear.
 
+   Without the link, for example on a phone, open only the address, `http://100.64.0.1:7433` here, and type the code on the page. Small letters are fine too, also without the dash. The page sends it only when all 8 letters are there and you click.
+
 - **The name** is the one that you gave, or `Browser`. If a machine or another browser already has it, the new one becomes `NAME (2)`. If you pair the same browser again at the same address, the new entry replaces the old one.
 - **The browser keeps a cookie for 400 days.** Each new [stream](#read-the-newest-state) starts the 400 days again. The cookie works only at the address of the link and only from the address that the device had when it paired. If one of them changes, or if you delete the cookies of the browser, pair it again.
 - **To take it away,** run `t3th3r hub revoke NAME`. If you do not know the name, use any other word. The command then lists all machines and browsers. **One browser can have more than one entry:** one for each address at which you paired it, and an old one from before you deleted its cookies. Then revoke them all. A stream that is open ends within 10 seconds.
@@ -274,7 +276,9 @@ Below is one card for each machine, with its newest readings:
 - **A dash** means that there is no reading, and never 0. A short text says why, for example `not measured`. "est." is an estimate.
 - **Orange** marks a reading at its limit, or something else that you should look at. A machine with [an alert](#the-alerts) has an orange frame.
 
-If the hub is silent for 5 seconds, the readings turn gray and the page connects again by itself. After a minute it shows dashes, because nobody knows the state of the machines then. The graphs stay, but they are pale and say since when there is no data. A page that you cannot see ends its connection and goes on when you come back.
+If the hub is silent for 5 seconds, the readings turn gray and the page connects again by itself. After a minute it says `Hub unreachable` and shows dashes, because nobody knows the state of the machines then. The graphs stay, but they are pale and say since when there is no data. The page now tries again every 10 seconds, and at once if you click `Try now`. A page that you cannot see ends its connection and goes on when you come back.
+
+**After an update of the hub, an open page loads itself again,** at the place where you were. If you have opened a note, it waits until you close it.
 
 One browser can show the page four times. One more ends the oldest one. That one says `Open elsewhere` and goes on after a click on `Go on here`.
 
@@ -700,9 +704,9 @@ npm ci --prefix web --ignore-scripts --no-audit --no-fund
 npm run build --prefix web
 npm test --prefix web
 npm run check --prefix web
-npm run browser --prefix web
 cargo fmt --all -- --check
 cargo build --offline --locked --workspace -j 1
+npm run browser --prefix web
 cargo clippy --offline --locked --workspace --all-targets -j 1 -- -D warnings
 cargo test --offline --locked --workspace -j 1 -- --test-threads=1
 python3 -B -m unittest discover -s scripts
@@ -713,7 +717,7 @@ node scripts/check_snapshot_schema.cjs
 
 The Python tests cover the observer and offline comparison tools using synthetic captures, the check of the background agent using invented logs, and the check of a run of 24 hours using invented databases. The blocked-source check reads every file Git tracks, and every new file it does not ignore, and looks for known private-backend, stored-credential, browser-session and terminal-scraping references. It leaves out only itself and its own test. The schema check validates a native snapshot, two example snapshots and the synthetic captures, and it makes sure that the schema refuses broken ones. It also checks the example answer of the hub against [docs/openapi.json](docs/openapi.json). It runs the debug binary, so build first. On the hosted Mac it also requires measured CPU usage, physical RAM and swap, and a reading for RAM used. Windows CI also checks the declarations of Windows calls against the installed x64 Windows SDK, runs WDDM enumeration, checks the reason on a PC without energy meters, compares [the list of programs](#programs-on-windows) with documented calls and [checks live PDH timestamps](docs/m1-accuracy.md#windows-pdh-timestamps) against the CLI process lifetime. That timing test requires measured CPU usage and checks GPU readings when available. Enumeration can succeed without exposing an eligible GPU.
 
-**The source of the hub’s page is in `web/`,** built with Svelte. `npm run build` writes `page.html`, `page.js` and `page.css` into `crates/hub/src/server`, and `web/src/api.d.ts` from [docs/openapi.json](docs/openapi.json). These files are in Git, so `cargo build` needs no Node. After a change in `web/` or in `docs/openapi.json`, build the page first, because the tests and the hub use these files, and commit them too. CI builds them again on all three systems and compares them. The browser tests try the page in WebKit, also in the size of a phone, and in Chromium. A small server gives them invented answers, so they need neither a hub nor a network. In CI they run on macOS.
+**The source of the hub’s page is in `web/`,** built with Svelte. `npm run build` writes `page.html`, `page.js` and `page.css` into `crates/hub/src/server`, and `web/src/api.d.ts` from [docs/openapi.json](docs/openapi.json). These files are in Git, so `cargo build` needs no Node. After a change in `web/` or in `docs/openapi.json`, build the page first, because the tests and the hub use these files, and commit them too. CI builds them again on all three systems and compares them. The browser tests try the page in WebKit, also in the size of a phone, and in Chromium. A small server gives most of them invented answers. The others start a real hub of this build, so run `cargo build` before them. On Linux they are skipped, because there is no hub yet. Each of these hubs has a home folder of its own, listens only on `127.0.0.1` with a random port, and gets the readings of two invented machines. No test needs a network. In CI they run on macOS.
 
 On macOS and Windows, CI also installs the real background agent, replaces it, kills it, waits for its return and removes it. On the Mac it also installs the hub, opens its page, checks that it listens only on `127.0.0.1`, and removes it. This test is ignored by default. Another test runs a real hub and a real agent on the same computer and kills the hub in the middle of requests. Afterwards no sample may be missing in the database or count twice. On Windows, CI checks that the program asks for no console window and that `agent install` refuses an administrator.
 
