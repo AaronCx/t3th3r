@@ -2,11 +2,13 @@
   import { type About, alertsTitle } from './about.ts';
   import DetailsOf from './Details.svelte';
   import type { Details } from './details.ts';
+  import Explain from './Explain.svelte';
+  import type { Action } from './KeyBar.svelte';
   import { type OneProgram, SIZES } from './programs.ts';
   import type { Lines } from './lines.ts';
   import Name from './Name.svelte';
   import Note from './Note.svelte';
-  import type { Open } from './note.svelte.ts';
+  import { isLarge, type Open } from './note.svelte.ts';
   import { DASH } from './numbers.ts';
   import Parts from './Parts.svelte';
   import Sign from './Sign.svelte';
@@ -14,22 +16,23 @@
   import { NOT_YET, SILENT } from './words.ts';
 
   /** `about` is for a number, and `alerts` is null if nobody knows them. `time` is the one of the graphs. */
-  let { open, chip, connection, about, details, program, alerts, isOld, lines, time, onshow }: {
+  let { open, chip, connection, about, details, program, alerts, isOld, lines, time, actions, onshow }: {
     open: Open; chip: string; connection: string; about: About | null; details: Details | null;
     program: OneProgram | null; alerts: AlertLine[] | null; isOld: boolean; lines: Lines; time: number;
-    onshow: (device: string) => void;
+    actions: Action[]; onshow: (device: string) => void;
   } = $props();
 
   const VIEWS = ['Fleet Monitor', 'Models', 'Benchmark', 'Race'];
   const title = $derived(about?.title ?? {
     hub: chip, views: 'Views', machine: 'Details', program: 'Details', size: 'Memory of a program',
+    keys: 'Keys, signs and words',
     alerts: alertsTitle(alerts?.length ?? 0, alerts !== null),
   }[open.kind as 'hub']);
 </script>
 
-{#key open.from}
+{#key open.from}{#key open.kind}
   <Note
-    {title} name={about?.name} news={[alerts, about, details]} isLarge={['machine', 'program'].includes(open.kind)}
+    {title} name={about?.name} news={[alerts, about, details]} isLarge={isLarge(open.kind)}
     isOld={isOld || !!(about ?? details)?.isDimmed}
   >
     {#snippet children(close)}
@@ -83,6 +86,8 @@
             </li>
           {/each}
         </ul>
+      {:else if open.kind === 'keys'}
+        <Explain {actions} />
       {:else if open.kind === 'size'}
         {#each SIZES as text}<p>{text}</p>{/each}
       {:else}
@@ -90,4 +95,4 @@
       {/if}
     {/snippet}
   </Note>
-{/key}
+{/key}{/key}

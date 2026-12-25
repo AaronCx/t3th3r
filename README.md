@@ -2,6 +2,10 @@
 
 T3TH3R is an [MIT-licensed](LICENSE), local-first fleet monitor for people running models on their own machines. **The current build is a read-only Rust agent for one machine.** It prints hardware readings as JSON on macOS and Windows. It can also [run in the background](#run-it-in-the-background) all the time. If you [pair it with a hub](#pair-a-machine), it sends its readings there, and [the hub](#the-hub) stores the history of several machines. **On Apple Silicon and on 64-bit Windows it also sends [the names of the programs](#programs) that use the most,** unless you [stop that](#send-no-names-of-programs). [A paired browser](#pair-a-browser) shows [the newest readings of all machines, their last 5 minutes, their sums, the alerts and these programs](#the-page) live. **The rest of the dashboard is not there yet.** An agent without a hub uses no network, and no agent needs elevated privileges.
 
+![The page of the hub in a wide window: the sums of all machines at the top, a card with a graph for each of three machines, and below them the table of their programs beside the details of one.](docs/images/page.png)
+
+*The page of the hub. The machines, programs, readings and the price of 25 cents in this picture are invented.*
+
 | Reading | macOS | Windows |
 | --- | --- | --- |
 | Machine | macOS version, model, processor name, laptop or desktop | Windows version, model, processor name, laptop or desktop |
@@ -257,7 +261,7 @@ A paired browser can read the names, the hardware, the newest readings and the l
 
 #### The page
 
-The page gets new readings each second. At the top are the sums of all machines:
+[The picture above](#t3th3r) shows the page in a wide window. It gets new readings each second. At the top are the sums of all machines:
 
 - **Of the machines that are online:** cores, GPUs, memory, watts, and what these watts cost in an hour.
 - **Of all machines:** the energy since midnight and its cost. The head of the page has the same amount again. If you have set no price, there is no amount, only a dash.
@@ -283,7 +287,11 @@ Below is one card for each machine, with its newest readings:
 - for a dash, why there is nothing and whether it comes by itself
 - for an orange value, why it is orange
 
-Click or tap the head of a card, or press Tab until it has a frame and then Enter, to see the details of the machine: its hardware, every GPU, the parts of its watts and the last gap. In a wide window they stand beside [the programs](#the-programs-on-the-page), and `Back to the programs` leads back. In a narrow one and on a touch screen they open above the page. The button below them, for example `All 22 readings with source and age`, opens the list of all readings of the machine and its GPUs. A source or a reason that the page does not know is there with its raw name.
+**Choose how many columns the cards have** with the signs at the right end of the head, or with `1`, `2` and `3`. There are never more columns than machines, and at most two for four machines. Three need a window that is at least 1216 pixels wide, and two need 814. In a narrower one, for example on a phone, there is one column and no choice. The browser remembers your choice for all its pages.
+
+**Press `?`, or click or tap it at the bottom, to see what the keys, signs, colors and words of the page mean.** The keys at the bottom are buttons too.
+
+Click or tap the head of a card, or press Tab, in Safari Option+Tab, until it has a frame and then Enter, to see the details of the machine: its hardware, every GPU, the parts of its watts and the last gap. In a wide window they stand beside [the programs](#the-programs-on-the-page), and `Back to the programs` leads back. In a narrow one and on a touch screen they open above the page. The button below them, for example `All 22 readings with source and age`, opens the list of all readings of the machine and its GPUs. A source or a reason that the page does not know is there with its raw name.
 
 If the hub is silent for 5 seconds, the readings turn gray and the page connects again by itself. After a minute it says `Hub unreachable` and shows dashes, because nobody knows the state of the machines then. The graphs stay, but they are pale and say since when there is no data. The page now tries again every 10 seconds, and at once if you click `Try now`. A page that you cannot see ends its connection and goes on when you come back.
 
@@ -305,7 +313,7 @@ Below the cards is a table of [the programs](#programs) that use the most CPU or
 
 #### What the page does not have yet
 
-**This is the first part of the dashboard.** These parts are still missing: graphs of hours and days, a choice of the columns, and a page that explains all keys. "Active streams", "Decode" and "Models loaded" need adapters for your model servers, which come later. Until then they are dashes.
+**This is the first part of the dashboard.** Graphs of hours and days are still missing, and so are the other views behind `Fleet Monitor`. "Active streams", "Decode" and "Models loaded" need adapters for your model servers, which come later. Until then they are dashes.
 
 #### Read the newest state
 
@@ -740,7 +748,7 @@ node scripts/check_snapshot_schema.cjs
 
 The Python tests cover the observer and offline comparison tools using synthetic captures, the check of the background agent using invented logs, and the check of a run of 24 hours using invented databases. The blocked-source check reads every file Git tracks, and every new file it does not ignore, and looks for known private-backend, stored-credential, browser-session and terminal-scraping references. It leaves out only itself and its own test. The schema check validates a native snapshot, two example snapshots and the synthetic captures, and it makes sure that the schema refuses broken ones. It also checks the example answer of the hub against [docs/openapi.json](docs/openapi.json). It runs the debug binary, so build first. On the hosted Mac it also requires measured CPU usage, physical RAM and swap, and a reading for RAM used. Windows CI also checks the declarations of Windows calls against the installed x64 Windows SDK, runs WDDM enumeration, checks the reason on a PC without energy meters, compares [the list of programs](#programs-on-windows) with documented calls and [checks live PDH timestamps](docs/m1-accuracy.md#windows-pdh-timestamps) against the CLI process lifetime. That timing test requires measured CPU usage and checks GPU readings when available. Enumeration can succeed without exposing an eligible GPU.
 
-**The source of the hub’s page is in `web/`,** built with Svelte. `npm run build` writes `page.html`, `page.js` and `page.css` into `crates/hub/src/server`, and `web/src/api.d.ts` from [docs/openapi.json](docs/openapi.json). These files are in Git, so `cargo build` needs no Node. After a change in `web/` or in `docs/openapi.json`, build the page first, because the tests and the hub use these files, and commit them too. CI builds them again on all three systems and compares them. The browser tests try the page in WebKit, also in the size of a phone, and in Chromium. A small server gives most of them invented answers. The others start a real hub of this build, so run `cargo build` before them. On Linux they are skipped, because there is no hub yet. Each of these hubs has a home folder of its own, listens only on `127.0.0.1` with a random port, and gets the readings of two invented machines. No test needs a network. In CI they run on macOS.
+**The source of the hub’s page is in `web/`,** built with Svelte. `npm run build` writes `page.html`, `page.js` and `page.css` into `crates/hub/src/server`, and `web/src/api.d.ts` from [docs/openapi.json](docs/openapi.json). These files are in Git, so `cargo build` needs no Node. After a change in `web/` or in `docs/openapi.json`, build the page first, because the tests and the hub use these files, and commit them too. CI builds them again on all three systems and compares them. The browser tests try the page in WebKit, also in the size of a phone, and in Chromium. On Windows, CI tries its layout in the installed Edge. A small server gives most of them invented answers. The others start a real hub of this build, so run `cargo build` before them. On Linux they are skipped, because there is no hub yet. Each of these hubs has a home folder of its own, listens only on `127.0.0.1` with a random port, and gets the readings of two invented machines. No test needs a network. In CI these tests run on macOS. `node tests/picture.ts` in `web/` takes [the picture of the page](#t3th3r) again from invented readings. Run it after a change of the look.
 
 On macOS and Windows, CI also installs the real background agent, replaces it, kills it, waits for its return and removes it. On the Mac it also installs the hub, opens its page, checks that it listens only on `127.0.0.1`, and removes it. This test is ignored by default. Another test runs a real hub and a real agent on the same computer and kills the hub in the middle of requests. Afterwards no sample may be missing in the database or count twice. On Windows, CI checks that the program asks for no console window and that `agent install` refuses an administrator.
 
@@ -782,7 +790,7 @@ On Windows, run `py -3.12 -B scripts/capture_m1_accuracy.py --gpu-temperature` s
 
 ## What’s next
 
-M1, the agent for one machine, is finished, and work on M2, a hub with one dashboard for several machines, has started. The agent can already run in the background. It prints snapshot format 2 and can send it to a hub. The types of that format are in `crates/proto`. The hub is in `crates/hub`. It can pair machines, store what they send, and give the newest readings, the programs that use the most, alerts, the energy of today, the price of electricity and the history to a paired browser as JSON. Its page shows the newest readings of each machine, their last 5 minutes as a graph, the sums with their cost, the alerts, the programs that use the most, and where each reading comes from and how old it is. Next come a choice of the columns and a page that explains all keys.
+M1, the agent for one machine, is finished, and work on M2, a hub with one dashboard for several machines, has started. The agent can already run in the background. It prints snapshot format 2 and can send it to a hub. The types of that format are in `crates/proto`. The hub is in `crates/hub`. It can pair machines, store what they send, and give the newest readings, the programs that use the most, alerts, the energy of today, the price of electricity and the history to a paired browser as JSON. Its page shows the newest readings of each machine, their last 5 minutes as a graph, the sums with their cost, the alerts, the programs that use the most, and where each reading comes from and how old it is. Next come compression of the data between the hub and the page, and then a view for the terminal.
 
 Linux collectors and adapters for oMLX, LM Studio, llama.cpp, Ollama and vLLM follow. Other planned work includes optional local inference routing, vendor API spending and estimates of the electricity cost per million tokens where measured power and throughput are available. The standalone agent has no provider or account integration. Planned subscription readings would use documented Claude Code and Codex interfaces. A versioned API for optional consumers is planned for M5.
 

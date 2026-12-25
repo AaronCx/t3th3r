@@ -153,7 +153,7 @@ test.describe('a hub that does not answer', () => {
       hub.leave();
       await seconds(page, 60);
       await chip(page).focus();
-      for (let step = 0; step < 3 && !(await again(page).evaluate((one) => one === document.activeElement)); step += 1) {
+      for (let step = 0; step < 6 && !(await again(page).evaluate((one) => one === document.activeElement)); step += 1) {
         await page.keyboard.press(TAB);
       }
       await expect(again(page)).toBeFocused();
@@ -214,8 +214,13 @@ test.describe('a hub that does not answer', () => {
     // Nobody sees it.
     const box = (await spoken(page).boundingBox())!;
     expect([box.width, box.height]).toEqual([1, 1]);
+    // Right after a try. A longer jump of the clock would be a silence for a page that is live again.
+    await expect.poll(async () => {
+      await seconds(page, 1);
+      return told(page).locator('.next').textContent();
+    }, { intervals: [20] }).toBe('Next try in 9 s.');
     hub.back();
-    await seconds(page, 10);
+    await again(page).click();
     await expect(spoken(page)).toHaveText('Live');
     hub.close();
     await expect(spoken(page)).toHaveText(/^This page is open too many times\./);
@@ -614,7 +619,11 @@ test('a page that is open for days keeps nothing of its old connections', async 
       await moment(page);
     }
   };
-  const open = () => page.evaluate(() => (window as unknown as { open: () => object }).open());
+  const open = async () => {
+    // Svelte sets a timer without a delay at an event, and here it ends only when the clock moves.
+    await page.clock.runFor(1);
+    return page.evaluate(() => (window as unknown as { open: () => object }).open());
+  };
   await rounds(1);
   // The timer is the tick of the page.
   await expect.poll(open).toMatchObject({ streams: 1, questions: 0, timers: 1 });

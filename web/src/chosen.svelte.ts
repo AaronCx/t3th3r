@@ -41,7 +41,7 @@ class Chosen {
     // Somebody can set the clock back, and `time` is the one of the last second.
     const isSince = (then: number, ms: number) => Math.abs(time - then) < ms;
     return isSince(this.#moved, this.#isIn ? REST_MS : HOLD_MS)
-      || note.open?.kind === 'program' || isSince(note.closed, HOLD_MS);
+      || note.open?.from.matches('.tr') || isSince(note.closed, HOLD_MS);
   }
 
   /** A click on a row or on the head of a card. */
@@ -53,10 +53,11 @@ class Chosen {
       return;
     }
     await tick();
-    const panel = document.getElementById('details');
-    panel?.scrollIntoView({ block: 'nearest' });
+    const panel = document.getElementById('details')!;
+    // Beside a row its upper part is visible already, and the row must stay under the mouse.
+    if (isMachine || panel.getBoundingClientRect().top < 0) panel.scrollIntoView({ block: 'nearest' });
     // From a row the arrows still have to work.
-    if (isMachine) panel?.focus({ preventScroll: true });
+    if (isMachine) panel.focus({ preventScroll: true });
   }
 }
 

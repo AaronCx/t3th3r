@@ -15,6 +15,9 @@ const lines = (page: Page) => table(page).locator('p');
 const tab = (page: Page, name: string) => page.getByRole('tab', { name });
 const column = (page: Page, name: string) => page.getByRole('columnheader', { name });
 const title = (page: Page) => opened(page).locator('legend');
+/** The buttons in the bar. On a phone there is no choice of the columns. */
+const inBar = (page: Page, ...all: RegExp[]) => expect(page.locator('.keys').getByRole('button'))
+  .toHaveText([...all, ...page.viewportSize()!.width < 814 ? [] : [/Columns/], /Explain/]);
 const head = (page: Page, name: string) => cardOf(page, name).getByRole('heading').getByRole('button');
 /** What the details say about a program. */
 const values = (page: Page) => opened(page).locator('.gauge .value');
@@ -194,7 +197,7 @@ test('each machine with a list has a tab', async ({ page, hub }) => {
   // Nobody has chosen a program, so the details have the first one of this tab.
   await expect(page.locator('.tr.sel')).toHaveText('▶ Example Browser Studio 9% 4.1 GB', LINE);
   await expect(title(page)).toHaveText('Example Browser');
-  await expect(opened(page).locator('h4').first()).toHaveText('Studio');
+  await expect(opened(page).locator('h3').first()).toHaveText('Studio');
   const key = page.locator('.keys').getByRole('button', { name: /^Machine/ });
   await expect(key).toHaveAccessibleName('Machine: show the programs of Desk');
   await page.keyboard.press('m');
@@ -210,7 +213,7 @@ test('each machine with a list has a tab', async ({ page, hub }) => {
   await expect(rows(page)).toHaveCount(3);
   await expect(page.locator('.tr.sel')).toHaveCount(0);
   await expect(title(page)).toHaveText('node');
-  await expect(opened(page).locator('h4').first()).toHaveText('Desk');
+  await expect(opened(page).locator('h3').first()).toHaveText('Desk');
   // This machine stops to send, and somebody looks at it.
   await tab(page, 'Desk').click();
   hub.send(fleet(mac(...MAC), desk(), laptop()));
@@ -225,7 +228,7 @@ test('one machine with a list and two without', async ({ page, hub }) => {
   await show(page, hub, fleet(pc(...PC), studio('Studio', (device) => { device.programs = null; }), laptop()));
   // There is nothing to choose.
   await expect(page.getByRole('tab')).toHaveCount(0);
-  await expect(page.locator('.keys').getByRole('button')).toHaveText([/Sort/, /Chart/, /Hide names/]);
+  await inBar(page, /Sort/, /Chart/, /Hide names/);
   await expect(rows(page)).toHaveCount(3);
   await expect(lines(page)).toHaveText(
     ['The agent of Studio is older or cannot do this.', 'Laptop is offline, so it has no list.']);
@@ -262,7 +265,7 @@ test('every reason has its words', async ({ page, hub }) => {
   // Without a program these are the details of the first machine, and no key sorts or hides anything.
   await expect(title(page)).toHaveText('A');
   await expect(page.getByRole('button', { name: 'Back to the programs' })).toHaveCount(0);
-  await expect(page.locator('.keys').getByRole('button')).toHaveText([/Chart/]);
+  await inBar(page, /Chart/);
   for (const width of WIDTHS) {
     await resize(page, width);
     expect(await page.evaluate(misplaced), `${width} px`).toEqual([]);
@@ -370,6 +373,19 @@ test('a mouse that only rests on the table holds the rows for half a minute', as
   await page.mouse.move(x + 3, y);
   for (let event = 0; event < 4; event += 1) await next(page, hub, three(), 4);
   await expect(names(page)).toHaveText(THEN);
+});
+
+test('the rows stay behind the explanation, because the focus goes back to one of them', async ({ page, hub }) => {
+  await showWithClock(page, hub, three());
+  await rows(page).nth(3).focus();
+  await page.keyboard.press('?');
+  await expect(note(page)).toHaveAccessibleName('Keys, signs and words');
+  for (let event = 0; event < 4; event += 1) await next(page, hub, turned(), 4);
+  await expect(rows(page).first()).toContainText('<1%');
+  await expect(names(page)).toHaveText(FIRST);
+  await page.keyboard.press('Escape');
+  await expect(rows(page).nth(3)).toBeFocused();
+  await expect(rows(page).nth(3)).toContainText('python3');
 });
 
 test('a clock that goes back does not hold the rows', async ({ page, hub }) => {
@@ -604,7 +620,7 @@ test('the table is one stop for the Tab key, and the arrows go through it', asyn
   await page.keyboard.press('Enter');
   await expect(rows(page).nth(2)).toHaveAttribute('aria-selected', 'true');
   await expect(title(page)).toHaveText('Example Browser');
-  await expect(opened(page).locator('h4').first()).toHaveText('Studio');
+  await expect(opened(page).locator('h3').first()).toHaveText('Studio');
   if (await note(page).count() > 0) {
     await expect(note(page)).toBeFocused();
     await expect(note(page)).toHaveAccessibleName('Details Example Browser');
@@ -795,7 +811,7 @@ test.describe('with a finger', () => {
       await resize(page, width);
       const found = await page.locator('.low :is(button, .tr:not(.th))').evaluateAll(small);
       expect(found, `${width} px`).toEqual([]);
-      expect(await page.locator('.keys button').evaluateAll(small), `${width} px`).toEqual([]);
+      expect(await page.locator('.keys button:visible').evaluateAll(small), `${width} px`).toEqual([]);
     }
   });
 
@@ -815,4 +831,24 @@ test.describe('with a finger', () => {
     await expect(tab(page, 'Rack')).toBeInViewport({ ratio: 1 });
     expect(await page.evaluate(misplaced)).toEqual([]);
   });
+});
+
+test('a click on a row moves the page only if the details beside it are out of sight', async ({ page, hub }) => {
+  const names = Array.from({ length: 10 }, (_, index) => [`program ${index}`, 20 - index, index + 1] as const);
+  await show(page, hub, fleet(mac(...names), pc(...PC), laptop()));
+  test.skip(!await isBeside(page), 'The details open above the page.');
+  await page.setViewportSize({ width: 1360, height: 700 });
+  const top = () => page.evaluate(() => scrollY);
+  /** Scrolls until the upper edge of the details stands there. */
+  const go = (y: number) => page.locator('#details').evaluate((one, y) => scrollBy(0, one.getBoundingClientRect().top - y), y);
+  for (const y of [500, 300, 20]) {
+    await go(y);
+    const before = await top();
+    await rows(page).nth(1).click();
+    await rows(page).first().click();
+    expect(await top(), `details at ${y} px`).toBe(before);
+  }
+  await go(-60);
+  await rows(page).nth(5).click();
+  await expect(page.locator('#details legend')).toBeInViewport({ ratio: 1 });
 });

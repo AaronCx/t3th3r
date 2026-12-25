@@ -25,7 +25,7 @@ node scripts/check_snapshot_schema.cjs
 
 The page of the hub is in `web/`. `npm run build` writes its files into `crates/hub/src/server`, and they are in Git. After a change in `web/` or in `docs/openapi.json`, build it first, because the tests and the hub use the built files, and commit those too.
 
-The browser tests and the schema check run the debug binary, so build first. The [CI workflow](.github/workflows/ci.yml) runs the same checks, most of them on macOS, Windows and Linux. It adds a few that need Windows, a real install of the background agent on macOS and Windows and of the hub on macOS, and a check of the licenses of all Rust dependencies. The browser tests run there only on macOS.
+The browser tests and the schema check run the debug binary, so build first. The [CI workflow](.github/workflows/ci.yml) runs the same checks, most of them on macOS, Windows and Linux. It adds a few that need Windows, a real install of the background agent on macOS and Windows and of the hub on macOS, and a check of the licenses of all Rust dependencies. The browser tests run there on macOS, and one test of the layout in Edge on Windows.
 
 ## Fixed rules
 

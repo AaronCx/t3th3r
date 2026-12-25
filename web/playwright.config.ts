@@ -25,5 +25,7 @@ export default defineConfig({
       },
     },
     { name: 'chromium', grepInvert: once, use: { browserName: 'chromium', ...desktop } },
+    // The one that every Windows has, with the fonts of Windows. Nothing is downloaded for it.
+    ...(process.platform === 'win32' ? [{ name: 'edge', grep: /@edge/, use: { channel: 'msedge', ...desktop } }] : []),
   ],
 });

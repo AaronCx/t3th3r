@@ -63,8 +63,8 @@ test('each state has its word and its sign', async ({ page, hub }) => {
 test('a name is text and never HTML', async ({ page, hub }) => {
   const name = '<img src=x onerror=alert(1)>';
   await show(page, hub, fleet(desk(name), studio(`<b>${name}</b> (2)`)));
-  await expect(page.locator('h2')).toHaveText([name, `<b>${name}</b> (2)`]);
-  await expect(page.locator('h2')).toHaveCount(2);
+  await expect(page.locator('.card h2')).toHaveText([name, `<b>${name}</b> (2)`]);
+  await expect(page.locator('.card h2')).toHaveCount(2);
   await expect(page.locator('img, h2 b')).toHaveCount(0);
   await expect.poll(() => hub.asked).toEqual([DEVICES, STREAM]);
 });

@@ -23,9 +23,7 @@
     if (isMachine) chosen.pick({ device: device!, name: null, seen: 0 }, currentTarget);
     else note.hold(kind, device, currentTarget);
   }}
-  onpointerenter={({ currentTarget, pointerType }) => {
-    if (pointerType === 'mouse' && !disabled && !isMachine) note.wait(kind, device, currentTarget);
-  }}
+  onpointermove={(event) => { if (!disabled && !isMachine) note.wait(kind, device, event); }}
   onpointerleave={note.leave}
 >
   {@render children()}

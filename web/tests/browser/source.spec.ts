@@ -17,7 +17,7 @@ const placed = async (page: Page) => {
   await note(page).evaluateAll(([one]) => { if (one) one.scrollTop = 0; });
   return page.evaluate(misplaced);
 };
-const title = (page: Page) => note(page).getByRole('heading', { level: 3 });
+const title = (page: Page) => note(page).locator('#note');
 const failed = ({ metrics }: Pick<Device, 'metrics'>, name: string, reason: string) => {
   const { unit, source, age_ms } = metrics[name]!;
   metrics[name] = { status: 'unavailable', reason, unit, source, age_ms };
@@ -146,7 +146,7 @@ for (const width of [1360, 390]) {
       await head(page, 'Desk').click();
       const hasDialog = !(await isBeside(page));
       if (hasDialog) expect(await note(page).evaluate((one) => one.matches(':modal'))).toBe(true);
-      const headings = opened(page).getByRole('heading');
+      const headings = opened(page).getByRole('heading', { level: 3 });
       await expect(headings).toHaveText(
         ['Hardware', 'The whole machine', 'Example GPU (2)', 'Example GPU (1)', 'Power 186 W est.'], LINE);
       await expect(opened(page).locator('.bar')).toHaveCount(6);
@@ -255,7 +255,7 @@ for (const width of [1360, 390]) {
       hub.send(fleet(desk()));
       await head(page, 'Desk').click();
       hub.send(other);
-      await expect(opened(page).getByRole('heading').nth(2)).toHaveText('GPU');
+      await expect(opened(page).getByRole('heading', { level: 3 }).nth(2)).toHaveText('GPU');
       await expect(await isBeside(page) ? page.locator('#details') : note(page)).toBeFocused();
     });
 
@@ -286,7 +286,7 @@ for (const width of [1360, 390]) {
       // The hub takes a GPU without a key.
       hub.send(fleet(desk('Desk', (device) => { device.gpus[1]!.key = device.main_gpu = ''; })));
       await head(page, 'Desk').click();
-      await expect(opened(page).getByRole('heading')).toHaveCount(5);
+      await expect(opened(page).getByRole('heading', { level: 3 })).toHaveCount(5);
       await list(page).click();
       await expect(readings(page)).toHaveCount(21);
     });
@@ -415,12 +415,14 @@ for (const width of [1360, 390]) {
         const card = cards(page).nth(index + 1);
         await card.locator('button.cpu').click();
         await expect(title(page)).toHaveText(`CPU, ${name}`);
-        expect((await title(page).boundingBox())!.height).toBeLessThan(26);
+        // One line, with the space around it. Only a name that is too long for that goes on in the next one.
+        const height = async (place: Locator) => (await place.boundingBox())!.height;
+        if (name.length < 64) expect(await height(title(page))).toBeLessThan(36);
         expect(await placed(page)).toEqual([]);
         await page.keyboard.press('Escape');
         await card.getByRole('heading').getByRole('button').click();
         await expect(opened(page).locator('legend')).toHaveText(name);
-        expect((await opened(page).locator('legend').boundingBox())!.height).toBeLessThan(26);
+        if (name.length < 64) expect(await height(opened(page).locator('legend'))).toBeLessThan(26);
         expect(await placed(page)).toEqual([]);
         await page.keyboard.press('Escape');
       }
@@ -524,7 +526,7 @@ test('the longest values stay in their places in the details and in the notes', 
         return text.getClientRects().length;
       });
       if (width >= 390) expect(lines, `the lines of the button at ${width} px`).toBe(1);
-      const tops = await note(page).locator('.panel :is(h4, .gauge, .line, .chart, .all, .reading)')
+      const tops = await note(page).locator('.panel :is(h3, .gauge, .line, .chart, .all, .reading)')
         .evaluateAll((all) => all.map((one) => one.getBoundingClientRect().top));
       expect([...tops].sort((a, b) => a - b), `the order at ${width} px`).toEqual(tops);
     }

@@ -173,6 +173,30 @@ li:nth-of-type(4) .dot {
   font-weight: 600;
 }
 
+.lay {
+  display: flex;
+  /* The signs end at the edge of the page, and not the place around them. */
+  margin-right: -6px;
+}
+
+.lay button {
+  display: grid;
+  place-items: center;
+  width: 31px;
+  height: 36px;
+  color: #A8A29E;
+}
+
+.lay svg {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.3;
+}
+
+.lay [aria-pressed="true"] {
+  color: #3B82F6;
+}
+
 .sub {
   display: flex;
   gap: 16px;
@@ -346,9 +370,9 @@ li:nth-of-type(4) .dot {
   max-width: calc(100% - 52px);
 }
 
-/* A name is never longer than its line. */
+/* On the page a name is never longer than its line. What opens from there has it as a whole. */
 .st bdi,
-.name bdi {
+.tabs bdi {
   display: inline-block;
   overflow: hidden;
   max-width: 100%;
@@ -428,8 +452,13 @@ li:nth-of-type(4) .dot {
   grid-row: span 2;
 }
 
-h2 {
+:is(h2, h3) {
+  font: inherit;
+}
+
+header h2 {
   display: flex;
+  min-width: 0;
   font-size: 17px;
   font-weight: 600;
   line-height: 23px;
@@ -454,13 +483,14 @@ h2 {
   outline: 2px solid #6EA8F5;
 }
 
-/* Only the name is cut, and never the number behind it. */
-:is(h2, h3) bdi {
+/* Only the end of the name is cut, in every script, and never the number behind it. */
+.card h2 bdi,
+.tr bdi {
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-:is(h2, h3) i {
+h2 i {
   flex: none;
   font-style: normal;
   white-space: pre;
@@ -961,6 +991,13 @@ h2 {
   }
 }
 
+/* So wide, it would be a flat strip. */
+@container (min-width: 800px) {
+  .chart {
+    height: 116px;
+  }
+}
+
 /* The notes. Under a value, or a sheet from below. */
 
 .note {
@@ -997,12 +1034,15 @@ h2 {
   background: #1A1F28;
 }
 
-h3 {
-  display: flex;
-  min-width: 0;
+.note header h2 {
+  display: block;
+  padding-block: 6px;
   font-size: 15px;
-  font-weight: 600;
-  white-space: pre;
+  white-space: normal;
+}
+
+:is(.note, .panel) :is(h2, .name) {
+  overflow-wrap: anywhere;
 }
 
 .cross {
@@ -1078,12 +1118,6 @@ ul {
 
 .name {
   display: block;
-  overflow: hidden;
-}
-
-.row > .name {
-  display: flex;
-  white-space: nowrap;
 }
 
 .row b {
@@ -1207,7 +1241,7 @@ ul {
   padding-top: 6px;
 }
 
-.sheet h3 {
+.sheet header h2 {
   font-size: 16px;
 }
 
@@ -1281,9 +1315,8 @@ legend {
   font-weight: 700;
 }
 
-legend .name {
-  display: flex;
-  white-space: nowrap;
+legend * {
+  margin: 0;
 }
 
 .panel p {
@@ -1317,22 +1350,21 @@ hr {
   border-top: 1px solid #FFFFFF17;
 }
 
-h4 {
+h3 {
   margin-bottom: 8px;
-  font-size: 14px;
   font-weight: 700;
   overflow-wrap: anywhere;
 }
 
-* + h4 {
+* + h3 {
   margin-top: 11px;
 }
 
-hr + h4 {
+hr + h3 {
   margin-top: 0;
 }
 
-legend + h4 {
+legend + h3 {
   margin-top: -2px;
 }
 
@@ -1390,7 +1422,7 @@ p + .gauges {
 }
 
 /* Margins do not collapse in a grid. */
-.gauge + :is(hr, h4) {
+.gauge + :is(hr, h3) {
   margin-top: 4px;
 }
 
@@ -1709,9 +1741,10 @@ p + .gauges {
   color: inherit;
 }
 
-.what {
-  overflow: hidden;
-  text-overflow: ellipsis;
+.what,
+.tr .name {
+  display: flex;
+  white-space: pre;
 }
 
 .where {
@@ -1787,6 +1820,68 @@ p + .gauges {
   color: #F5F5F4;
 }
 
+/* What the page means, behind "?" */
+
+.large:not(.sheet):has(.explain) {
+  width: min(960px, 100% - 48px);
+}
+
+.explain {
+  display: grid;
+  gap: 12px 14px;
+}
+
+dl {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 4px 12px;
+  align-items: baseline;
+}
+
+dt {
+  display: flex;
+  align-items: center;
+}
+
+dt b {
+  color: #FF9A3D;
+}
+
+dt i {
+  display: flex;
+  flex: none;
+  width: 40px;
+  font-size: 13px;
+  font-style: normal;
+}
+
+dt .bar {
+  width: 32px;
+}
+
+dt path {
+  stroke: currentColor;
+}
+
+dt.cpu path {
+  fill: none;
+  stroke: var(--color);
+  stroke-width: 1.7;
+}
+
+dt.high {
+  color: #F97316;
+}
+
+.finger {
+  display: none;
+}
+
+dd {
+  color: #A8A29E;
+  font-size: 13px;
+}
+
 /* The bar at the bottom */
 
 /* When a phone lies on its side, the lower edge of the screen is for a swipe to the home screen. */
@@ -1813,7 +1908,7 @@ p + .gauges {
   color: #FF9A3D;
 }
 
-.keys span {
+.keys > span {
   display: flex;
   gap: 8px;
   align-items: center;
@@ -2045,6 +2140,23 @@ label {
     min-height: 44px;
   }
 
+  .fine {
+    display: none;
+  }
+
+  .finger {
+    display: inline;
+  }
+
+  .lay {
+    margin-right: -13px;
+  }
+
+  .lay button {
+    width: 45px;
+    height: 44px;
+  }
+
   .keys {
     height: 52px;
   }
@@ -2110,7 +2222,7 @@ label {
 }
 
 /* Without the room for two rows of everything, only the missing machine stays. */
-@media (min-width: 814px) and (max-width: 899px) {
+@media (min-width: 814px) and (max-width: 910px) {
   .st:is(.power, .cost) .s:has(span + span) {
     display: none;
   }
@@ -2122,6 +2234,17 @@ label {
   /* As high as with its text, so that no card moves when the hub is gone. */
   .st.power .s {
     min-height: 36px;
+  }
+}
+
+/* A sheet is never so wide. */
+@media (min-width: 900px) {
+  .large:not(.sheet) .explain {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .large:not(.sheet) .explain > :is(:first-child, :last-child) {
+    grid-column: span 2;
   }
 }
 
@@ -2179,10 +2302,10 @@ label {
   .logo,
   .top strong,
   .top:not(.priced) .spend,
+  .lay,
   .wide,
-  .sub h1,
   .st .s,
-  .keys span,
+  .keys > span,
   .keys:not(:has(button)) {
     display: none;
   }
@@ -2223,6 +2346,15 @@ label {
     min-height: 0;
     border: 0;
     padding: 0;
+  }
+
+  /* Only for a screen reader. */
+  .sub h1 {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
   }
 
   .told {
@@ -2340,8 +2472,17 @@ label {
     height: 48px;
   }
 
-  .low .panel:not(.programs) {
+  :is(.low, .explain) .panel:not(.programs) {
     padding-inline: 14px;
+  }
+
+  .words dl {
+    grid-template-columns: none;
+    gap: 0;
+  }
+
+  .words dd {
+    margin-bottom: 6px;
   }
 
   .keys {
@@ -2349,6 +2490,21 @@ label {
     gap: 0;
     height: 52px;
     padding-inline: 11px;
+  }
+
+  .keys button {
+    padding: 0 3px;
+  }
+}
+
+/* Five keys. The last one is a single letter in the middle of its target. */
+@media (max-width: 429px) {
+  .keys {
+    padding-right: 1px;
+  }
+
+  .keys button {
+    font-size: 13px;
   }
 }
 
@@ -2383,11 +2539,7 @@ label {
   }
 
   .keys {
-    padding-inline: 5px;
-  }
-
-  .keys button {
-    padding: 0 3px;
+    padding-left: 5px;
   }
 }
 
@@ -2417,6 +2569,33 @@ label {
   }
 
   .keys button {
-    font-size: 13px;
+    padding: 0 2px;
+    font-size: 12px;
+    letter-spacing: -.3px;
+  }
+}
+
+/* Somebody has chosen own colors. The page keeps those that are a value, and shows the others in another way. */
+@media (forced-colors: active) {
+  .bar,
+  .dot,
+  .mode i,
+  .cap b,
+  .chart {
+    forced-color-adjust: none;
+  }
+
+  .card.alert {
+    border-width: 4px;
+    padding: 13px 17px 11px;
+  }
+
+  .high .n {
+    text-decoration: underline;
+  }
+
+  [aria-pressed="true"],
+  [aria-selected="true"] {
+    outline: 1px solid;
   }
 }

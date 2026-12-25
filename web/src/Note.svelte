@@ -16,10 +16,9 @@
   /** Between the value and the box. */
   const GAP = 6;
   // Another button opens another note.
-  const { kind, device, from } = untrack(() => note.open!);
+  const { kind, device, from, isModal } = untrack(() => note.open!);
   const isHeld = () => note.open?.isHeld === true;
   let hasSheet = $state(isSheet());
-  const isModal = untrack(() => hasSheet || isLarge);
   let value = from.getBoundingClientRect();
   const page = document.documentElement;
   /** On the page, so that the box moves with its value. */
@@ -121,7 +120,7 @@
 
 <!-- A sheet covers the page. A box beside a value lets it live. -->
 <dialog
-  bind:this={box} tabindex="-1" aria-labelledby={isLarge ? 'note panel' : 'note'} onclose={close}
+  bind:this={box} tabindex="-1" aria-labelledby={isLarge && kind !== 'keys' ? 'note panel' : 'note'} onclose={close}
   class={['note', hasSheet && 'sheet', isLarge && 'large', isOld && 'old']}
   style:left={isModal ? null : `${left}px`}
   style:top={isModal ? null : `${top}px`}
@@ -130,7 +129,7 @@
 >
   <div class="in" bind:this={inner}>
     <header>
-      <h3 id="note" title={name && name.text + name.number}>{title}{#if name}{', '}<Name {name} />{/if}</h3>
+      <h2 id="note" title={name && name.text + name.number}>{title}{#if name}{', '}<Name {name} />{/if}</h2>
       <button class="cross" onclick={close} aria-label="Close">
         <svg width="18" height="18" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 3l10 10M13 3 3 13" /></svg>
       </button>
