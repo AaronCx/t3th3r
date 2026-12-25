@@ -32,6 +32,19 @@ export const desk = (name = 'Desk', change?: (device: Device) => void) => machin
 export const laptop = (name = 'Laptop', change?: (device: Device) => void) => machine(2, name, change);
 export const attic = (name = 'Attic', change?: (device: Device) => void) => machine(3, name, change);
 
+type Program = [name: string, cpu_percent: number, gigabytes: number];
+/** Gives a machine a list, with the five largest by each number as an agent sends them. */
+export function list(device: Device, ...rows: Program[]): Device {
+  const all = rows.map(([name, cpu_percent, size]) => ({ name, cpu_percent, memory_bytes: Math.round(size * GB) }));
+  const by = (key: 'cpu_percent' | 'memory_bytes') => [...all].sort((a, b) => b[key] - a[key]).slice(0, 5);
+  const isMac = device.platform === 'macos';
+  device.programs = {
+    status: 'measured', source: isMac ? 'macos_libproc' : 'windows_process_list', scope: isMac ? 'account' : 'machine',
+    age_ms: 3_000, window_ms: 5_000, by_cpu: by('cpu_percent'), by_memory: by('memory_bytes'),
+  };
+  return device;
+}
+
 /** The sums stay those of the frozen answer. */
 export const fleet = (...devices: Device[]): Devices => ({ ...read(), alerts: [], devices });
 

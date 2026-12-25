@@ -18,6 +18,11 @@ export const chip = (page: Page) => page.locator('.state');
 /** One of the numbers of the whole fleet. */
 export const total = (page: Page, kind: string) => page.locator(`.st.${kind}`);
 export const note = (page: Page) => page.getByRole('dialog');
+/** What the head of a card has opened: the details in the dialog, or those beside the programs. */
+export const opened = (page: Page) => page.locator('.note .details, body:not(:has(.note)) .low .details');
+/** Whether the details of a machine have their place beside the programs. */
+export const isBeside = (page: Page) =>
+  page.evaluate(() => matchMedia('(min-width: 1216px) and (pointer: fine)').matches);
 export const resize = (page: Page, width: number) => page.setViewportSize({ width, height: 860 });
 
 /** Opens the page while its clock stands, so that nothing gets old. */
@@ -61,7 +66,7 @@ export const small = (all: Element[]): string[] => all.filter((one) => {
 export function misplaced(): string[] {
   const { scrollWidth, clientWidth } = document.documentElement;
   const found = scrollWidth > clientWidth ? [`the page has ${scrollWidth} px`] : [];
-  for (const box of document.querySelectorAll('.card, .top, .sub, .stats, .box, .keys, .note .in, .panel')) {
+  for (const box of document.querySelectorAll('.card, .top, .sub, .stats, .box, .keys, .note .in, .panel, .tr')) {
     const { left, right, bottom } = box.getBoundingClientRect();
     const { paddingLeft, paddingRight } = getComputedStyle(box);
     const place = { left: left + parseFloat(paddingLeft) - 2, right: right - parseFloat(paddingRight) + 2, bottom };

@@ -16,10 +16,10 @@ const read = (): Devices => JSON.parse(readFileSync(file, 'utf8'));
 const NOW = read().now_ms;
 const [MAC, PC, OFF, PAUSED] = [0, 1, 2, 3];
 
-function of(index: number, change: Change = () => {}, later = 0, isKnown = true): Details {
+function of(index: number, change: Change = () => {}, later = 0, isKnown = true, isOld = false): Details {
   const all = read();
   change(all.devices[index]!);
-  return details(all.devices[index]!, all, NOW + later, isKnown);
+  return details(all.devices[index]!, all, NOW + later, isKnown, isOld);
 }
 const facts = ({ hardware }: Details): string[] =>
   hardware.map(({ label, value, source }) => `${label} | ${value} | ${source}`);
@@ -176,6 +176,13 @@ test('a silent machine keeps its hardware, and nothing old looks new', () => {
   assert.deepEqual([gone.power, gone.parts, gone.count], ['—', [], 6]);
   assert.doesNotMatch(lists(gone).join(), / old/);
   assert.equal(of(PC, (device) => { device.state = 'stale'; }).isDimmed, true);
+});
+
+test('while the hub is silent, the details say so', () => {
+  assert.equal(of(PC).silence, '');
+  assert.equal(of(PC, undefined, 9_000, true, true).silence, 'The hub is silent. These are its last values.');
+  // Then there are none any more.
+  assert.equal(of(PC, undefined, 61_000, false, false).silence, '');
 });
 
 test('a machine that never sent anything', () => {

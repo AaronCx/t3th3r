@@ -4,7 +4,7 @@ import { createServer, request, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { pipeline } from 'node:stream';
 import { expect, Hub, pair, test as base } from './hub.ts';
-import { cardOf, cards, chip, LINE, note, part, total } from './look.ts';
+import { cardOf, cards, chip, LINE, note, opened, part, total } from './look.ts';
 
 const test = base.extend<object, { silent: Hub }>({
   /** Its machines soon stop. */
@@ -97,10 +97,37 @@ test.describe('in one browser', { tag: '@once' }, () => {
     await page.keyboard.press('Escape');
     for (const [name, count] of [['Desk', 21], ['Studio', 20]] as const) {
       await cardOf(page, name).getByRole('heading').getByRole('button').click();
-      await note(page).getByRole('button', { name: `All ${count} readings with source and age` }).click();
-      await expect(note(page).locator('.reading')).toHaveCount(count);
-      await page.keyboard.press('Escape');
+      await expect(opened(page).locator('legend')).toHaveText(name);
+      const all = opened(page).getByRole('button', { name: `All ${count} readings with source and age` });
+      if (await all.getAttribute('aria-expanded') === 'false') await all.click();
+      await expect(opened(page).locator('.reading')).toHaveCount(count);
     }
+  });
+
+  test('the table shows the programs that the machines send, and a restart keeps them', async ({ page, hub }) => {
+    await pair(page, hub);
+    await shows(page, 'Desk', 'Studio');
+    const rows = page.locator('.programs [aria-selected].tr');
+    const all = [
+      '▶ model-server Desk 24% 5.3 GB', 'Example Browser Desk 8% 3.5 GB', 'Example Browser Studio 6% 4.0 GB',
+      'python3 Studio 2% 0.5 GB',
+    ];
+    await expect(rows).toHaveText(all, LINE);
+    await expect(page.getByRole('tab')).toHaveText(['All 4', 'Desk 2', 'Studio 2']);
+    await expect(page.locator('.programs p')).toHaveText('On Studio only the programs of one account.');
+    await expect(opened(page).locator('legend')).toHaveText('model-server');
+    // The page has the CPU usage of the machine after some events.
+    await expect(opened(page).locator('.gauge .value')).toHaveText(['24% of 33%', '5.3 of 16.0 GB'], LINE);
+    await expect(opened(page)).toContainText(/Average of 5 s, read \d(\.\d)? s ago\./);
+    await rows.nth(3).click();
+    await expect(opened(page).locator('.gauge .value')).toHaveText(['2% of 12%', '0.5 GB'], LINE);
+    await hub.stop();
+    await expect(opened(page)).toContainText('The hub is silent. These are its last values.', { timeout: 15_000 });
+    await hub.start();
+    await shows(page, 'Desk', 'Studio');
+    await expect(opened(page)).not.toContainText('The hub is silent.');
+    await expect(rows).toHaveText([all[0]!.slice(2), all[1]!, all[2]!, `▶ ${all[3]}`], LINE);
+    await expect(opened(page).locator('legend')).toHaveText('python3');
   });
 
   test('after five wrong codes only a new one works', async ({ page, hub }) => {
@@ -152,7 +179,7 @@ test.describe('in one browser', { tag: '@once' }, () => {
       await hub.start();
       await stream;
       await shows(page, 'Desk', 'Studio');
-      await expect(page.locator('.on')).toHaveText(['online', 'online']);
+      await expect(page.locator('.card .on')).toHaveText(['online', 'online']);
     }
     // It is the same page, so there is no reason to load it again.
     expect(loads).toEqual([]);
@@ -219,7 +246,7 @@ test.describe('in one browser', { tag: '@once' }, () => {
       await shows(page, 'Desk', 'Studio');
       await page.reload();
       await shows(page, 'Desk', 'Studio');
-      await expect(page.locator('.on')).toHaveText(['online', 'online']);
+      await expect(page.locator('.card .on')).toHaveText(['online', 'online']);
     });
   });
 
@@ -228,7 +255,7 @@ test.describe('in one browser', { tag: '@once' }, () => {
     test('silent machines are offline, and only the desktop has an alert', async ({ page, hub }) => {
       test.setTimeout(100_000);
       await pair(page, hub);
-      await expect(page.locator('.on')).toHaveText([/^(offline|silent)/, /^offline/], { timeout: 80_000 });
+      await expect(page.locator('.card .on')).toHaveText([/^(offline|silent)/, /^offline/], { timeout: 80_000 });
       await expect(total(page, 'alerts').locator('.big')).toHaveText('1', LINE);
       await expect(total(page, 'machines').locator('.big')).toHaveText('0 of 2', LINE);
       await expect(cardOf(page, 'Desk')).toHaveClass(/alert/);

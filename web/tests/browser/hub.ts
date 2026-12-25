@@ -31,6 +31,14 @@ const SLOTS = 6;
 /** What an agent measures in one step of 10 seconds. */
 const watts = (metric: string, source: string, status: string, value: number, gpu?: string) =>
   ({ metric, gpu, source, unit: 'watts', status, n: 10, sum: value * 10, min: value, max: value });
+/** The largest programs of the last 5 seconds: name, CPU usage and GB. */
+const largest = (source: string, scope: string, ...rows: [string, number, number][]) => {
+  const all = rows.map(([name, cpu_percent, size]) => ({ name, cpu_percent, memory_bytes: size * 2 ** 30 }));
+  return {
+    status: 'measured', source, scope, window_start_unix_ms: TAKEN_MS - 7_000, observed_at_unix_ms: TAKEN_MS - 2_000,
+    by_cpu: all, by_memory: [...all].sort((a, b) => b.memory_bytes - a.memory_bytes),
+  };
+};
 const MACHINES = [
   {
     name: 'Desk',
@@ -39,11 +47,13 @@ const MACHINES = [
       watts('processor_power', 'windows_pdh', 'estimated', 65.4321),
       watts('board_power', 'windows_nvml', 'measured', 120.125, '0000:01:00.0'),
     ],
+    programs: largest('windows_process_list', 'machine', ['model-server', 24.5, 5.25], ['Example Browser', 8, 3.5]),
   },
   {
     name: 'Studio',
     snapshot: read('crates/proto/tests/fixtures/snapshot-v2-macos.json'),
     series: [watts('system_power', 'macos_smc', 'measured', 18.5)],
+    programs: largest('macos_libproc', 'account', ['Example Browser', 6.25, 4], ['python3', 2, .5]),
   },
 ];
 
@@ -141,10 +151,10 @@ export class Hub {
   async #send() {
     this.#sent += 1;
     const seq = SLOTS * 10 + this.#sent;
-    for (const [index, { snapshot, series }] of MACHINES.entries()) {
+    for (const [index, { snapshot, series, programs }] of MACHINES.entries()) {
       const now = Date.now();
       const boot_ms = BOOT_MS + now - this.#begun;
-      const live = moved(JSON.parse(snapshot), now - TAKEN_MS);
+      const live = moved({ ...JSON.parse(snapshot), programs }, now - TAKEN_MS);
       // The minute before the test. The energy of today comes only from there.
       const buckets = this.#sent > 1 ? [] : Array.from({ length: SLOTS }, (_, slot) => {
         const first_seq = slot * 10 + 1;

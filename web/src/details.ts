@@ -21,12 +21,13 @@ export interface Bar {
   label: string;
   value: string;
   unit: string;
-  isEstimated: boolean;
-  /** 0 to 100. */
+  isEstimated?: boolean;
+  /** 0 to 100, and what else is in use behind it. */
   percent: number;
-  isHigh: boolean;
+  rest?: number;
+  isHigh?: boolean;
   /** Why there is no value. */
-  why: string;
+  why?: string;
 }
 
 /** A line below the watts. */
@@ -53,6 +54,8 @@ export interface Details {
   /** When the hub has heard it last, and the same for the graph. */
   seen: string;
   heard: number | null;
+  /** Said while the hub is silent. */
+  silence: string;
   /** They cover those of the card. */
   problems: string[];
   hardware: { label: string; value: string; source: string }[];
@@ -68,7 +71,8 @@ export interface Details {
 
 const WHOLE = 'The whole machine';
 
-export function details(device: Device, all: Devices, now: number, isKnown: boolean): Details {
+/** `isOld`: the hub has been silent for some seconds. */
+export function details(device: Device, all: Devices, now: number, isKnown: boolean, isOld: boolean): Details {
   const { state, isDimmed, isSilent } = card(device, all, now, isKnown);
   const later = now - all.now_ms;
   const isMac = device.platform === 'macos';
@@ -122,6 +126,7 @@ export function details(device: Device, all: Devices, now: number, isKnown: bool
     isDimmed,
     seen: seenAt(device, now, isKnown),
     heard: device.last_seen_ms,
+    silence: isOld ? 'The hub is silent. These are its last values.' : '',
     problems: isKnown ? device.problems.map(problemWord) : [],
     hardware: hardware(device, gpus, all.hub_version),
     groups: [

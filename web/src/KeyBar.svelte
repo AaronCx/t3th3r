@@ -1,21 +1,20 @@
 <script lang="ts">
   import { clock } from './age.ts';
-  import type { Chart } from './lines.ts';
+  import type { Key } from './keys.ts';
   import Sign from './Sign.svelte';
   import { CHIPS, SIGNS } from './words.ts';
 
-  /** `chart` is null while there is no graph. */
-  let { word, now, chart, onchart }: {
-    word: keyof typeof CHIPS; now: number; chart: Chart | null; onchart: () => void;
+  /** `text` is what somebody sees, and `next` what a press does now. */
+  let { word, now, actions }: {
+    word: keyof typeof CHIPS; now: number; actions: { key: Key; text: string; next: string; run: () => void }[];
   } = $props();
 </script>
 
 <!-- Only keys that change something right now. -->
 <footer class="keys">
-  {#if chart}
-    <button
-      aria-label="Chart: show {chart === 'power' ? 'CPU and GPU' : 'power'}" aria-keyshortcuts="c" onclick={onchart}
-    ><b>c</b> Chart</button>
-  {/if}
+  {#each actions as { key, text, next, run } (key)}
+    <button aria-label="{text}: {next}" title="{text}: {next}" aria-keyshortcuts={key} onclick={run}
+    ><b>{key}</b> {text}</button>
+  {/each}
   <span class={word}><Sign name={SIGNS[word]} />{CHIPS[word]}{word === 'live' ? ` ${clock(now, now)}` : ''}</span>
 </footer>

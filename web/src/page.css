@@ -612,16 +612,21 @@ h2 {
 
 .bar {
   --empty: color-mix(in srgb, var(--color) 40%, transparent);
-  display: block;
+  display: flex;
   overflow: hidden;
   height: 13px;
   background: repeating-conic-gradient(var(--empty) 0 25%, transparent 0 50%) 0 0 / 4px 4px;
 }
 
 .bar b {
-  display: block;
+  flex: none;
   height: 100%;
   background: var(--color);
+}
+
+/* What else is in use */
+.bar b + b {
+  opacity: .44;
 }
 
 .s {
@@ -984,6 +989,8 @@ h2 {
   display: flex;
   position: sticky;
   top: 0;
+  /* Above the turned arrow of the list. */
+  z-index: 1;
   align-items: center;
   justify-content: space-between;
   min-height: 46px;
@@ -1015,7 +1022,7 @@ h3 {
 }
 
 /* Whole pixels. Between two of them, WebKit leaves out a thin line. */
-.note p {
+:is(.note, .panel) p {
   color: #A8A29E;
   font-size: 13px;
   line-height: 20px;
@@ -1036,7 +1043,7 @@ h3 {
   color: var(--color);
 }
 
-.note ul {
+ul {
   list-style: none;
   padding: 0;
 }
@@ -1268,6 +1275,8 @@ legend {
   max-width: 100%;
   margin-left: -4px;
   padding: 0 8px;
+  /* Between two pixels, WebKit draws a part of the frame through the letters. */
+  background: linear-gradient(transparent calc(50% - 1px), #0F1218 0 calc(50% + 1px), transparent 0);
   color: #6EA8F5;
   font-weight: 700;
 }
@@ -1282,10 +1291,13 @@ legend .name {
   font-size: 13px;
 }
 
-.panel legend + p {
+.panel .now {
   display: flex;
   flex-wrap: wrap;
   gap: 0 14px;
+}
+
+.panel legend + p {
   margin: 0;
 }
 
@@ -1318,6 +1330,19 @@ h4 {
 
 hr + h4 {
   margin-top: 0;
+}
+
+legend + h4 {
+  margin-top: -2px;
+}
+
+/* A margin does not leave a grid. */
+.gauges + p {
+  margin-top: 2px;
+}
+
+p + .gauges {
+  margin-top: 9px;
 }
 
 .fact {
@@ -1479,11 +1504,11 @@ hr + h4 {
   text-align: right;
 }
 
-.note.old .panel :is(.value, .line, .reading) b {
+.details.old :is(.value, .line, .reading) b {
   color: #A8A29E;
 }
 
-.note.old .panel :is(.bar, .chart) {
+:is(.details, .tr).old :is(.bar, .chart) {
   opacity: .45;
 }
 
@@ -1495,7 +1520,7 @@ hr + h4 {
 
 /* The age gets longer, and nothing below it may move then. */
 @container (max-width: 480px) {
-  .panel legend + p {
+  .panel .now {
     flex-direction: column;
   }
 
@@ -1541,14 +1566,225 @@ hr + h4 {
 }
 
 @container (max-width: 390px) {
-  .lines {
+  .lines:not(.short) {
     grid-template-columns: minmax(0, 1fr) max-content;
     gap: 6px 10px;
   }
 
-  .line i {
+  .lines:not(.short) i {
     grid-column: 1 / -1;
   }
+}
+
+/* The narrowest phones, and beside the programs on most screens: "estimate, Windows counters" stays in one line. */
+@container (max-width: 335px) or ((min-width: 391px) and (max-width: 440px)) {
+  .lines {
+    grid-template-columns: fit-content(36%) max-content minmax(0, 1fr);
+    column-gap: 6px;
+  }
+
+  .line > :first-child {
+    min-width: 0;
+  }
+
+  .panel .line b {
+    min-width: 52px;
+  }
+}
+
+/* The programs, and the details beside them */
+
+.low {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 18px;
+  align-content: start;
+  padding: 0 24px 18px;
+}
+
+.low .panel {
+  height: 100%;
+  scroll-margin: 12px;
+}
+
+.programs {
+  padding: 2px 0 8px;
+}
+
+/* The details of a machine are much longer, and the table would be an empty frame beside them. */
+.whole .programs {
+  align-self: start;
+  height: auto;
+}
+
+.programs legend {
+  margin-left: 14px;
+}
+
+.tabs {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  min-height: 34px;
+  padding: 0 14px 4px;
+  color: #A8A29E;
+  font-size: 13px;
+}
+
+/* Nothing, if no machine has a list */
+.tabs:not(:has(*)) {
+  min-height: 6px;
+}
+
+.tabs > * {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+  min-width: 0;
+}
+
+/* The words on the right */
+.tabs > span {
+  flex: none;
+  padding: 4px 0;
+}
+
+.tabs button {
+  display: flex;
+  overflow: visible;
+  align-items: center;
+  height: 26px;
+  border-radius: 5px;
+  padding: 0 10px;
+  white-space: pre;
+}
+
+.tabs bdi {
+  max-width: 180px;
+}
+
+.tabs [aria-selected="true"] {
+  background: #2C3340;
+  color: #F5F5F4;
+  font-weight: 700;
+}
+
+.tr {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 112px 206px 234px;
+  column-gap: 14px;
+  align-items: center;
+  height: 27px;
+  outline-offset: -2px;
+  padding: 0 14px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.tr:nth-child(even) {
+  background: #1A1F28;
+}
+
+.tr.th {
+  height: 30px;
+  background: #2C3340;
+  cursor: auto;
+  font-weight: 700;
+}
+
+.th button {
+  height: 30px;
+  outline-offset: -2px;
+}
+
+.th button.by {
+  color: #8FD062;
+}
+
+.num {
+  text-align: right;
+}
+
+.th .where {
+  color: inherit;
+}
+
+.what {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.where {
+  color: #7CC7D9;
+}
+
+.tr .m {
+  display: grid;
+  grid-template-columns: 148px minmax(0, 1fr);
+  gap: 2px 14px;
+  align-items: center;
+  text-align: right;
+}
+
+.tr .bar {
+  height: 12px;
+}
+
+.tr i {
+  color: #A8A29E;
+  font-style: normal;
+}
+
+.where i {
+  color: inherit;
+}
+
+.hid,
+.tr.old {
+  color: #A8A29E;
+}
+
+.tr.old .where {
+  color: inherit;
+}
+
+.tr.sel {
+  background: #1D62C9;
+  color: #FFF;
+  font-weight: 700;
+}
+
+.sel :is(.where, .hid, i) {
+  color: inherit;
+}
+
+.sel .bar {
+  --color: #FFF;
+  --empty: #FFFFFF55;
+}
+
+.sel:focus-visible {
+  outline-color: #FFF;
+}
+
+.further {
+  display: block;
+  height: 30px;
+  outline-offset: -2px;
+  padding: 0 14px;
+  color: #6EA8F5;
+}
+
+.programs p {
+  margin: 0;
+  padding: 5px 14px 0;
+  line-height: 19.5px;
+  overflow-wrap: anywhere;
+}
+
+/* No row stands above it. */
+.programs :has(> .th:last-child) ~ p {
+  color: #F5F5F4;
 }
 
 /* The bar at the bottom */
@@ -1570,6 +1806,7 @@ hr + h4 {
   min-width: 44px;
   outline-offset: -2px;
   padding: 0 7px;
+  white-space: nowrap;
 }
 
 .keys button b {
@@ -1811,6 +2048,26 @@ label {
   .keys {
     height: 52px;
   }
+
+  .tr,
+  .further {
+    height: 48px;
+  }
+
+  .tr.th,
+  .th button,
+  .tabs button {
+    min-width: 44px;
+    height: 44px;
+  }
+
+  .tabs button {
+    justify-content: center;
+  }
+
+  .tabs > span {
+    padding: 12px 0;
+  }
 }
 
 @media (min-width: 814px) {
@@ -1902,8 +2159,13 @@ label {
 }
 
 @media (min-width: 1216px) {
-  .c3 {
+  .c3,
+  .low {
     grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .programs {
+    grid-column: span 2;
   }
 }
 
@@ -2005,7 +2267,86 @@ label {
     margin: 0 12px 12px;
   }
 
+  .low {
+    gap: 14px;
+    padding: 0 12px 14px;
+  }
+
+  .tabs {
+    padding: 2px 8px 4px;
+  }
+
+  /* One row, which moves sideways. */
+  .tabs > div {
+    flex-wrap: nowrap;
+    gap: 2px;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .tabs button {
+    flex: none;
+    height: 44px;
+    padding: 0 11px;
+  }
+
+  .tabs > div + span,
+  .th .where {
+    display: none;
+  }
+
+  /* As high as the tabs, which can come later. */
+  .tabs > span {
+    padding: 12px 0;
+  }
+
+  .tr {
+    grid-template-rows: 20px 16px;
+    /* 85 px at 390 px. Between two whole pixels, WebKit leaves out a thin line. */
+    grid-template-columns: minmax(0, 1fr) repeat(2, round(down, 22vw, 1px));
+    row-gap: 2px;
+    align-content: center;
+    height: 50px;
+    padding: 0 12px;
+  }
+
+  .tr.th {
+    grid-template-rows: 44px;
+    height: 44px;
+  }
+
+  .th button {
+    height: 44px;
+  }
+
+  .where {
+    grid-area: 2 / 1;
+    font-size: 13px;
+  }
+
+  /* With a subgrid, WebKit moves the numbers down as soon as they change. */
+  .tr .m {
+    grid-template-rows: 20px 16px;
+    grid-template-columns: minmax(0, 1fr);
+    grid-row: 1 / span 2;
+  }
+
+  .tr .bar {
+    order: 1;
+    height: 8px;
+  }
+
+  .further {
+    height: 48px;
+  }
+
+  .low .panel:not(.programs) {
+    padding-inline: 14px;
+  }
+
   .keys {
+    justify-content: space-between;
+    gap: 0;
     height: 52px;
     padding-inline: 11px;
   }
@@ -2040,6 +2381,14 @@ label {
     flex-basis: 194px;
     padding-right: 8px;
   }
+
+  .keys {
+    padding-inline: 5px;
+  }
+
+  .keys button {
+    padding: 0 3px;
+  }
 }
 
 @media (max-width: 374px) {
@@ -2065,5 +2414,9 @@ label {
 @media (max-width: 349px) {
   .st.power .big {
     min-height: 46px;
+  }
+
+  .keys button {
+    font-size: 13px;
   }
 }

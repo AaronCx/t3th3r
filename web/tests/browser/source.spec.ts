@@ -1,8 +1,8 @@
 import type { Locator, Page } from '@playwright/test';
 import { alert, desk, extremes, flat, fleet, laptop, later, studio, type Device, type Devices } from './answers.ts';
 import { expect, test } from './fake.ts';
-import { cardOf, cards, chip, LINE, misplaced, note, resize, seconds, show, showWithClock, small, style, TAB, total,
-  WIDTHS } from './look.ts';
+import { cardOf, cards, chip, isBeside, LINE, misplaced, note, opened, resize, seconds, show, showWithClock, small, style,
+  TAB, total, WIDTHS } from './look.ts';
 
 const three = () => fleet(studio(), desk(), laptop());
 const close = (page: Page) => note(page).getByRole('button', { name: 'Close' });
@@ -10,11 +10,11 @@ const close = (page: Page) => note(page).getByRole('button', { name: 'Close' });
 const values = (page: Page, name: string) => cardOf(page, name).locator('button[tabindex="-1"]');
 const value = (page: Page, name: string, place: string) => cardOf(page, name).locator(`button${place}`);
 const head = (page: Page, name: string) => cardOf(page, name).getByRole('heading').getByRole('button');
-const list = (page: Page) => note(page).getByRole('button', { name: /^All \d+ readings with source and age$/ });
-const readings = (page: Page) => note(page).locator('.reading');
+const list = (page: Page) => opened(page).getByRole('button', { name: /^All \d+ readings with source and age$/ });
+const readings = (page: Page) => opened(page).locator('.reading');
 /** Nothing is under the title when the list is at its top. */
 const placed = async (page: Page) => {
-  await note(page).evaluate((one) => { one.scrollTop = 0; });
+  await note(page).evaluateAll(([one]) => { if (one) one.scrollTop = 0; });
   return page.evaluate(misplaced);
 };
 const title = (page: Page) => note(page).getByRole('heading', { level: 3 });
@@ -127,24 +127,35 @@ for (const width of [1360, 390]) {
       for (const place of ['.picture', 'h2', 'header p']) {
         const { x, y, width: w, height } = (await cardOf(page, 'Desk').locator(place).boundingBox())!;
         await page.mouse.click(x + Math.min(w / 2, 60), y + height / 2);
+        await expect(opened(page).locator('legend')).toHaveText('Desk');
+        if (await isBeside(page)) {
+          await expect(page.getByRole('group', { name: 'Desk', exact: true }), place).toBeFocused();
+          await expect(page.getByRole('group', { name: 'Desk', exact: true })).toBeInViewport();
+          await expect(note(page)).toHaveCount(0);
+          await expect(head(page, 'Desk')).not.toHaveAttribute('aria-expanded');
+          await page.getByRole('button', { name: 'Back to the programs' }).click();
+          await expect(opened(page).locator('legend')).toHaveText('Example Browser');
+          await page.evaluate(() => { scrollTo(0, 0); });
+          continue;
+        }
         await expect(note(page), place).toBeFocused();
-        await expect(note(page).locator('legend')).toHaveText('Desk');
         await expect(note(page)).toHaveAccessibleName('Details Desk');
         await page.keyboard.press('Escape');
         await expect(head(page, 'Desk'), place).toBeFocused();
       }
       await head(page, 'Desk').click();
-      expect(await note(page).evaluate((one) => one.matches(':modal'))).toBe(true);
-      const headings = note(page).locator('.panel').getByRole('heading');
+      const hasDialog = !(await isBeside(page));
+      if (hasDialog) expect(await note(page).evaluate((one) => one.matches(':modal'))).toBe(true);
+      const headings = opened(page).getByRole('heading');
       await expect(headings).toHaveText(
         ['Hardware', 'The whole machine', 'Example GPU (2)', 'Example GPU (1)', 'Power 186 W est.'], LINE);
-      await expect(note(page).locator('.panel .bar')).toHaveCount(6);
-      await expect(note(page).locator('.line')).toHaveText([
+      await expect(opened(page).locator('.bar')).toHaveCount(6);
+      await expect(opened(page).locator('.line')).toHaveText([
         /^Example GPU \(2\)\s120 W\smeasured/, /^Example GPU \(1\)\s120 W\smeasured/, /^Processor\s65\.4 W\sestimate/,
         /^Page file\s0 GB\smeasured/], LINE);
       const sentence = 'Graph of the last 5 minutes: Power between 186 W and 186 W';
-      await expect(note(page).getByRole('img', { name: sentence, exact: true })).toBeVisible();
-      await expect(note(page)).toContainText(/Gap at \d\d:\d\d: no data for 9 s\./);
+      await expect(opened(page).getByRole('img', { name: sentence, exact: true })).toBeVisible();
+      await expect(opened(page)).toContainText(/Gap at \d\d:\d\d: no data for 9 s\./);
       await expect(readings(page)).toHaveCount(0);
       await expect(list(page)).toHaveText('All 22 readings with source and age');
       await expect(list(page)).toHaveAttribute('aria-expanded', 'false');
@@ -154,9 +165,11 @@ for (const width of [1360, 390]) {
       await expect(readings(page).first())
         .toHaveText(/^CPU usage\s93\.46%\smeasured,\s+Windows counters\s0\.8 s old$/, LINE);
       expect(await placed(page)).toEqual([]);
-      await close(page).click();
-      await expect(note(page)).toHaveCount(0);
-      await expect(head(page, 'Desk')).toBeFocused();
+      if (hasDialog) {
+        await close(page).click();
+        await expect(note(page)).toHaveCount(0);
+        await expect(head(page, 'Desk')).toBeFocused();
+      }
       // The way from an alert still ends at the card.
       hub.send(alert(three(), 'Desk'));
       await total(page, 'alerts').click();
@@ -187,7 +200,7 @@ for (const width of [1360, 390]) {
       await head(page, 'Desk').click();
       await list(page).focus();
       await page.keyboard.press('Enter');
-      const place = note(page);
+      const place = await isBeside(page) ? page.locator('html') : note(page);
       const bottom = await place.evaluate((one) => { one.scrollTop = one.scrollHeight; return one.scrollTop; });
       expect(bottom).toBeGreaterThan(0);
       for (const usage of [10, 11, 12]) await next(({ metrics }) => { metrics.cpu_usage!.value = usage; });
@@ -196,7 +209,7 @@ for (const width of [1360, 390]) {
       await expect(list(page)).toBeFocused();
       // Nobody reads the age out each second.
       expect(await page.getByRole('status').textContent()).toBe(spoken);
-      expect(await note(page).locator('[aria-live], [role="status"], [role="alert"]').count()).toBe(0);
+      expect(await opened(page).locator('[aria-live], [role="status"], [role="alert"]').count()).toBe(0);
     });
 
     test('a machine that somebody takes away does not take the page with it', async ({ page, hub }) => {
@@ -205,6 +218,12 @@ for (const width of [1360, 390]) {
         await open.click();
         hub.send(fleet(studio()));
         await expect(cards(page)).toHaveCount(1);
+        if (await note(page).count() === 0) {
+          expect(await isBeside(page)).toBe(true);
+          await expect(opened(page).locator('legend')).toHaveText('Example Browser');
+          await expect(page.locator('#details')).toBeFocused();
+          continue;
+        }
         await expect(note(page)).toContainText('The hub does not have this machine any more.');
         await expect(note(page)).toBeFocused();
         await page.keyboard.press('Escape');
@@ -236,8 +255,8 @@ for (const width of [1360, 390]) {
       hub.send(fleet(desk()));
       await head(page, 'Desk').click();
       hub.send(other);
-      await expect(note(page).locator('.panel').getByRole('heading').nth(2)).toHaveText('GPU');
-      await expect(note(page)).toBeFocused();
+      await expect(opened(page).getByRole('heading').nth(2)).toHaveText('GPU');
+      await expect(await isBeside(page) ? page.locator('#details') : note(page)).toBeFocused();
     });
 
     test('parts with the same name do not stop the page', async ({ page, hub }) => {
@@ -262,12 +281,12 @@ for (const width of [1360, 390]) {
       await expect(parts).toHaveCount(5);
       await page.keyboard.press('Escape');
       await head(page, 'Desk').click();
-      await expect(note(page).locator('.line')).toHaveCount(6);
+      await expect(opened(page).locator('.line')).toHaveCount(6);
       await page.keyboard.press('Escape');
       // The hub takes a GPU without a key.
       hub.send(fleet(desk('Desk', (device) => { device.gpus[1]!.key = device.main_gpu = ''; })));
       await head(page, 'Desk').click();
-      await expect(note(page).locator('.panel').getByRole('heading')).toHaveCount(5);
+      await expect(opened(page).getByRole('heading')).toHaveCount(5);
       await list(page).click();
       await expect(readings(page)).toHaveCount(21);
     });
@@ -286,8 +305,9 @@ for (const width of [1360, 390]) {
       ] as const) {
         await head(page, name).click();
         // The newest reading of the Mac is not from its past.
-        await expect(note(page).getByRole('img', { name: new RegExp(`Power between ${number}(\\.0)? W`) })).toBeVisible();
-        await expect(note(page)).toContainText(new RegExp(`Gap at \\d\\d:\\d\\d: ${gap}\\.`));
+        await expect(opened(page).getByRole('img', { name: new RegExp(`Power between ${number}(\\.0)? W`) }))
+          .toBeVisible();
+        await expect(opened(page)).toContainText(new RegExp(`Gap at \\d\\d:\\d\\d: ${gap}\\.`));
         await page.keyboard.press('Escape');
       }
     });
@@ -307,7 +327,7 @@ for (const width of [1360, 390]) {
         await page.keyboard.press('Escape');
         await head(page, name).click();
         for (const place of ['.gauge .value b', '.line b']) {
-          const color = await style(note(page).locator(place), 'color');
+          const color = await style(opened(page).locator(place), 'color');
           is(color === GRAY, `${name} ${place}`).toBe(isGray);
         }
         await page.keyboard.press('Escape');
@@ -361,10 +381,10 @@ for (const width of [1360, 390]) {
         .toHaveText('Its agent does not fit this hub, so the hub cannot use its readings.');
       await page.keyboard.press('Escape');
       await head(page, 'Laptop').click();
-      await expect(note(page).locator('.panel'))
+      await expect(opened(page))
         .toContainText('Its agent does not fit this hub. Install the same build on both, the hub first.');
-      expect(await style(note(page).locator('.on'), 'color')).toBe(ORANGE);
-      await expect(note(page).getByRole('button')).toHaveCount(1);
+      expect(await style(opened(page).locator('.on'), 'color')).toBe(ORANGE);
+      await expect(opened(page).getByRole('button')).toHaveCount(0);
     });
 
     test('nothing old looks new in the details', async ({ page, hub }) => {
@@ -373,19 +393,19 @@ for (const width of [1360, 390]) {
       await list(page).click();
       const number = await readings(page).count();
       expect(number).toBe(20);
-      const color = (place: string) => style(note(page).locator(place), 'color');
-      expect(await color('.panel .value b')).not.toBe(GRAY);
+      const color = (place: string) => style(opened(page).locator(place), 'color');
+      expect(await color('.value b')).not.toBe(GRAY);
       hub.answers = [null];
       await seconds(page, 7);
-      await expect(note(page).locator('.panel')).toContainText('The newest reading came 7.6 s ago.');
-      expect([await color('.panel .value b'), await color('.line b')]).toEqual([GRAY, GRAY]);
+      await expect(opened(page)).toContainText('The newest reading came 7.6 s ago.');
+      expect([await color('.value b'), await color('.line b')]).toEqual([GRAY, GRAY]);
       await seconds(page, 60);
-      await expect(note(page).locator('.panel')).toContainText('not known');
+      await expect(opened(page)).toContainText('not known');
       await expect(readings(page)).toHaveCount(6);
-      await expect(note(page).locator('.panel .value b')).toHaveText(['—', '—', '—']);
-      await expect(note(page).locator('.panel')).toContainText('Example Chip');
-      await expect(note(page).locator('.panel')).toContainText(/Last seen \d\d:\d\d/);
-      await expect(note(page).locator('.reading').filter({ hasText: / s old/ })).toHaveCount(0);
+      await expect(opened(page).locator('.value b')).toHaveText(['—', '—', '—']);
+      await expect(opened(page)).toContainText('Example Chip');
+      await expect(opened(page)).toContainText(/Last seen \d\d:\d\d/);
+      await expect(readings(page).filter({ hasText: / s old/ })).toHaveCount(0);
     });
 
     test('a name that somebody made to break the page stands in the title', async ({ page, hub }) => {
@@ -399,8 +419,8 @@ for (const width of [1360, 390]) {
         expect(await placed(page)).toEqual([]);
         await page.keyboard.press('Escape');
         await card.getByRole('heading').getByRole('button').click();
-        await expect(note(page).locator('legend')).toHaveText(name);
-        expect((await note(page).locator('legend').boundingBox())!.height).toBeLessThan(26);
+        await expect(opened(page).locator('legend')).toHaveText(name);
+        expect((await opened(page).locator('legend').boundingBox())!.height).toBeLessThan(26);
         expect(await placed(page)).toEqual([]);
         await page.keyboard.press('Escape');
       }
@@ -410,6 +430,8 @@ for (const width of [1360, 390]) {
 }
 
 test('the keyboard stops at the head of a card and not at each value', async ({ page, hub }) => {
+  // With a dialog also for a mouse.
+  await resize(page, 1000);
   await show(page, hub, fleet(studio(), desk()));
   await total(page, 'alerts').focus();
   await page.keyboard.press(TAB);
@@ -446,6 +468,24 @@ test('a new kind of reading is in the list with its own name', async ({ page, hu
     .toHaveText(/^<b>future\s7 parsecs\sguessed,\s+future_source\s0\.1 s old$/, LINE);
 });
 
+test('the title covers what goes under it', async ({ page, hub }) => {
+  await page.setViewportSize({ width: 390, height: 700 });
+  await show(page, hub, three());
+  await head(page, 'Desk').click();
+  await list(page).click();
+  await expect(readings(page)).toHaveCount(21);
+  const isCovered = await note(page).evaluate((one) => {
+    const [title, arrow] = ['header', '[aria-expanded] svg'].map((path) => one.querySelector(path)!);
+    const middle = (element: Element): [number, number] => {
+      const { left, top, width, height } = element.getBoundingClientRect();
+      return [left + width / 2, top + height / 2];
+    };
+    one.scrollTop += middle(arrow!)[1] - middle(title!)[1];
+    return title!.contains(document.elementFromPoint(...middle(arrow!)));
+  });
+  expect(isCovered).toBe(true);
+});
+
 test('the longest values stay in their places in the details and in the notes', async ({ page, hub }) => {
   test.slow();
   const all = extremes();
@@ -456,6 +496,7 @@ test('the longest values stay in their places in the details and in the notes', 
   }]);
   await show(page, hub, all);
   for (const index of [0, 1, 3, 5]) {
+    await resize(page, 1000);
     await cards(page).nth(index).getByRole('heading').getByRole('button').click();
     await list(page).click();
     for (const width of WIDTHS) {
@@ -507,10 +548,10 @@ test('the bars of the details have the colors of the card', async ({ page, hub }
     const card = await colors(cardOf(page, name).locator('button:is(.cpu, .ram, .gpu)'));
     await head(page, name).click();
     const [cpu, gpu, ram] = card;
-    expect(await colors(note(page).locator('.gauge'))).toEqual([cpu, ram, gpu]);
+    expect(await colors(opened(page).locator('.gauge'))).toEqual([cpu, ram, gpu]);
     expect(ram).toBe(name === 'Studio' ? '#F97316' : '#A8A29E');
-    await expect(note(page).locator('.gauge.ram .value b')).toHaveCSS('color', name === 'Studio' ? 'rgb(249, 115, 22)'
-      : 'rgb(245, 245, 244)');
+    await expect(opened(page).locator('.gauge.ram .value b'))
+      .toHaveCSS('color', name === 'Studio' ? 'rgb(249, 115, 22)' : 'rgb(245, 245, 244)');
     await page.keyboard.press('Escape');
   }
 });
@@ -536,15 +577,17 @@ test('a note keeps its size while its age goes on', async ({ page, hub }) => {
     for (const [name, place] of PLACES) {
       hub.send(aged(600));
       await (place === 'h2 >' ? head(page, name) : value(page, name, place)).click();
-      if (place === 'h2 >') await list(page).click();
-      const places = () => note(page).evaluate((one) => [...one.querySelectorAll('p, li, i, code')].map((part) => {
+      // Beside the programs it stays open for the next machine.
+      if (place === 'h2 >' && await readings(page).count() === 0) await list(page).click();
+      const box = place === 'h2 >' ? opened(page) : note(page);
+      const places = () => box.evaluate((one) => [...one.querySelectorAll('p, li, i, code')].map((part) => {
         const { top, height } = part.getBoundingClientRect();
         return `${top} ${height}`;
       }));
       const before = await places();
       for (const [ms, text] of [[9_900, '9.9 s'], [10_000, '10 s'], [59_000, '59 s']] as const) {
         hub.send(aged(ms));
-        await expect(note(page)).toContainText(text);
+        await expect(box).toContainText(text);
         expect(await places(), `${name} ${place} ${width} px ${text}`).toEqual(before);
       }
       await page.keyboard.press('Escape');
@@ -651,6 +694,7 @@ test.describe('with a mouse', () => {
   });
 
   test('another value takes over, and the details close with a click beside them', async ({ page, hub }) => {
+    await resize(page, 1000);
     await show(page, hub, fleet(studio(), desk()));
     await value(page, 'Desk', '.cpu').click();
     await value(page, 'Studio', '.cpu').click();
@@ -692,9 +736,11 @@ test.describe('with a finger', () => {
     await expect(note(page)).toHaveCount(1);
     expect(await page.evaluate(() => scrollY)).toBe(there);
     await page.keyboard.press('Escape');
-    // Below the last card the page is not long enough by itself.
-    hub.send(fleet(laptop(), studio(), desk()));
-    await expect(cards(page).last().getByRole('heading')).toHaveText('Desk');
+    // Below the last card the page is not long enough by itself, if it cannot read a list and has no table.
+    hub.send(fleet(laptop(), studio(), desk('Desk', (device) => {
+      device.programs = { status: 'measured' } as Device['programs'];
+    })));
+    await expect(page.locator('.low')).toHaveCount(0);
     const last = value(page, 'Desk', '.power');
     await page.evaluate(() => scrollTo(0, document.body.scrollHeight));
     const end = await page.evaluate(() => scrollY);

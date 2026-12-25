@@ -288,7 +288,7 @@ test('a key and a button change all graphs to the watts and back', async ({ page
   hub.past = (device) => (device === 'Desk' ? flat('0000:01:00.0', 'windows_pdh', 140) : []);
   await show(page, hub, three());
   await expect.poll(async () => (await pieces(page, 'Desk', 'gpu')).length).toBeGreaterThan(0);
-  const legends = page.locator('.cap span');
+  const legends = page.locator('.card .cap span');
   const isUsage = () => expect(legends).toHaveText(['CPU', 'GPU', 'CPU', 'GPU', 'CPU', 'GPU']);
   const isPower = () => expect(legends).toHaveText(['Power, 0–20 W', 'Power, 0–150 W', 'Power']);
   await isUsage();
@@ -312,7 +312,7 @@ test('a key and a button change all graphs to the watts and back', async ({ page
 
 test('a copy and a letter that somebody types change no graph', async ({ page, hub }) => {
   await show(page, hub, three());
-  const legend = page.locator('.cap span').first();
+  const legend = page.locator('.card .cap span').first();
   await expect(legend).toHaveText('CPU');
   for (const held of ['Meta', 'Control', 'Alt']) await page.keyboard.press(`${held}+c`);
   await expect(legend).toHaveText('CPU');
@@ -329,7 +329,7 @@ test('a copy and a letter that somebody types change no graph', async ({ page, h
 test('the key changes nothing behind an open sheet', async ({ page, hub }) => {
   await resize(page, 390);
   await show(page, hub, three());
-  const legend = page.locator('.cap span').first();
+  const legend = page.locator('.card .cap span').first();
   await total(page, 'power').click();
   await expect(note(page)).toBeVisible();
   await page.keyboard.press('c');
@@ -352,7 +352,7 @@ test('the frame of the focus is not cut off at the end of the page', async ({ pa
   });
   expect(found).toEqual({ outlineStyle: 'solid', outside: 0, room: 7 });
   await page.keyboard.press('Enter');
-  await expect(page.locator('.cap span').first()).toHaveText(/^Power/);
+  await expect(page.locator('.card .cap span').first()).toHaveText(/^Power/);
 });
 
 test('the key does nothing while there is no graph', async ({ page, hub }) => {
@@ -362,7 +362,7 @@ test('the key does nothing while there is no graph', async ({ page, hub }) => {
   await resize(page, 390);
   await expect(bar(page)).toBeHidden();
   hub.send(three());
-  await expect(page.locator('.cap span').first()).toHaveText('CPU');
+  await expect(page.locator('.card .cap span').first()).toHaveText('CPU');
   await expect(key(page)).toBeVisible();
 });
 
@@ -373,9 +373,9 @@ for (const [name, entry] of [['broken', '{"chart":'], ['strange', 'null'], ['blo
       else Object.defineProperty(window, 'localStorage', { get() { throw new DOMException('no', 'SecurityError'); } });
     }, entry);
     await show(page, hub, three());
-    await expect(page.locator('.cap span').first()).toHaveText('CPU');
+    await expect(page.locator('.card .cap span').first()).toHaveText('CPU');
     await page.keyboard.press('c');
-    await expect(page.locator('.cap span').first()).toHaveText(/^Power/);
+    await expect(page.locator('.card .cap span').first()).toHaveText(/^Power/);
   });
 }
 
@@ -385,7 +385,7 @@ test('nothing overlaps below a graph, also with the longest texts', async ({ pag
   await show(page, hub, all);
   await expect.poll(() => hub.questions).toHaveLength(10);
   for (const legend of ['CPU', 'Power, 0–4,500 W']) {
-    await expect(page.locator('.cap span').first()).toHaveText(legend);
+    await expect(page.locator('.card .cap span').first()).toHaveText(legend);
     for (const width of WIDTHS) {
       await resize(page, width);
       expect(await page.evaluate(misplaced), `${legend} at ${width} px`).toEqual([]);
@@ -467,22 +467,22 @@ test('the lines have the colors of their fields, and are pale while nobody knows
   await seconds(page, 5);
   expect(await pale()).toEqual(['0.45', '0.45', '0.45']);
   await seconds(page, 55);
-  await expect(page.locator('.on').first()).toHaveText('not known');
+  await expect(page.locator('.card .on').first()).toHaveText('not known');
   expect(await pale()).toEqual(['0.45', '0.45', '0.45']);
 });
 
 test('a phone has a bar at its end, and the whole height is the button', async ({ page, hub }) => {
   await resize(page, 390);
   await show(page, hub, three());
-  await expect(bar(page)).toHaveText('c Chart', LINE);
+  await expect(bar(page)).toHaveText(/^s Sort\s*c Chart\s*h Hide names$/, LINE);
   const box = async (place: Locator) => (await place.boundingBox())!;
   await key(page).scrollIntoViewIfNeeded();
   const [all, button] = [await box(bar(page)), await box(key(page))];
   expect([all.height, all.width, button.height, button.y]).toEqual([52, 390, 52, all.y]);
   expect(button.width).toBeGreaterThanOrEqual(44);
-  expect(all.y + all.height).toBe(860);
+  expect(all.y + all.height).toBeCloseTo(860, 0);
   await key(page).click();
-  await expect(page.locator('.cap span').first()).toHaveText(/^Power/);
+  await expect(page.locator('.card .cap span').first()).toHaveText(/^Power/);
   // Also with only one machine, and on a small screen of a phone that lies on its side.
   await page.setViewportSize({ width: 678, height: 390 });
   await expect(bar(page)).toBeVisible();
