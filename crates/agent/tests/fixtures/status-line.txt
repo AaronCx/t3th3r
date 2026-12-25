@@ -1,0 +1,88 @@
+What `status --line` says about three invented machines, without the colors. The number is the room.
+
+# All is well
+ 135 |● 3 of 3 online │ Studio GPU 72% CPU 41% │ Desk GPU 96% CPU 34% │ Laptop GPU  9% CPU 17% │ 358 W  8.9 ¢/h, all est.|
+  98 |● 3 of 3 │ Studio GPU 72% CPU 41% │ Desk GPU 96% CPU 34% │ Laptop GPU  9% CPU 17% │ 358 W est.|
+  75 |● 3 of 3 │ Studio GPU 72% │ Desk GPU 96% │ Laptop GPU  9% │ 358 W est.|
+  41 |● 3 of 3 online  358 W  8.9 ¢/h, all est.|
+  35 |● 3 of 3  358 W  8.9 ¢/h, all est.|
+  25 |● 3 of 3  358 W est.|
+  20 |● 3 of 3  358 W est.|
+
+# All is well, with less than 100 W
+  21 |● 3 of 3  75.7 W est.|
+
+# An alert
+ 135 | ▲ Memory tight on Studio  │ Studio GPU 72% CPU 41% │ Desk GPU 96% CPU 34% │ Laptop GPU  9% CPU 17% │ 358 W  8.9 ¢/h, all est.|
+  98 | ▲ Studio RAM 93%  │ Studio GPU 72% │ Desk GPU 96% │ Laptop GPU  9% │ 358 W  8.9 ¢/h, all est.|
+  75 | ▲ Memory tight on Studio   358 W  8.9 ¢/h  $0.78 today, all est.|
+  41 | ▲ Memory tight on Studio   358 W est.|
+  35 | ▲ Studio RAM 93%   358 W est.|
+  25 | ▲ Studio RAM 93% |
+  20 | ▲ Studio RAM 93% |
+
+# A machine is hot
+ 135 | ▲ Studio is hot  │ Studio GPU 99% CPU 88% │ Desk GPU 96% CPU 34% │ Laptop GPU  9% CPU 17% │ 396 W  9.9 ¢/h, all est.|
+  98 | ▲ Studio is hot  │ Studio GPU 99% │ Desk GPU 96% │ Laptop GPU  9% │ 396 W  9.9 ¢/h, all est.|
+  75 | ▲ Studio is hot   396 W  9.9 ¢/h  $0.78 today, all est.|
+  41 | ▲ Studio 97 °C hot   396 W est.|
+  35 | ▲ Studio 97 °C hot   396 W est.|
+  25 | ▲ Studio 97 °C hot |
+  20 | ▲ Studio 97 °C hot |
+
+# One machine is offline
+ 135 |○ 2 of 3 online │ Studio GPU ■■■■·· 72% CPU ■■···· 41% │ Desk GPU ■■■■■· 96% CPU ■■···· 34% │ Laptop offline │ 344 W  8.6 ¢/h, all est.|
+  98 |○ 2 of 3 online │ Studio GPU 72% CPU 41% │ Desk GPU 96% CPU 34% │ Laptop offline │ 344 W est.|
+  75 |○ 2 of 3 │ Studio GPU 72% │ Desk GPU 96% │ Laptop offline │ 344 W est.|
+  41 |○ Laptop offline  344 W est.|
+  35 |○ Laptop offline  344 W est.|
+  25 |○ Laptop offline|
+  20 |○ Laptop offline|
+
+# Only Studio
+ 135 |● Studio  GPU ■■■■■■■··· 72%  CPU ■■■■······ 41%  RAM 31.2 of 48 GB  58.0 W  68 °C  1.4 ¢/h est.|
+  98 |● Studio  GPU ■■■■■■■··· 72%  CPU ■■■■······ 41%  RAM 31.2 of 48 GB  58.0 W  68 °C  1.4 ¢/h est.|
+  75 |● Studio  GPU ■■■■·· 72%  CPU ■■···· 41%  RAM 31.2 of 48 GB  58.0 W  68 °C|
+  41 |● Studio  GPU 72%  CPU 41%  RAM 65%|
+  35 |● Studio  GPU 72%  CPU 41%  RAM 65%|
+  25 |● Studio  GPU 72%|
+  20 |● Studio  GPU 72%|
+
+# Only Desk, and Studio has an alert
+ 135 | ▲ 1 alert   ● Desk  GPU ■■■■■■■■■· 96%  CPU ■■■······· 34%  RAM 19.4 of 32 GB  286 W est.  64 °C  7.2 ¢/h est.|
+  98 | ▲ 1 alert   ● Desk  GPU ■■■■■■■■■· 96%  CPU ■■■······· 34%  RAM 19.4 of 32 GB  286 W est.  64 °C|
+  75 | ▲ 1 alert   ● Desk  GPU ■■■■■· 96%  CPU ■■···· 34%  RAM 60%  286 W est.|
+  41 | ▲ 1 alert   ● Desk  GPU 96%  CPU 34%|
+  35 | ▲ 1 alert   ● Desk  GPU 96%|
+  25 | ▲ 1 alert   ● Desk|
+  20 | ▲ 1 alert   ● Desk|
+
+# All is well, two lines
+  98 |● 3 of 3 online  358 W  8.9 ¢/h  $0.78 today, all est.|
+     |Studio GPU 72% CPU 41% RAM 65% │ Desk GPU 96% CPU 34% RAM 60% │ Laptop GPU  9% CPU 17% RAM 60%|
+  41 |● 3 of 3 online  358 W  8.9 ¢/h, all est.|
+     |GPU  Studio 72%  Desk 96%  Laptop 9%|
+
+# Two lines, the second only for Desk
+  98 |● 3 of 3 online  358 W  8.9 ¢/h  $0.78 today, all est.|
+     |● Desk  GPU ■■■■■■■■■· 96%  CPU ■■■······· 34%  RAM 19.4 of 32 GB  286 W est.  64 °C  7.2 ¢/h est.|
+  41 |● 3 of 3 online  358 W  8.9 ¢/h, all est.|
+     |● Desk  GPU 96%  CPU 34%  RAM 60%|
+
+# An alert, two lines
+  98 | ▲ Memory tight on Studio   358 W  8.9 ¢/h  $0.78 today, all est.|
+     |Studio GPU 72% CPU 41% RAM 93% │ Desk GPU 96% CPU 34% RAM 60% │ Laptop GPU  9% CPU 17% RAM 60%|
+  41 | ▲ Memory tight on Studio   358 W est.|
+     |GPU  Studio 72%  Desk 96%  Laptop 9%|
+
+# An alert, two lines, the second only for Studio
+  98 | ▲ Memory tight on Studio   358 W  8.9 ¢/h  $0.78 today, all est.|
+     |▲ Studio  GPU ■■■■■■■··· 72%  CPU ■■■■······ 41%  RAM 44.7 of 48 GB  58.0 W  68 °C  1.4 ¢/h est.|
+  41 | ▲ Memory tight on Studio   358 W est.|
+     |▲ Studio  GPU 72%  CPU 41%  RAM 93%|
+
+# One machine is offline, two lines
+  98 |○ Laptop offline  344 W  8.6 ¢/h  $0.78 today, all est.|
+     |Studio GPU ■■■■■··· 72% CPU ■■■····· 41% │ Desk GPU ■■■■■■■· 96% CPU ■■······ 34% │ Laptop offline|
+  41 |○ Laptop offline  344 W est.|
+     |GPU  Studio 72%  Desk 96%  Laptop offline|

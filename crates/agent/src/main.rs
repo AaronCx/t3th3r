@@ -27,7 +27,7 @@ const USAGE: &str = "Usage: t3th3r agent --once --json [--programs]
        t3th3r hub pair --viewer [NAME]
        t3th3r hub revoke NAME
        t3th3r hub price [DOLLARS [--from YYYY-MM-DD]]
-       t3th3r status --line
+       t3th3r status --line [2] [--machine NAME] [--width N] [--tmux]
        t3th3r schema";
 #[cfg(windows)]
 const MARK_USAGE: &str =
@@ -96,13 +96,14 @@ enum HubCommand {
     },
 }
 
+/// A word that is no option. With a - it is rather a wrong one.
+fn text(word: &OsString) -> Option<String> {
+    let word = word.to_str().filter(|word| !word.starts_with('-'));
+    word.map(String::from)
+}
+
 fn hub_command(words: &[OsString]) -> Option<HubCommand> {
     let (command, options) = words.split_first()?;
-    // With a - it is rather a wrong option.
-    let text = |word: &OsString| {
-        let word = word.to_str().filter(|word| !word.starts_with('-'));
-        word.map(String::from)
-    };
     match (command.to_str()?, options) {
         // At most three addresses, each after its flag.
         ("run", options) if options.len() <= 6 => {
@@ -133,6 +134,31 @@ fn hub_command(words: &[OsString]) -> Option<HubCommand> {
         }),
         _ => None,
     }
+}
+
+/// What can follow `status`, in any order.
+fn status_options(words: &[OsString]) -> Option<view::Options> {
+    let (mut has_two, mut machine, mut width, mut is_tmux) = (None, None, None, false);
+    let mut words = words.iter().peekable();
+    while let Some(word) = words.next() {
+        match word.to_str()? {
+            "--line" if has_two.is_none() => {
+                has_two = Some(words.next_if(|word| *word == "2").is_some());
+            }
+            "--machine" if machine.is_none() => {
+                machine = Some(text(words.next()?).filter(|name| !name.is_empty())?);
+            }
+            "--width" if width.is_none() => width = Some(words.next()?.to_str()?.parse().ok()?),
+            "--tmux" if !is_tmux => is_tmux = true,
+            _ => return None,
+        }
+    }
+    Some(view::Options {
+        has_two: has_two?,
+        machine,
+        width,
+        is_tmux,
+    })
 }
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
@@ -344,11 +370,15 @@ fn main() -> ExitCode {
                 return ExitCode::from(2);
             }
         }
-        [mode, option] if mode == "status" && option == "--line" => {
+        [mode, words @ ..] if mode == "status" => {
+            let Some(options) = status_options(words) else {
+                return usage_error();
+            };
             #[cfg(any(target_os = "macos", target_os = "windows"))]
-            return report(view::status_line());
+            return report(view::status_line(&options));
             #[cfg(not(any(target_os = "macos", target_os = "windows")))]
             {
+                drop(options);
                 eprintln!("{NOT_HERE}");
                 return ExitCode::from(2);
             }
@@ -530,6 +560,90 @@ mod tests {
             "price -0.2",
         ] {
             assert_eq!(parse(invalid), None, "{invalid}");
+        }
+    }
+
+    #[test]
+    fn the_options_of_a_line_stand_in_any_order_and_each_once() {
+        let parse = |words: &[&str]| {
+            let words: Vec<_> = words.iter().map(OsString::from).collect();
+            status_options(&words)
+        };
+        let line = || view::Options::default();
+        assert_eq!(parse(&["--line"]), Some(line()));
+        let all = view::Options {
+            has_two: true,
+            machine: Some("Desk (2)".into()),
+            width: Some(80),
+            is_tmux: true,
+        };
+        for words in [
+            [
+                "--line",
+                "2",
+                "--machine",
+                "Desk (2)",
+                "--width",
+                "80",
+                "--tmux",
+            ],
+            [
+                "--tmux",
+                "--width",
+                "80",
+                "--machine",
+                "Desk (2)",
+                "--line",
+                "2",
+            ],
+            [
+                "--machine",
+                "Desk (2)",
+                "--tmux",
+                "--line",
+                "2",
+                "--width",
+                "80",
+            ],
+        ] {
+            assert_eq!(parse(&words).as_ref(), Some(&all), "{words:?}");
+        }
+        // tmux takes away a part of its width, so this can become less than nothing.
+        for (word, number) in [("0", 0), ("-20", -20)] {
+            let width = Some(number);
+            let expected = view::Options { width, ..line() };
+            assert_eq!(parse(&["--width", word, "--line"]), Some(expected));
+        }
+        let two = view::Options {
+            machine: Some("2".into()),
+            ..line()
+        };
+        assert_eq!(parse(&["--machine", "2", "--line"]), Some(two));
+        for invalid in [
+            &[][..],
+            &["line"],
+            &["--tmux"],
+            &["--line", "1"],
+            &["--line", "3"],
+            &["--line", "2", "2"],
+            &["2", "--line"],
+            &["--line", "--line", "2"],
+            &["--line", "--tmux", "2"],
+            &["--line", "--tmux", "--tmux"],
+            &["--line", "--machine"],
+            &["--line", "--machine", ""],
+            &["--line", "--machine", "--tmux"],
+            &["--line", "--machine", "Desk", "Studio"],
+            &["--line", "--machine", "Desk", "--machine", "Studio"],
+            &["--line", "--width"],
+            &["--line", "--width", ""],
+            &["--line", "--width", "80%"],
+            &["--line", "--width", "1.5"],
+            &["--line", "--width", "99999999999999999999"],
+            &["--line", "--width", "80", "--width", "80"],
+            &["--line", "--color"],
+        ] {
+            assert_eq!(parse(invalid), None, "{invalid:?}");
         }
     }
 

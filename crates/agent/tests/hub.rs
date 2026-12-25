@@ -450,7 +450,11 @@ fn the_commands_work_while_the_hub_stores() {
 #[test]
 fn a_terminal_shows_the_fleet_in_one_line() {
     let home = Home::new("line");
-    let status = || home.command_of("status", &["--line"]);
+    let status = || {
+        let mut command = home.command_of("status", &["--line"]);
+        command.env_remove("COLUMNS").env_remove("NO_COLOR");
+        command
+    };
     // Without the codes for the colors.
     let line = || {
         let (code, text, problem) = said(&mut status());
@@ -468,13 +472,37 @@ fn a_terminal_shows_the_fleet_in_one_line() {
     let port = home.port(1);
     shows("No machine yet");
     let token = home.token(port, 1, "Desk\u{202e} (2)");
-    shows("◐ Desk (2) waiting");
+    shows("○ 0 of 1 online │ Desk (2) waiting");
+    // On a phone and without colors.
+    for (words, expected) in [
+        (&[][..], "\u{1b}[0m◐ \u{1b}[0;1mDesk (2) waiting\u{1b}[0m\n"),
+        (
+            &["2"],
+            "\u{1b}[0m◐ \u{1b}[0;1mDesk (2) waiting\u{1b}[0m\n\u{1b}[0;1mDesk (2)\u{1b}[0m \u{1b}[0mwaiting\u{1b}[0m\n",
+        ),
+        (
+            &["--tmux", "--machine", "Desk (2)", "--width", "40"],
+            "#[default]◐ #[default,bold]Desk (2)#[default] #[default]waiting, never seen#[default]\n",
+        ),
+    ] {
+        eventually(|| {
+            let mut command = status();
+            command
+                .args(words)
+                .env("COLUMNS", "24")
+                .env("NO_COLOR", "1");
+            (said(&mut command) == (0, expected.into(), String::new())).then_some(())
+        });
+    }
     let (mut run, start) = (0, Instant::now());
     eventually(|| {
         run += 1;
         assert_eq!(ingest_later(port, &token, run, start.elapsed()), stored());
-        (line() == "● 1 of 1 online\n").then_some(())
+        (line() == "● 1 of 1 online │ Desk (2) CPU —\n").then_some(())
     });
+    // An empty variable is as good as none.
+    let (_, text, _) = said(status().env("NO_COLOR", ""));
+    assert!(text.contains("\u{1b}[0;38;5;"), "{text}");
 
     // Nobody reads the text.
     for with_problem in [false, true] {
@@ -500,7 +528,7 @@ fn a_terminal_shows_the_fleet_in_one_line() {
     // Its file is still the old one, until the new hub has written its own.
     let _hub = home.start("second", LOCAL);
     home.port(2);
-    shows("◐ Desk (2) waiting");
+    shows("○ 0 of 1 online │ Desk (2) waiting");
     assert_eq!(home.log().len(), 5);
 }
 

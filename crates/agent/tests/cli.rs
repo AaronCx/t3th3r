@@ -497,7 +497,11 @@ fn rejected_arguments_emit_only_usage() {
         &["run"],
         &["status"],
         &["status", "line"],
-        &["status", "--line", "2"],
+        &["status", "--line", "3"],
+        &["status", "--line", "--line"],
+        &["status", "--tmux"],
+        &["status", "--line", "--width", "wide"],
+        &["status", "--line", "--machine", "--tmux"],
         &["status", "--line", "--synthetic-sensitive-input"],
         &["--line"],
         #[cfg(not(windows))]

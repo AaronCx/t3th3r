@@ -205,7 +205,7 @@ The hub is the same program in another role. It runs on one computer and keeps t
 | `t3th3r hub revoke NAME` | The hub takes nothing more from the machine, or the browser can no longer read. The history of a machine stays. Put a name with spaces in quotation marks. |
 | `t3th3r hub price 0.20 [--from 2026-01-01]` | Sets your price of electricity in dollars, from this date on or from today on. See [What it costs](#what-it-costs). |
 | `t3th3r hub price` | Prints all prices and says which one counts today |
-| `t3th3r status --line` | Prints the state of all machines in one line, on the computer with the hub. See [In the terminal](#in-the-terminal). |
+| `t3th3r status --line` | Prints the state of all machines in one line, on the computer with the hub. See [In the terminal](#in-the-terminal), also for its options. |
 | `t3th3r hub uninstall` | Stops the hub and deletes its job and its program |
 
 `hub pair`, `hub revoke` and `hub price` also work while the hub is running.
@@ -427,14 +427,22 @@ The same browser can read the past of one machine at `http://127.0.0.1:7433/t3th
 On the computer with the hub, also over SSH, `t3th3r status --line` prints the state of all machines in one line. It needs no code and changes nothing.
 
 ```
-● 3 of 3 online  358 W  8.9 ¢/h  $0.78 today, all est.
+● 3 of 3 │ Studio GPU 72% CPU 41% │ Desk GPU 96% CPU 34% │ Laptop GPU  9% CPU 17% │ 358 W est.
 ```
 
-- **First comes what matters most:** an alert, such as `▲ Studio is hot, 1 more`. Without one it is who is away, such as `○ Laptop offline`, and otherwise how many machines are online.
-- **Then come the watts, their cost in an hour and the cost since midnight,** with the numbers and words of [the page](#the-page). What nobody knows is left out.
+| Option | What it does |
+| --- | --- |
+| `--line 2` | Prints two lines: the sums, then the machines. Only an error is one line. |
+| `--machine NAME` | Shows only this machine. If another one has an alert, `▲ 1 alert` stands before it. With `--line 2` only the second line is about it. |
+| `--width N` | The room for the line, at least 12. Without it the line takes `COLUMNS` minus 4 if that is set for programs, and otherwise 100. In a narrow window add `--width $COLUMNS`. |
+| `--tmux` | Writes the colors for tmux. |
+
+- **The line takes the longest text that fits.** With more room it has small bars, RAM and cost. With less these leave first, then the machines, then the sums. An alert, or a machine that is away, always stays: `▲ Studio RAM 93%`, `○ Laptop offline`.
+- **First comes what matters most:** an alert, such as `▲ Studio is hot, 1 more`. Without one it is who is away or how many machines are online.
+- **The numbers and words are those of [the page](#the-page).** What nobody knows is left out. The RAM of a Mac is always an estimate, also without `est.` in the line.
 - **Without an answer the line says why:** `Hub not running`, `Hub does not answer`, `No hub on this computer` or `Install the hub again`. It waits less than a second for an answer.
 - **`Install the hub again` means** that the hub is from another build, or that the file with [its token](#what-can-reach-it) is missing or old. On Windows, stop the hub and start the new program with `t3th3r hub run`. If the text stays, look into [the log of the hub](#files-of-the-hub).
-- **For a script:** the line has the sign `●` only if all machines are online and none has an alert. So `t3th3r status --line | grep -q '●'` says whether all is well. The line always has codes for colors, also in a pipe. The exit code is 0 for each of these lines, 1 if it could not print one, and 2 for wrong words.
+- **For a script:** the line has the sign `●` only if all machines are online and none has an alert. So `t3th3r status --line | grep -q '●'` says whether all is well. This does not hold with `--machine`. The line always has codes for colors, also in a pipe. With [`NO_COLOR`](https://no-color.org) it has only bold and reversed letters. The exit code is 0 for each of these lines, 1 if it could not print one, and 2 for wrong words.
 
 After `hub install` you can add this line to `~/.zshrc`. Then `t3th3r` is enough in each new terminal:
 
@@ -442,7 +450,45 @@ After `hub install` you can add this line to `~/.zshrc`. Then `t3th3r` is enough
 alias t3th3r="\"$HOME/Library/Application Support/T3TH3R/bin/t3th3r-hub\""
 ```
 
-**This name is the installed program, so it cannot install a newer one.** For that, still use the one that you built: `target/release/t3th3r hub install`. A script does not know the short name. It needs the full path.
+A second line gives a short word for the state of all machines, as wide as the window. That helps on a phone, where you then only type `fleet`:
+
+```sh
+alias fleet='t3th3r status --line --width $COLUMNS'
+```
+
+**The name `t3th3r` is the installed program, so it cannot install a newer one.** For that, still use the one that you built: `target/release/t3th3r hub install`. A script does not know the short names. It needs the full path.
+
+### In tmux and Claude Code
+
+**tmux** can show the line at the bottom right, and asks again every 5 seconds. Put this into `~/.tmux.conf`, and load it with `tmux source-file ~/.tmux.conf`:
+
+```
+set -g status-interval 5
+set -g status-right-length 1000
+set -g status-right '#("$HOME/Library/Application Support/T3TH3R/bin/t3th3r-hub" status --line --tmux --width #{e|-|:#{client_width},24})'
+```
+
+The 24 places are for the names of your windows. If they are cut, take a higher number. Or give the line a row of its own, with more room. Then take these lines instead:
+
+```
+set -g status-interval 5
+set -g status 2
+set -g status-format[1] '#("$HOME/Library/Application Support/T3TH3R/bin/t3th3r-hub" status --line --tmux --width #{client_width})'
+```
+
+tmux shows only the last line of a call, so `--line 2` does not help here. If signs come as `_`, tmux does not know that your terminal has UTF-8: start it with `tmux -u`, or set `LANG` on the computer with the hub, such as `LANG=en_US.UTF-8`.
+
+**Claude Code** can show it [below its input](https://code.claude.com/docs/en/statusline). Add the part `"statusLine"` to `~/.claude/settings.json`. If there is no such file yet, this is all of it:
+
+```json
+{"statusLine": {"type": "command", "refreshInterval": 5,
+  "command": "\"$HOME/Library/Application Support/T3TH3R/bin/t3th3r-hub\" status --line 2"}}
+```
+
+- **If the file has other settings,** keep them. Put `"statusLine": {…}` between its outer braces, with a comma between it and the next setting.
+- **If you already have a status line there,** do not replace it. Add the call as the last line of your own script. Each line that the script prints is a row of its own.
+- **T3TH3R does not read** what Claude Code tells the script about your session.
+- **With `"padding": 2` in this setting,** add `--width $((COLUMNS - 8))` to the command: 4 places are for Claude Code, and the padding counts on both sides.
 
 ### What an agent sends
 
@@ -818,7 +864,7 @@ On Windows, run `py -3.12 -B scripts/capture_m1_accuracy.py --gpu-temperature` s
 
 ## What’s next
 
-M1, the agent for one machine, is finished, and work on M2, a hub with one dashboard for several machines, has started. The agent can already run in the background. It prints snapshot format 2 and can send it to a hub. The types of that format are in `crates/proto`. The hub is in `crates/hub`. It can pair machines, store what they send, and give the newest readings, the programs that use the most, alerts, the energy of today, the price of electricity and the history to a paired browser as JSON. Its page shows the newest readings of each machine, their last 5 minutes as a graph, the sums with their cost, the alerts, the programs that use the most, and where each reading comes from and how old it is. A terminal shows the state [in one line](#in-the-terminal). Next comes a live view there.
+M1, the agent for one machine, is finished, and work on M2, a hub with one dashboard for several machines, has started. The agent can already run in the background. It prints snapshot format 2 and can send it to a hub. The types of that format are in `crates/proto`. The hub is in `crates/hub`. It can pair machines, store what they send, and give the newest readings, the programs that use the most, alerts, the energy of today, the price of electricity and the history to a paired browser as JSON. Its page shows the newest readings of each machine, their last 5 minutes as a graph, the sums with their cost, the alerts, the programs that use the most, and where each reading comes from and how old it is. A terminal shows the state [in one line](#in-the-terminal), also [in tmux and Claude Code](#in-tmux-and-claude-code). Next comes a live view there.
 
 Linux collectors and adapters for oMLX, LM Studio, llama.cpp, Ollama and vLLM follow. Other planned work includes optional local inference routing, vendor API spending and estimates of the electricity cost per million tokens where measured power and throughput are available. The standalone agent has no provider or account integration. Planned subscription readings would use documented Claude Code and Codex interfaces. A versioned API for optional consumers is planned for M5.
 
