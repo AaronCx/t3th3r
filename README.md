@@ -205,6 +205,7 @@ The hub is the same program in another role. It runs on one computer and keeps t
 | `t3th3r hub revoke NAME` | The hub takes nothing more from the machine, or the browser can no longer read. The history of a machine stays. Put a name with spaces in quotation marks. |
 | `t3th3r hub price 0.20 [--from 2026-01-01]` | Sets your price of electricity in dollars, from this date on or from today on. See [What it costs](#what-it-costs). |
 | `t3th3r hub price` | Prints all prices and says which one counts today |
+| `t3th3r status --line` | Prints the state of all machines in one line, on the computer with the hub. See [In the terminal](#in-the-terminal). |
 | `t3th3r hub uninstall` | Stops the hub and deletes its job and its program |
 
 `hub pair`, `hub revoke` and `hub price` also work while the hub is running.
@@ -332,7 +333,7 @@ Each machine has a `state`:
 - **`offline`:** it has been silent for a minute, and the hub had enough time to [hear it](#the-alerts).
 - **`paused`:** somebody has [paused its agent](#pause).
 
-A machine that is offline or paused has only its hardware, the time of its last sample and its energy of today in the answer. The field `programs` has [the programs that use the most](#programs) and the age of that list. It is `null` for such a machine and for one whose agent lists none, such as an Intel Mac. Other programs will use the same paths without `/t3th3r`, with the token in an `Authorization: Bearer` header, but the hub gives no tokens for them yet. [docs/openapi.json](docs/openapi.json) describes the answers. **They can change in any way until M5,** the step that makes this interface stable.
+A machine that is offline or paused has only its hardware, the time of its last sample and its energy of today in the answer. The field `programs` has [the programs that use the most](#programs) and the age of that list. It is `null` for such a machine and for one whose agent lists none, such as an Intel Mac. Other programs use the same paths without `/t3th3r`, with a token in an `Authorization: Bearer` header. On the computer with the hub they can take the one in [`hub.viewer`](#what-can-reach-it), but not for the stream. For other computers the hub gives no tokens yet. [docs/openapi.json](docs/openapi.json) describes the answers. **They can change in any way until M5,** the step that makes this interface stable.
 
 #### The alerts
 
@@ -421,6 +422,28 @@ The same browser can read the past of one machine at `http://127.0.0.1:7433/t3th
 - **`power` is never a mix.** It has one `scope` for the whole answer, and only points at which every part of it had a value. If a graphics card came later, the line begins with the card. If a card with another PCI address took the place of one, there is no line until the old card is out of the range.
 - **After a time without the hub or the network** the agent sends the missing steps, and the next answer has them.
 
+### In the terminal
+
+On the computer with the hub, also over SSH, `t3th3r status --line` prints the state of all machines in one line. It needs no code and changes nothing.
+
+```
+● 3 of 3 online  358 W  8.9 ¢/h  $0.78 today, all est.
+```
+
+- **First comes what matters most:** an alert, such as `▲ Studio is hot, 1 more`. Without one it is who is away, such as `○ Laptop offline`, and otherwise how many machines are online.
+- **Then come the watts, their cost in an hour and the cost since midnight,** with the numbers and words of [the page](#the-page). What nobody knows is left out.
+- **Without an answer the line says why:** `Hub not running`, `Hub does not answer`, `No hub on this computer` or `Install the hub again`. It waits less than a second for an answer.
+- **`Install the hub again` means** that the hub is from another build, or that the file with [its token](#what-can-reach-it) is missing or old. On Windows, stop the hub and start the new program with `t3th3r hub run`. If the text stays, look into [the log of the hub](#files-of-the-hub).
+- **For a script:** the line has the sign `●` only if all machines are online and none has an alert. So `t3th3r status --line | grep -q '●'` says whether all is well. The line always has codes for colors, also in a pipe. The exit code is 0 for each of these lines, 1 if it could not print one, and 2 for wrong words.
+
+After `hub install` you can add this line to `~/.zshrc`. Then `t3th3r` is enough in each new terminal:
+
+```sh
+alias t3th3r="\"$HOME/Library/Application Support/T3TH3R/bin/t3th3r-hub\""
+```
+
+**This name is the installed program, so it cannot install a newer one.** For that, still use the one that you built: `target/release/t3th3r hub install`. A script does not know the short name. It needs the full path.
+
 ### What an agent sends
 
 **A paired agent sends only to the hub that it was paired with.** It uses no other server, no proxy and follows no redirect.
@@ -448,6 +471,7 @@ The hub listens on port 7433 of two addresses: `127.0.0.1`, and the address of t
 - **On the same computer** every program and every account can open the page. **Over Tailscale** every device can, if the rules of your network allow it. The page itself has no data.
 - **To store something, a machine needs a token, and so does a browser to read something.** Each gets one for a code from `hub pair`, a browser as a cookie. A machine cannot read with its token, and a browser cannot store anything. The token works only from the address that the device had when it paired. The database holds only the SHA-256 of a code or a token.
 - **A paired browser sees all machines,** also their last 7 days, the names of programs and your price of electricity.
+- **Every program of your account on the computer with the hub can read the same.** For [the terminal](#in-the-terminal) the hub writes a token into the file `hub.viewer`, a new one at each start. It works only on this computer and cannot change anything. Such a program could already read the database. Only the names of programs are new for it, because the database has none.
 - **Use only the address with numbers.** The hub refuses requests for a machine name or through `tailscale serve`. On the same computer `localhost:7433` works too.
 - **The hub has no encryption of its own.** Tailscale encrypts everything between two machines.
 - **An agent cannot check who answers on port 7433, and a browser cannot either.** While the hub is not running, another account on the same computer could take the port. It would get the tokens, the cookies, the newest readings and the names of programs, and it could make the agents drop the steps that still wait. So run the hub only on a computer whose accounts you trust.
@@ -467,7 +491,7 @@ The hub listens on port 7433 of two addresses: `127.0.0.1`, and the address of t
 | Log | `~/Library/Logs/T3TH3R/hub.log` | `%LOCALAPPDATA%\T3TH3R\logs\hub.log` |
 | Job | `~/Library/LaunchAgents/t3th3r.hub.plist` | None |
 
-In the data folder, `hub.db`, `hub.db-wal` and `hub.db-shm` together are the database. The empty file `hub.lock` makes sure that only one hub uses it. **The database holds the names of your machines and of the paired browsers, the Tailscale addresses of both, the hardware and the readings of the machines, and your price of electricity, so keep it private.** It never holds the name of a program. On a Mac only your account can open these files.
+In the data folder, `hub.db`, `hub.db-wal` and `hub.db-shm` together are the database. The empty file `hub.lock` makes sure that only one hub uses it. **The database holds the names of your machines and of the paired browsers, the Tailscale addresses of both, the hardware and the readings of the machines, and your price of electricity, so keep it private.** It never holds the name of a program. `hub.viewer` has the address of the hub and the token for [the terminal](#in-the-terminal), which counts until the hub ends. On a Mac only your account can open these files.
 
 The log has the same size and times as [the log of the agent](#the-log). It holds when the hub started, its version and process number, its port, whether it found Tailscale, pairings, errors, and how many requests, buckets or series it refused and why. It holds no names, addresses, codes, tokens, readings or prices.
 
@@ -520,6 +544,8 @@ The exit code is 0 for a pass, 1 for a broken rule and 2 if there is no result, 
 ```sh
 target/release/t3th3r hub uninstall
 ```
+
+This also deletes `hub.viewer`. If you have only used `hub run`, there is nothing to uninstall, and you can delete this file yourself. Its token no longer counts.
 
 **The history stays.** If you do not need it, delete `hub.db`, `hub.db-wal`, `hub.db-shm` and `hub.lock` in the data folder afterwards, and `hub.log` and `hub.old.log` in the log folder. Never delete these files while a hub is running.
 
@@ -746,7 +772,7 @@ python3 -B scripts/check_npm_licenses.py
 node scripts/check_snapshot_schema.cjs
 ```
 
-The Python tests cover the observer and offline comparison tools using synthetic captures, the check of the background agent using invented logs, and the check of a run of 24 hours using invented databases. The blocked-source check reads every file Git tracks, and every new file it does not ignore, and looks for known private-backend, stored-credential, browser-session and terminal-scraping references. It leaves out only itself and its own test. The schema check validates a native snapshot, two example snapshots and the synthetic captures, and it makes sure that the schema refuses broken ones. It also checks the example answer of the hub against [docs/openapi.json](docs/openapi.json). It runs the debug binary, so build first. On the hosted Mac it also requires measured CPU usage, physical RAM and swap, and a reading for RAM used. Windows CI also checks the declarations of Windows calls against the installed x64 Windows SDK, runs WDDM enumeration, checks the reason on a PC without energy meters, compares [the list of programs](#programs-on-windows) with documented calls and [checks live PDH timestamps](docs/m1-accuracy.md#windows-pdh-timestamps) against the CLI process lifetime. That timing test requires measured CPU usage and checks GPU readings when available. Enumeration can succeed without exposing an eligible GPU.
+The Python tests cover the observer and offline comparison tools using synthetic captures, the check of the background agent using invented logs, and the check of a run of 24 hours using invented databases. The blocked-source check reads every file Git tracks, and every new file it does not ignore, and looks for known private-backend, stored-credential, browser-session and terminal-scraping references. It leaves out only itself and its own test. The schema check validates a native snapshot, two example snapshots and the synthetic captures, and it makes sure that the schema refuses broken ones. It also checks the example answers of the hub against [docs/openapi.json](docs/openapi.json). It runs the debug binary, so build first. On the hosted Mac it also requires measured CPU usage, physical RAM and swap, and a reading for RAM used. Windows CI also checks the declarations of Windows calls against the installed x64 Windows SDK, runs WDDM enumeration, checks the reason on a PC without energy meters, compares [the list of programs](#programs-on-windows) with documented calls and [checks live PDH timestamps](docs/m1-accuracy.md#windows-pdh-timestamps) against the CLI process lifetime. That timing test requires measured CPU usage and checks GPU readings when available. Enumeration can succeed without exposing an eligible GPU.
 
 **The source of the hub’s page is in `web/`,** built with Svelte. `npm run build` writes `page.html`, `page.js` and `page.css` into `crates/hub/src/server`, and `web/src/api.d.ts` from [docs/openapi.json](docs/openapi.json). These files are in Git, so `cargo build` needs no Node. After a change in `web/` or in `docs/openapi.json`, build the page first, because the tests and the hub use these files, and commit them too. CI builds them again on all three systems and compares them. The browser tests try the page in WebKit, also in the size of a phone, and in Chromium. On Windows, CI tries its layout in the installed Edge. A small server gives most of them invented answers. The others start a real hub of this build, so run `cargo build` before them. On Linux they are skipped, because there is no hub yet. Each of these hubs has a home folder of its own, listens only on `127.0.0.1` with a random port, and gets the readings of two invented machines. No test needs a network. In CI these tests run on macOS. `node tests/picture.ts` in `web/` takes [the picture of the page](#t3th3r) again from invented readings. Run it after a change of the look.
 
@@ -757,6 +783,8 @@ A Rust test compares `docs/openapi.json` with the code. After a change of the in
 ```sh
 UPDATE_OPENAPI=1 cargo test --offline --locked -p t3th3r-hub --lib openapi
 ```
+
+**The page and the terminal say the same,** but one is TypeScript and the other is Rust. `crates/proto/tests/fixtures/shown.json` has the cases, and a test of each side reads them. If you change such a text or number, change both sides and this file.
 
 CI also checks the license and the source of every Rust dependency against [deny.toml](deny.toml), and `check_npm_licenses.py` does the same for every npm package in the lock files. It also compares the licenses there with those of the installed packages. Those are only tools for the build and the tests. The page itself has code of two of them, Svelte and its helper `esm-env`. Both have the MIT license, and `page.js` begins with the two texts.
 
@@ -790,7 +818,7 @@ On Windows, run `py -3.12 -B scripts/capture_m1_accuracy.py --gpu-temperature` s
 
 ## What’s next
 
-M1, the agent for one machine, is finished, and work on M2, a hub with one dashboard for several machines, has started. The agent can already run in the background. It prints snapshot format 2 and can send it to a hub. The types of that format are in `crates/proto`. The hub is in `crates/hub`. It can pair machines, store what they send, and give the newest readings, the programs that use the most, alerts, the energy of today, the price of electricity and the history to a paired browser as JSON. Its page shows the newest readings of each machine, their last 5 minutes as a graph, the sums with their cost, the alerts, the programs that use the most, and where each reading comes from and how old it is. Next comes a view for the terminal.
+M1, the agent for one machine, is finished, and work on M2, a hub with one dashboard for several machines, has started. The agent can already run in the background. It prints snapshot format 2 and can send it to a hub. The types of that format are in `crates/proto`. The hub is in `crates/hub`. It can pair machines, store what they send, and give the newest readings, the programs that use the most, alerts, the energy of today, the price of electricity and the history to a paired browser as JSON. Its page shows the newest readings of each machine, their last 5 minutes as a graph, the sums with their cost, the alerts, the programs that use the most, and where each reading comes from and how old it is. A terminal shows the state [in one line](#in-the-terminal). Next comes a live view there.
 
 Linux collectors and adapters for oMLX, LM Studio, llama.cpp, Ollama and vLLM follow. Other planned work includes optional local inference routing, vendor API spending and estimates of the electricity cost per million tokens where measured power and throughput are available. The standalone agent has no provider or account integration. Planned subscription readings would use documented Claude Code and Codex interfaces. A versioned API for optional consumers is planned for M5.
 

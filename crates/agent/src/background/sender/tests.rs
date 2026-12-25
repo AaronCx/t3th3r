@@ -1263,6 +1263,7 @@ fn the_real_hub_stores_the_buckets_of_the_sender() {
             listen,
             || 0,
             move |text| drop(line.send(text.to_string())),
+            |_, _| (),
         )
     });
     let next_line = || lines.recv_timeout(Duration::from_secs(20)).unwrap();

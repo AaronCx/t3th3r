@@ -63,7 +63,16 @@ impl Connection {
     /// Connects, and sends nothing. The connection must leave from an address that `is_own`
     /// accepts, so that a token cannot go into another network.
     pub fn open(hub: SocketAddrV4, is_own: impl Fn(Ipv4Addr) -> bool) -> Result<Self, Failure> {
-        let stream = TcpStream::connect_timeout(&hub.into(), CONNECT);
+        Self::open_within(hub, is_own, CONNECT)
+    }
+
+    /// The same with another time to connect.
+    pub fn open_within(
+        hub: SocketAddrV4,
+        is_own: impl Fn(Ipv4Addr) -> bool,
+        limit: Duration,
+    ) -> Result<Self, Failure> {
+        let stream = TcpStream::connect_timeout(&hub.into(), limit);
         let stream = stream.map_err(|_| Failure::NoConnection)?;
         let failed = |_| Failure::NoConnection;
         stream.set_nodelay(true).map_err(failed)?;
@@ -88,17 +97,38 @@ impl Connection {
             "POST {path} HTTP/1.1\r\nHost: {hub}\r\nContent-Type: application/json\r\n\
              {token}Content-Length: {length}\r\n\r\n"
         );
-        let mut hub = Timed {
-            stream: &self.stream,
-            end: Instant::now() + self.limit,
-        };
+        let mut hub = self.within(self.limit);
         // The head and the beginning of the body go out together.
         let (first, rest) = body.split_at(length.min(PIECE.saturating_sub(head.len())));
         hub.write_all(&[head.as_bytes(), first].concat())?;
         for piece in rest.chunks(PIECE) {
             hub.write_all(piece)?;
         }
-        read_reply(hub)
+        read_reply(hub, MAX_BODY)
+    }
+
+    /// Asks for something with a limit of its own for the time and for the bytes of the body.
+    pub fn get(
+        &mut self,
+        path: &str,
+        token: &str,
+        most: usize,
+        limit: Duration,
+    ) -> Result<Reply, Failure> {
+        let head = format!(
+            "GET {path} HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {token}\r\n\r\n",
+            self.hub
+        );
+        let mut hub = self.within(limit);
+        hub.write_all(head.as_bytes())?;
+        read_reply(hub, most)
+    }
+
+    fn within(&self, limit: Duration) -> Timed<'_> {
+        Timed {
+            stream: &self.stream,
+            end: Instant::now() + limit,
+        }
     }
 }
 
@@ -147,7 +177,8 @@ impl From<io::Error> for Failure {
     }
 }
 
-fn read_reply(mut hub: impl Read) -> Result<Reply, Failure> {
+/// `most` is the limit for the bytes of the body.
+fn read_reply(mut hub: impl Read, most: usize) -> Result<Reply, Failure> {
     let mut bytes = Vec::new();
     let mut read_more = |bytes: &mut Vec<u8>| -> Result<(), Failure> {
         let mut piece = [0; 4 * 1024];
@@ -160,7 +191,7 @@ fn read_reply(mut hub: impl Read) -> Result<Reply, Failure> {
         }
     };
     let (status, head, length) = loop {
-        if let Some(found) = read_head(&bytes)? {
+        if let Some(found) = read_head(&bytes, most)? {
             break found;
         }
         read_more(&mut bytes)?;
@@ -177,7 +208,7 @@ fn read_reply(mut hub: impl Read) -> Result<Reply, Failure> {
 }
 
 /// The status, the length of the head and the length of the body. None if there is more to come.
-fn read_head(bytes: &[u8]) -> Result<Option<(u16, usize, usize)>, Failure> {
+fn read_head(bytes: &[u8], most: usize) -> Result<Option<(u16, usize, usize)>, Failure> {
     let mut headers = [httparse::EMPTY_HEADER; 32];
     let mut head = httparse::Response::new(&mut headers);
     let parsed = head.parse(bytes).map_err(|_| Failure::BadReply)?;
@@ -203,15 +234,15 @@ fn read_head(bytes: &[u8]) -> Result<Option<(u16, usize, usize)>, Failure> {
     ) else {
         return Err(Failure::BadReply);
     };
-    let length = length_of(length.value).ok_or(Failure::BadReply)?;
+    let length = length_of(length.value, most).ok_or(Failure::BadReply)?;
     Ok(Some((status, end, length)))
 }
 
-fn length_of(text: &[u8]) -> Option<usize> {
+fn length_of(text: &[u8], most: usize) -> Option<usize> {
     // `parse` alone would also take a plus sign.
     let digits = text.iter().all(u8::is_ascii_digit);
     let length = str::from_utf8(text).ok()?.parse().ok()?;
-    (digits && length <= MAX_BODY).then_some(length)
+    (digits && length <= most).then_some(length)
 }
 
 #[cfg(test)]
@@ -325,7 +356,8 @@ pub mod tests {
         let mut lengths = head
             .lines()
             .filter_map(|line| line.strip_prefix("Content-Length: "));
-        let mut body = vec![0; lengths.next().unwrap().parse().unwrap()];
+        // A question has no body.
+        let mut body = vec![0; lengths.next().map_or(0, |length| length.parse().unwrap())];
         stream.read_exact(&mut body).ok()?;
         Some((head, body))
     }
@@ -377,6 +409,34 @@ pub mod tests {
     }
 
     #[test]
+    fn a_question_has_its_own_limits() {
+        let full = "x".repeat(MAX_BODY + 1);
+        let long = answer(200, &full);
+        let hub = FakeHub::start(move |request| match &*request.head {
+            head if head.starts_with("GET /silence ") => Answer::Silence,
+            _ => Answer::Bytes(long.clone()),
+        });
+        let mut connection = open(hub.address, LOCAL, LONG).ok().unwrap();
+        let mut get = |path, most, limit| {
+            let reply = connection.get(path, "invented", most, limit);
+            reply.map(|reply| (reply.status, reply.body.len()))
+        };
+        assert_eq!(get("/v1/x", full.len(), LONG), Ok((200, full.len())));
+        let head = "GET /v1/x HTTP/1.1\r\nHost: 127.0.0.1:PORT\r\n\
+                    Authorization: Bearer invented\r\n\r\n";
+        let head = head.replace("PORT", &hub.address.port().to_string());
+        assert_eq!(hub.requests()[0].head, head);
+        assert_eq!(get("/v1/x", MAX_BODY, LONG), Err(Failure::BadReply));
+
+        let mut connection = open(hub.address, LOCAL, LONG).ok().unwrap();
+        let short = Duration::from_millis(100);
+        let start = Instant::now();
+        let silent = connection.get("/silence", "invented", 1, short);
+        assert_eq!(silent.err(), Some(Failure::Timeout));
+        assert!(start.elapsed() < LONG);
+    }
+
+    #[test]
     fn a_connection_from_another_address_sends_nothing() {
         let (listener, address) = listen();
         let opened = Connection::open(address, |own| own != LOCAL);
@@ -391,6 +451,7 @@ pub mod tests {
         let hub = FakeHub::start(|_| Answer::Silence);
         let connection = Connection::open(hub.address, |_| true).ok().unwrap();
         assert_eq!(connection.limit, Duration::from_secs(10));
+        assert_eq!((CONNECT, MAX_BODY), (Duration::from_secs(5), 64 * 1024));
         assert!(connection.stream.nodelay().unwrap());
     }
 

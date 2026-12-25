@@ -163,9 +163,10 @@ for (const [name, type] of Object.entries($defs)) {
 const answers = new Ajv2020({ strict: true, allowUnionTypes: true, formats });
 const [validDevices, validDevice, validHistory] = ["Devices", "OneDevice", "History"].map((name) =>
   answers.compile({ $ref: `#/$defs/${name}`, $defs }));
-const [devices, history] = ["devices", "history"].map((name) =>
+const [devices, hard, history] = ["devices", "devices-hard", "history"].map((name) =>
   JSON.parse(readFileSync(join(root, "crates", "hub", "tests", "fixtures", `${name}.json`), "utf8")));
 assert.ok(validDevices(devices), "devices.json does not conform to docs/openapi.json");
+assert.ok(validDevices(hard), "devices-hard.json does not conform to docs/openapi.json");
 for (const device of devices.devices) {
   assert.ok(validDevice({ now_ms: devices.now_ms, device }), "one device does not conform to docs/openapi.json");
 }
@@ -223,7 +224,7 @@ for (const [example, valid, controls] of [
     assert.ok(!valid(candidate), `docs/openapi.json accepts ${label}`);
   }
 }
-process.stdout.write(`docs/openapi.json validated the 2 frozen answers of the hub and ${mistakes.length + mistakesOfHistory.length} negative controls.\n`);
+process.stdout.write(`docs/openapi.json validated the 3 frozen answers of the hub and ${mistakes.length + mistakesOfHistory.length} negative controls.\n`);
 
 const { platform } = native;
 const { machine } = gateMetrics[platform];

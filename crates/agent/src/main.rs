@@ -10,6 +10,8 @@ mod background;
 #[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
 mod net;
 mod sampling;
+#[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
+mod view;
 
 const MAX_SAMPLES: u16 = 3600;
 const USAGE: &str = "Usage: t3th3r agent --once --json [--programs]
@@ -25,6 +27,7 @@ const USAGE: &str = "Usage: t3th3r agent --once --json [--programs]
        t3th3r hub pair --viewer [NAME]
        t3th3r hub revoke NAME
        t3th3r hub price [DOLLARS [--from YYYY-MM-DD]]
+       t3th3r status --line
        t3th3r schema";
 #[cfg(windows)]
 const MARK_USAGE: &str =
@@ -168,7 +171,8 @@ fn report(done: Result<String, String>) -> ExitCode {
     match done.and_then(print) {
         Ok(()) => ExitCode::SUCCESS,
         Err(problem) => {
-            eprintln!("{problem}");
+            // Both outputs can be closed.
+            let _ = writeln!(io::stderr(), "{problem}");
             ExitCode::FAILURE
         }
     }
@@ -336,6 +340,15 @@ fn main() -> ExitCode {
             #[cfg(not(any(target_os = "macos", target_os = "windows")))]
             {
                 drop(command);
+                eprintln!("{NOT_HERE}");
+                return ExitCode::from(2);
+            }
+        }
+        [mode, option] if mode == "status" && option == "--line" => {
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            return report(view::status_line());
+            #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+            {
                 eprintln!("{NOT_HERE}");
                 return ExitCode::from(2);
             }

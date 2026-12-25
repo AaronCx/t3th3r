@@ -10,6 +10,7 @@ use std::mem;
 use std::net::{Ipv4Addr, SocketAddrV4, TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+use std::sync::mpsc::channel;
 use std::sync::{Arc, Barrier, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -63,6 +64,8 @@ struct Hub {
     lines: Arc<Mutex<Vec<String>>>,
     stop: Option<(oneshot::Sender<()>, JoinHandle<()>)>,
     folder: Folder,
+    /// The first address and the token for this computer.
+    own: (SocketAddrV4, String),
 }
 
 impl Hub {
@@ -78,13 +81,22 @@ impl Hub {
             let lines = lines.clone();
             move |line: &str| lines.lock().unwrap().push(line.to_string())
         };
+        let (give, own) = channel();
+        let viewer = {
+            let lines = lines.clone();
+            move |address, token: &str| {
+                // The first line of the log comes before the first answer, so nobody has one yet.
+                assert_eq!(*lines.lock().unwrap(), [""; 0]);
+                give.send((address, token.to_string())).unwrap();
+            }
+        };
         let (stop, stopped) = oneshot::channel();
         let start = Instant::now();
         let boot_ms = move || start.elapsed().as_millis() as u64;
         let thread = thread::spawn(move || {
             let mut runtime = tokio::runtime::Builder::new_current_thread();
             let runtime = runtime.enable_all().build().unwrap();
-            runtime.spawn(serve(db, listen, boot_ms, log));
+            runtime.spawn(serve(db, listen, boot_ms, log, viewer));
             let _ = runtime.block_on(stopped);
         });
         let mut hub = Self {
@@ -92,6 +104,7 @@ impl Hub {
             lines,
             stop: Some((stop, thread)),
             folder,
+            own: own.recv().unwrap(),
         };
         hub.port = eventually(|| {
             let lines = hub.lines();
@@ -1008,6 +1021,8 @@ fn a_busy_database_stops_nobody_else() {
         assert_eq!(hub.ask("GET /\nHost: HOST", b"").status, 200);
         thread::sleep(Duration::from_millis(20));
     }
+    // A terminal on this computer asks with the token of the hub.
+    assert_eq!(hub.devices(&bearer(&hub.own.1)).status, 200);
     // The hub waits 5 seconds for the database, so the answers above came during that time.
     db.execute_batch("ROLLBACK").unwrap();
     assert_eq!(agent.reply().unwrap().status, 200);
@@ -1243,6 +1258,77 @@ fn only_a_browser_that_is_paired_can_read() {
     assert_eq!(client.reply().unwrap().error(), "401 unauthorized");
     check("revoked", &cookie(&token));
     check("revoked", &bearer(&token));
+}
+
+#[test]
+fn the_token_of_the_hub_only_reads() {
+    let hub = Hub::start("own token");
+    let (address, own) = &hub.own;
+    assert_eq!(*address, SocketAddrV4::new(Ipv4Addr::LOCALHOST, hub.port));
+    assert!(own.len() == 64 && own.bytes().all(|digit| digit.is_ascii_hexdigit()));
+    hub.token(FIRST, "First");
+    let browser = hub.viewer("Browser");
+    let get = |path: &str, headers: &str| {
+        let reply = hub.ask(&format!("GET {path}\nHost: HOST\n{headers}"), b"");
+        assert!(!reply.head.iter().any(|line| line.starts_with("set-cookie")));
+        reply.status
+    };
+    let past = format!("/history?device={FIRST}&metric=cpu_usage&range=5m");
+    let one = format!("/devices/{FIRST}");
+    let wrong = "0".repeat(64);
+    for path in BOTH {
+        for rest in ["/devices", &one, &past] {
+            let path = format!("{path}{rest}");
+            for (headers, expected) in [
+                (bearer(own), 200),
+                // The header wins over the cookie.
+                (format!("{}\n{}", cookie(&browser), bearer(own)), 200),
+                (format!("{}\n{}", cookie(&wrong), bearer(own)), 200),
+                (format!("{}\n{}", cookie(own), bearer(&wrong)), 401),
+                (cookie(own), 401),
+                (bearer(&own[1..]), 401),
+                (format!("{0}\n{0}", bearer(own)), 401),
+            ] {
+                assert_eq!(get(&path, &headers), expected, "{path}");
+            }
+        }
+        assert_eq!(get(&format!("{path}/stream"), &bearer(own)), 401);
+    }
+
+    // It is no code and no token of a machine, and the hub has no path to change something else.
+    assert_eq!(hub.ingest(own, EXAMPLE).error(), "401 unauthorized");
+    let request = pair_request(own, SECOND, "Second");
+    for (line, body, expected) in [
+        (PAIR, &*request, "403 wrong_code"),
+        (PAIR_VIEWER, &request, "403 wrong_code"),
+        ("POST /v1/devices\nHost: HOST", b"", "405 wrong_method"),
+        ("POST /v1/revoke\nHost: HOST", b"", "404 not_found"),
+        ("POST /v1/price\nHost: HOST", b"", "404 not_found"),
+        (
+            &format!("DELETE /v1{one}\nHost: HOST"),
+            b"",
+            "405 wrong_method",
+        ),
+    ] {
+        let reply = hub.ask(&format!("{line}\n{}", bearer(own)), body);
+        assert_eq!(reply.error(), expected, "{line}");
+    }
+    // It is only in the memory of the hub, and there only its hash.
+    let roles = hub.rows("SELECT role FROM credentials ORDER BY role");
+    assert_eq!(roles, ["machine", "viewer"]);
+    assert!(!hub.lines().join("\n").contains(&**own));
+}
+
+#[test]
+fn the_token_of_the_hub_ends_with_the_hub() {
+    let mut hub = Hub::start("own token, again");
+    let folder = mem::replace(&mut hub.folder, Folder(PathBuf::new()));
+    let old = hub.own.1.clone();
+    drop(hub);
+    let local = SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0);
+    let hub = Hub::serve(folder, Listen::Only(vec![local]));
+    assert_eq!(hub.devices(&bearer(&old)).error(), "401 unauthorized");
+    assert_eq!(hub.devices(&bearer(&hub.own.1)).status, 200);
 }
 
 #[test]
@@ -2006,7 +2092,7 @@ fn an_address_that_nobody_can_use_ends_the_start() {
     let folder = Folder::new("start");
     let run = |listen| {
         let db = open_and_migrate(&folder.0.join("hub.db")).unwrap();
-        run(db, listen, || 0, |line| panic!("{line}"))
+        run(db, listen, || 0, |line| panic!("{line}"), |_, _| panic!())
     };
     let taken = SocketAddrV4::new(Ipv4Addr::LOCALHOST, port);
     let tailscale = Box::new(Vec::new);

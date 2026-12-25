@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 /// Every name contains the role, so that one role can be replaced or removed without the other.
 pub struct Files {
     pub program: PathBuf,
-    /// The folder of the next six.
+    /// The folder of the next seven.
     pub data: PathBuf,
     pub lock: PathBuf,
     /// Only the hub has one.
@@ -20,6 +20,8 @@ pub struct Files {
     pub node: PathBuf,
     /// Where the hub is, and the token for it.
     pub token: PathBuf,
+    /// The same for the terminal on the computer of the hub. Only a hub has one, and it is new at each start.
+    pub viewer: PathBuf,
     pub log: PathBuf,
     /// The name of the job: its label on a Mac, its task on Windows.
     pub job: String,
@@ -53,6 +55,7 @@ impl Files {
             no_programs: data.join(format!("{role}.no-programs")),
             node: data.join(format!("{role}.node")),
             token: data.join(format!("{role}.token")),
+            viewer: data.join(format!("{role}.viewer")),
             log: logs.join(format!("{role}.log")),
             data,
             job,
@@ -217,6 +220,7 @@ pub mod tests {
                 &files.no_programs,
                 &files.node,
                 &files.token,
+                &files.viewer,
                 &files.log,
                 &files.job_file,
             ];
@@ -232,6 +236,7 @@ pub mod tests {
                         "T3TH3R/ROLE.no-programs",
                         "T3TH3R/ROLE.node",
                         "T3TH3R/ROLE.token",
+                        "T3TH3R/ROLE.viewer",
                         "T3TH3R/logs/ROLE.log",
                         "T3TH3R/ROLE.xml",
                     ],
@@ -248,6 +253,7 @@ pub mod tests {
                         "Library/Application Support/T3TH3R/ROLE.no-programs",
                         "Library/Application Support/T3TH3R/ROLE.node",
                         "Library/Application Support/T3TH3R/ROLE.token",
+                        "Library/Application Support/T3TH3R/ROLE.viewer",
                         "Library/Logs/T3TH3R/ROLE.log",
                         "Library/LaunchAgents/t3th3r.ROLE.plist",
                     ],

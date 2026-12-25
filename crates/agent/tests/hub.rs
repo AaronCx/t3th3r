@@ -242,8 +242,18 @@ fn ask_for_all(port: u16, first: &str, token: &str, body: &str) -> (String, Stri
 
 /// Sends the example as another run, so that its six buckets are new.
 fn ingest(port: u16, token: &str, run: u32) -> (u16, String) {
+    ingest_later(port, token, run, Duration::ZERO)
+}
+
+/// The same from a machine whose clock has gone on. With an old clock its newest sample would be old.
+fn ingest_later(port: u16, token: &str, run: u32, by: Duration) -> (u16, String) {
     let body = EXAMPLE.replace(&format!("{:032}", 1), &format!("{run:032}"));
-    ask(port, "POST /v1/ingest", token, &body)
+    let mut body: Value = serde_json::from_str(&body).unwrap();
+    for clock in ["/sent_boot_ms", "/live/boot_ms"] {
+        let clock = body.pointer_mut(clock).unwrap();
+        *clock = json!(clock.as_u64().unwrap() + by.as_millis() as u64);
+    }
+    ask(port, "POST /v1/ingest", token, &body.to_string())
 }
 
 fn stored() -> (u16, String) {
@@ -407,17 +417,91 @@ fn the_commands_work_while_the_hub_stores() {
 
     let log = home.log().join("\n");
     assert!(log.ends_with("\npaired"), "{log}");
-    for secret in [&first, &second, &code, "Mac", "PC", "127.0.0.1", "http"] {
+    let own = fs::read_to_string(home.data("hub.viewer")).unwrap();
+    let own = own.lines().nth(2).unwrap();
+    for secret in [
+        &first,
+        &second,
+        own,
+        &code,
+        "Mac",
+        "PC",
+        "127.0.0.1",
+        "http",
+    ] {
         assert!(!log.contains(secret), "{secret}");
     }
     assert_eq!(fs::metadata(home.data("hub.lock")).unwrap().len(), 0);
     #[cfg(unix)]
-    for file in ["hub.db", "hub.db-wal", "hub.db-shm", "hub.lock"] {
+    for file in [
+        "hub.db",
+        "hub.db-wal",
+        "hub.db-shm",
+        "hub.lock",
+        "hub.viewer",
+    ] {
         use std::os::unix::fs::PermissionsExt;
         let mode = fs::metadata(home.data(file)).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600, "{file}");
     }
     drop(hub);
+}
+
+#[test]
+fn a_terminal_shows_the_fleet_in_one_line() {
+    let home = Home::new("line");
+    let status = || home.command_of("status", &["--line"]);
+    // Without the codes for the colors.
+    let line = || {
+        let (code, text, problem) = said(&mut status());
+        assert_eq!((code, &*problem), (0, ""));
+        let parts = text.split('\u{1b}');
+        let parts = parts.map(|part| part.split_once('m').map_or(part, |(_, text)| text));
+        parts.collect::<String>()
+    };
+    // The command waits for less than a second, and a slow computer can need longer for an answer.
+    let shows = |expected: &str| eventually(|| (line() == format!("{expected}\n")).then_some(()));
+    assert_eq!(line(), "No hub on this computer\n");
+    assert_eq!(fs::read_dir(&home.0).unwrap().count(), 0);
+
+    let mut hub = home.start("first", LOCAL);
+    let port = home.port(1);
+    shows("No machine yet");
+    let token = home.token(port, 1, "Desk\u{202e} (2)");
+    shows("◐ Desk (2) waiting");
+    let (mut run, start) = (0, Instant::now());
+    eventually(|| {
+        run += 1;
+        assert_eq!(ingest_later(port, &token, run, start.elapsed()), stored());
+        (line() == "● 1 of 1 online\n").then_some(())
+    });
+
+    // Nobody reads the text.
+    for with_problem in [false, true] {
+        let (reader, writer) = std::io::pipe().unwrap();
+        let mut command = status();
+        if with_problem {
+            command.stderr(writer.try_clone().unwrap());
+        }
+        command.stdout(writer);
+        drop(reader);
+        let (code, _, problem) = said(&mut command);
+        let expected = if with_problem {
+            ""
+        } else {
+            "Could not write output.\n"
+        };
+        assert_eq!((code, &*problem), (1, expected));
+    }
+
+    hub.kill();
+    // Windows can need a moment to give back the lock.
+    shows("▲ Hub not running");
+    // Its file is still the old one, until the new hub has written its own.
+    let _hub = home.start("second", LOCAL);
+    home.port(2);
+    shows("◐ Desk (2) waiting");
+    assert_eq!(home.log().len(), 5);
 }
 
 /// Uses the code of a browser. Gives its name and its token.

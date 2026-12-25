@@ -11,7 +11,7 @@ mod stream;
 use crate::database::{delete_old, reader, set_port, shorten_log};
 use crate::fleet::{Fleet, Now, known};
 use crate::history::energy::{Day, Today, add_up};
-use crate::pairing::{Hash, viewers};
+use crate::pairing::{Hash, hash, new_token, viewers};
 use crate::price;
 use connection::Line;
 use hyper::server::conn::http1;
@@ -25,7 +25,7 @@ use std::convert::Infallible;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddrV4};
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 use std::time::{Duration, Instant};
 use stream::Streams;
 use t3th3r_proto::api::Devices;
@@ -56,19 +56,22 @@ pub enum StartError {
 }
 
 /// Runs the hub until the process ends. The caller holds the lock of the hub. `boot_ms` is the time
-/// since the computer started, with sleep, and `log` gets every line without its time.
+/// since the computer started, with sleep, and `log` gets every line without its time. `viewer` gets the first
+/// address of the hub and a new token, once and before the first answer. Whoever has this token can read, but
+/// only from an address of the hub itself.
 pub fn run(
     db: Connection,
     listen: Listen,
     boot_ms: impl Fn() -> u64 + Send + Sync + 'static,
     log: impl Fn(&str) + Send + Sync + 'static,
+    viewer: impl FnOnce(SocketAddrV4, &str),
 ) -> Result<Infallible, StartError> {
     // One thread for the network. The calls to the database block, so they get their own.
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .map_err(StartError::Network)?;
-    runtime.block_on(serve(db, listen, boot_ms, log))
+    runtime.block_on(serve(db, listen, boot_ms, log, viewer))
 }
 
 /// The same for a caller with its own runtime.
@@ -77,13 +80,19 @@ pub async fn serve(
     listen: Listen,
     boot_ms: impl Fn() -> u64 + Send + Sync + 'static,
     log: impl Fn(&str) + Send + Sync + 'static,
+    viewer: impl FnOnce(SocketAddrV4, &str),
 ) -> Result<Infallible, StartError> {
     let history = reader(&db).map_err(StartError::Database)?;
-    work(Arc::new(Hub::new(db, history, boot_ms, log)), listen).await
+    let hub = Arc::new(Hub::new(db, history, boot_ms, log));
+    work(hub, listen, viewer).await
 }
 
 /// Everything that a hub does.
-async fn work(hub: Arc<Hub>, listen: Listen) -> Result<Infallible, StartError> {
+async fn work(
+    hub: Arc<Hub>,
+    listen: Listen,
+    viewer: impl FnOnce(SocketAddrV4, &str),
+) -> Result<Infallible, StartError> {
     let (fixed, tailscale) = match listen {
         Listen::Standard { port, tailscale } => {
             let local = SocketAddrV4::new(Ipv4Addr::LOCALHOST, port);
@@ -105,6 +114,12 @@ async fn work(hub: Arc<Hub>, listen: Listen) -> Result<Infallible, StartError> {
         .map_err(StartError::Database)?;
     // Before the first connection, so that no sample comes too early.
     hub.look().await;
+    if let Some((address, _)) = open.first() {
+        let token = new_token();
+        // A hub starts only once.
+        let _ = hub.own.set(hash(&token));
+        viewer(*address, &token);
+    }
 
     let (version, pid) = (env!("CARGO_PKG_VERSION"), std::process::id());
     hub.log
@@ -144,6 +159,8 @@ struct Hub {
     db: Arc<tokio::sync::Mutex<Connection>>,
     /// Only for `read`. A long answer must not hold up the agents and the logins.
     history: Arc<tokio::sync::Mutex<Connection>>,
+    /// The hash of the token for this computer. It ends with the hub.
+    own: OnceLock<Hash>,
     /// The browsers that wait for the history or read it now. The requests of one wait here for each
     /// other.
     queues: Mutex<HashMap<Hash, Weak<tokio::sync::Mutex<()>>>>,
@@ -173,6 +190,7 @@ impl Hub {
         Self {
             db: Arc::new(tokio::sync::Mutex::new(db)),
             history: Arc::new(tokio::sync::Mutex::new(history)),
+            own: OnceLock::new(),
             queues: Mutex::default(),
             fleet: Mutex::new(Fleet::new(now)),
             streams: Streams::default(),
@@ -1091,7 +1109,7 @@ mod tests {
             let (hub, clock) = hub_with_desktop().await;
             send(&hub);
             let listen = Listen::Only(vec![SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0)]);
-            let work = tokio::spawn(work(hub.clone(), listen));
+            let work = tokio::spawn(work(hub.clone(), listen, |_, _| ()));
             let start = Instant::now();
             // If this computer is too slow for the clock, the hub only needs longer.
             while state(&hub).1 != ["offline"] {
