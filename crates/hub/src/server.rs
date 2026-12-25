@@ -1,6 +1,7 @@
 //! The hub on the network: its addresses, its connections and its regular work.
 
 mod connection;
+mod gzip;
 mod log;
 #[cfg(test)]
 mod openapi;
@@ -513,7 +514,9 @@ mod tests {
     use crate::database::{TestFile, in_file, in_memory, open};
     use crate::fleet::real;
     use crate::pairing::{Pairing, new_code, new_viewer_code, pair, pair_viewer, revoke};
+    use flate2::write::GzDecoder;
     use std::io::{BufRead, BufReader, Read, Write};
+    use std::mem;
     use std::net::{SocketAddr, TcpStream};
     use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
     use std::sync::mpsc::{Receiver, channel};
@@ -688,6 +691,23 @@ mod tests {
 
         fn stream(&self, viewer: usize) -> TcpStream {
             self.ask(&self.request("GET /v1/stream", &self.viewers[viewer], ""))
+        }
+
+        fn stream_with_gzip(&self, viewer: usize) -> TcpStream {
+            let request = self.request("GET /v1/stream", &self.viewers[viewer], "");
+            self.ask(&request.replacen("Host", "Accept-Encoding: gzip\r\nHost", 1))
+        }
+
+        /// Fewer machines, but with names that gzip can only halve. So an event still has 50 KB, and the
+        /// connection has room for one more while the system takes nothing.
+        fn add_noise(&self) {
+            let noise = "DELETE FROM credentials WHERE node > 50;
+                         UPDATE nodes SET name = hex(randomblob(1000)) WHERE id > 1";
+            self.runtime.block_on(async {
+                let done = self.hub.with_db(move |db| db.execute_batch(noise)).await;
+                done.unwrap();
+                self.hub.look().await;
+            });
         }
 
         /// Waits until the system takes nothing more for any stream. How much it holds is not the same
@@ -1332,6 +1352,71 @@ mod tests {
                 }
                 assert!(gap > 200, "{gap}");
             }
+        });
+    }
+
+    /// The text in the next piece of a stream with gzip. None at its end.
+    fn next_text(client: &mut impl BufRead, gzip: &mut GzDecoder<Vec<u8>>) -> Option<String> {
+        let mut size = String::new();
+        client.read_line(&mut size).unwrap();
+        let size = usize::from_str_radix(size.trim(), 16).unwrap();
+        let mut piece = vec![0; size + 2];
+        client.read_exact(&mut piece).unwrap();
+        gzip.write_all(&piece[..size]).unwrap();
+        gzip.flush().unwrap();
+        let text = String::from_utf8(mem::take(gzip.get_mut())).unwrap();
+        (size > 0).then_some(text)
+    }
+
+    #[test]
+    fn a_slow_reader_of_gzip_can_go_on() {
+        const HOUR: Duration = Duration::from_secs(3_600);
+        Network::run(HOUR, |network| {
+            network.add_noise();
+            let mut client = BufReader::new(network.stream_with_gzip(0));
+            network.wait_until_full();
+            let now = unix_ms();
+            let mut line = String::new();
+            while line != "\r\n" {
+                line.clear();
+                client.read_line(&mut line).unwrap();
+            }
+            let mut gzip = GzDecoder::new(Vec::new());
+            let mut next = || next_text(&mut client, &mut gzip);
+            assert_eq!(next().unwrap(), "retry: 1000\n\n");
+            // It gets all that the hub has sent, and then a new one. The hub has left out those between.
+            let (mut last, mut gap) = (None, 0);
+            while last.is_none_or(|last| last < now) {
+                let event = next().unwrap();
+                let state = event.strip_prefix("data: ").expect("one event");
+                let state: serde_json::Value = serde_json::from_str(state).unwrap();
+                let at = state["now_ms"].as_u64().unwrap();
+                gap = gap.max(at - last.unwrap_or(at));
+                last = Some(at);
+            }
+            assert!(gap > 200, "{gap}");
+            // The end has a sum over all that went into the encoder, so nothing is missing before it.
+            let _more: Vec<_> = (0..4).map(|_| network.stream(0)).collect();
+            while next().is_some() {}
+            gzip.try_finish().unwrap();
+        });
+    }
+
+    #[test]
+    fn a_silent_reader_of_gzip_is_cut_off_and_holds_up_nobody() {
+        const PATIENCE: Duration = Duration::from_millis(500);
+        Network::run(PATIENCE, |network| {
+            network.add_noise();
+            let start = Instant::now();
+            let silent = network.stream_with_gzip(0);
+            while is_open(&silent) {
+                let sent = Instant::now();
+                network.ingest();
+                assert!(sent.elapsed() < Duration::from_secs(1));
+                // How much the system holds is not the same everywhere.
+                assert!(start.elapsed() < Duration::from_secs(20));
+            }
+            assert!(start.elapsed() > PATIENCE);
         });
     }
 

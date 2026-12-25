@@ -2,6 +2,7 @@
 
 use super::Hub;
 use super::connection::Line;
+use super::gzip::Gzip;
 use crate::pairing::Hash;
 use axum::body::{Bytes, HttpBody};
 use hyper::body::Frame;
@@ -95,12 +96,20 @@ pub struct Events {
     hub: Arc<Hub>,
     open: Arc<Open>,
     seconds: Interval,
+    /// Only for a reader that takes it, and until the end of its data.
+    gzip: Option<Gzip>,
     is_new: bool,
     is_over: bool,
 }
 
 impl Events {
-    pub fn new(hub: Arc<Hub>, viewer: Hash, address: IpAddr, line: Arc<Line>) -> Self {
+    pub fn new(
+        hub: Arc<Hub>,
+        viewer: Hash,
+        address: IpAddr,
+        line: Arc<Line>,
+        gzip: Option<Gzip>,
+    ) -> Self {
         let open = Arc::new(Open {
             viewer,
             address,
@@ -114,6 +123,7 @@ impl Events {
             hub,
             open,
             seconds,
+            gzip,
             is_new: true,
             is_over: false,
         }
@@ -128,22 +138,22 @@ impl HttpBody for Events {
         mut self: Pin<&mut Self>,
         context: &mut Context,
     ) -> Poll<Option<Result<Frame<Bytes>, Infallible>>> {
-        let send = |text: String| Poll::Ready(Some(Ok(Frame::data(text.into()))));
         // Nobody asks for the body of an answer to HEAD, so that one never becomes a stream.
         if mem::take(&mut self.is_new) {
             self.hub.streams.add(self.open.clone());
             // How long a browser waits before it connects again, in milliseconds.
-            return send("retry: 1000\n\n".into());
+            return self.send("retry: 1000\n\n".into());
         }
         loop {
             if self.is_over {
-                return Poll::Ready(None);
+                let end = self.gzip.take().map(Gzip::end);
+                return Poll::Ready(end.map(|end| Ok(Frame::data(end))));
             }
             ready!(self.seconds.poll_tick(context));
             if self.open.is_replaced() {
                 self.is_over = true;
                 let error = "too_many_streams".into();
-                return send(format!(
+                return self.send(format!(
                     "event: closed\ndata: {}\n\n",
                     json(&Problem { error })
                 ));
@@ -157,8 +167,21 @@ impl HttpBody for Events {
                 continue;
             };
             // JSON has no line break in it, also if a text has one.
-            return send(format!("data: {}\n\n", json(&state)));
+            return self.send(format!("data: {}\n\n", json(&state)));
         }
+    }
+}
+
+type Sent = Poll<Option<Result<Frame<Bytes>, Infallible>>>;
+
+impl Events {
+    /// Nothing decides after this whether the text goes out.
+    fn send(&mut self, text: String) -> Sent {
+        let bytes = match &mut self.gzip {
+            Some(gzip) => gzip.add(&text),
+            None => text.into(),
+        };
+        Poll::Ready(Some(Ok(Frame::data(bytes))))
     }
 }
 
@@ -171,8 +194,10 @@ mod tests {
     use super::*;
     use crate::database::in_memory;
     use crate::fleet::{Fleet, Known};
+    use flate2::write::GzDecoder;
     use serde_json::Value;
     use std::future::{pending, poll_fn};
+    use std::io::Write;
     use std::sync::atomic::AtomicU64;
     use std::thread;
     use std::time::Duration;
@@ -212,14 +237,19 @@ mod tests {
 
         /// A new stream. Its connection does nothing until somebody ends it.
         fn open(&self, viewer: u8, address: u8) -> Events {
+            let mut events = self.begin(viewer, address, None);
+            let first = self.next(&mut events);
+            assert_eq!(first, Some(Some("retry: 1000\n\n".into())));
+            events
+        }
+
+        /// The same before its first line.
+        fn begin(&self, viewer: u8, address: u8, gzip: Option<Gzip>) -> Events {
             let _inside = self.runtime.enter();
             let line = Arc::new(Line::default());
             line.set_task(tokio::spawn(pending::<()>()).abort_handle());
             let address = IpAddr::from([100, 64, 0, address]);
-            let mut events = Events::new(self.hub.clone(), [viewer; 32], address, line);
-            let first = self.next(&mut events);
-            assert_eq!(first, Some(Some("retry: 1000\n\n".into())));
-            events
+            Events::new(self.hub.clone(), [viewer; 32], address, line, gzip)
         }
 
         /// The reader has left.
@@ -230,11 +260,15 @@ mod tests {
 
         /// What comes within ten steps. The outer None means nothing.
         fn next(&self, events: &mut Events) -> Option<Option<String>> {
+            let bytes = self.next_bytes(events)?;
+            Some(bytes.map(|bytes| String::from_utf8(bytes.into()).unwrap()))
+        }
+
+        fn next_bytes(&self, events: &mut Events) -> Option<Option<Bytes>> {
             let frame = poll_fn(|context| Pin::new(&mut *events).poll_frame(context));
             let next = async { timeout(10 * STEP, frame).await };
             let frame = self.runtime.block_on(next).ok()?;
-            let data = |frame: Result<Frame<Bytes>, _>| frame.unwrap().into_data().unwrap();
-            Some(frame.map(|frame| String::from_utf8(data(frame).into()).unwrap()))
+            Some(frame.map(|frame| frame.unwrap().into_data().unwrap()))
         }
 
         /// The clock of the hub in the next event.
@@ -359,6 +393,47 @@ mod tests {
         line.set_full(true);
         let _more: Vec<_> = (0..4).map(|_| test.open(1, 1)).collect();
         test.is_closed(&mut events);
+    }
+
+    /// An event that nobody gets must not go into the encoder, because the reader needs all that is in there.
+    #[test]
+    fn a_reader_of_gzip_can_read_each_event_also_after_some_were_left_out() {
+        let test = Test::new();
+        let mut events = test.begin(1, 1, Some(Gzip::new()));
+        let mut reader = GzDecoder::new(Vec::new());
+        let mut next = |events: &mut Events| {
+            let bytes = test.next_bytes(events)??;
+            reader.write_all(&bytes).unwrap();
+            reader.flush().unwrap();
+            let text = String::from_utf8(mem::take(reader.get_mut())).unwrap();
+            Some((text, bytes.len()))
+        };
+        assert_eq!(next(&mut events).unwrap().0, "retry: 1000\n\n");
+        let line = events.open.line.clone();
+        let mut last = 0;
+        for round in 0..4 {
+            let now = unix_ms();
+            for _ in 0..3 {
+                let (event, size) = next(&mut events).unwrap();
+                let json = event.strip_prefix("data: ").expect(&event);
+                let json = json.strip_suffix("\n\n").expect(&event);
+                let state: Value = serde_json::from_str(json).unwrap();
+                let at = state["now_ms"].as_u64().unwrap();
+                assert!(at >= now && at >= last, "{at}");
+                last = at;
+                // The later ones look almost like the ones before.
+                assert!(round == 0 || size * 5 < event.len(), "{size} bytes");
+            }
+            line.set_full(true);
+            assert_eq!(next(&mut events), None);
+            line.set_full(false);
+        }
+        let _more: Vec<_> = (0..4).map(|_| test.open(1, 1)).collect();
+        let closed = "event: closed\ndata: {\"error\":\"too_many_streams\"}\n\n";
+        assert_eq!(next(&mut events).unwrap().0, closed);
+        assert_eq!(next(&mut events).unwrap().0, "");
+        reader.try_finish().expect("the data has its end");
+        assert_eq!(test.next_bytes(&mut events), Some(None));
     }
 
     #[test]

@@ -97,6 +97,10 @@ export interface paths {
          *       more than a few seconds, add it to every age too.
          *     - **If an event has waited more than 10 seconds, end this stream and open a new one.** Nothing waits
          *       in a new one. This also helps after somebody has set one of the two clocks.
+         *     - **With `Accept-Encoding: gzip` the answer is compressed,** and each event still comes at once. But the
+         *       network holds many more of these small events for a reader that stops for a while. On a Mac these
+         *       were 23 minutes of three machines instead of 48 seconds. When it reads again it gets all of them, so
+         *       it needs the rule before this one.
          *     - **One browser can have 4 open streams, and one address 8.** One more ends the oldest one. That one
          *       gets a last event with the name `closed` and a `Problem`, unless its reader is too slow. If more
          *       than two streams of one address have to end within a second, only the last two are sure to get it.
