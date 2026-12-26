@@ -4,23 +4,23 @@
 //! jumps.
 
 use super::card::{DASH, Field, Kind, NONE};
-use super::cells::{Grid, Style, cut, cut_front, ink, width, wrap};
+use super::cells::{BLOCKS, Grid, Style, cut, cut_front, ink, width, wrap};
 use super::colors::*;
 use super::layout::is_wide;
 use super::line::shape;
+use super::past::{self, Past};
 use super::shown::{Machine, Sign};
 use super::words;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Form {
-    /// Everything on lines of its own. Only for one machine, because the numbers of more stand better beside each
-    /// other.
+    /// Everything about one machine, and three large graphs.
     Full,
-    /// Four bars, and the other values beside them or in one line below.
+    /// Four bars, and beside or below them two graphs and the other values.
     Normal,
     /// Bars in pairs, only in a wide window.
     Small,
-    /// All in one frame, only in a narrow window. With five lines each bar has its own, with three they stand in pairs.
+    /// All in one frame with bars in pairs, only in a narrow window. No graphs.
     Short,
     /// One line each.
     List,
@@ -32,6 +32,8 @@ pub struct Plan {
     pub form: Form,
     /// How many lines all machines have together.
     pub rows: usize,
+    /// How many lines are left for the programs, or 0 if that is too few.
+    pub programs: usize,
 }
 
 /// `machines` are those that are shown.
@@ -45,30 +47,39 @@ pub fn plan((columns, rows): (usize, usize), machines: &[Machine]) -> Plan {
     };
     let room = rows - if is_wide { 1 } else { 2 } - sums - 1;
     let count = machines.len();
-    let mut forms = if is_wide {
-        vec![
-            (Form::Full, 11),
-            (Form::Normal, 6 * count),
-            (Form::Small, 4 * count),
-        ]
-    } else {
-        // A PC alone also has room for what is in its watts.
-        let is_pc = matches!(machines, [one] if !one.card.is_mac);
-        vec![
-            (Form::Full, if is_pc { 14 } else { 10 }),
-            (Form::Full, 10),
-            (Form::Normal, 7 * count),
-            (Form::Short, 5 * count + 2),
-            (Form::Short, 3 * count + 2),
-        ]
+    let plan = |form, rows| Plan {
+        sums,
+        form,
+        rows,
+        // The head, one line and the edges.
+        programs: if room - rows >= 5 { room - rows } else { 0 },
     };
-    forms.retain(|(form, _)| *form != Form::Full || count == 1);
-    let has_room = |(_, rows): &(Form, usize)| *rows <= room;
-    let (form, rows) = forms
-        .into_iter()
-        .find(has_room)
-        .unwrap_or((Form::List, room.min(count + 3)));
-    Plan { sums, form, rows }
+    let mut forms = match is_wide {
+        true => vec![(Form::Normal, 6 * count), (Form::Small, 4 * count)],
+        false => vec![(Form::Normal, 9 * count), (Form::Short, 3 * count + 2)],
+    };
+    if count == 1 {
+        // A machine sends ten programs at most, and more room goes to its graphs.
+        let programs = room
+            .saturating_sub(if is_wide { 16 } else { 18 })
+            .clamp(8, 13);
+        if room >= programs + 10 {
+            return plan(Form::Full, room - programs);
+        }
+    } else {
+        forms.push((Form::List, count + 3));
+    }
+    for programs in [8, 5, 0] {
+        let mut forms = forms.iter();
+        if let Some((form, rows)) = forms.find(|(_, rows)| rows + programs <= room) {
+            return plan(*form, *rows);
+        }
+    }
+    // The arrows scroll it, so there are no programs that they could scroll too.
+    Plan {
+        programs: 0,
+        ..plan(Form::List, room.min(count + 3))
+    }
 }
 
 /// How many machines the arrows can scroll away.
@@ -83,6 +94,13 @@ pub fn last_machine(size: (usize, usize), machines: &[Machine]) -> usize {
     }
 }
 
+/// Where the graphs come from.
+pub struct Graphs<'a> {
+    pub past: &'a Past,
+    /// The time of day.
+    pub now_ms: u64,
+}
+
 /// `machines` are those of the `fleet` that are shown.
 pub fn draw(
     grid: &mut Grid,
@@ -91,6 +109,7 @@ pub fn draw(
     fleet: &[Machine],
     machines: &[Machine],
     scrolled: usize,
+    graphs: &Graphs,
 ) {
     match plan.form {
         Form::Short => return draw_short(grid, y, plan.rows, fleet, machines),
@@ -108,10 +127,10 @@ pub fn draw(
         let y = y + index * each;
         draw_frame(grid, y, each, one, fleet, has_cost);
         match plan.form {
-            Form::Full => draw_full(grid, y, each, one),
-            Form::Normal if is_wide => draw_normal(grid, y, one),
-            Form::Normal => draw_narrow(grid, y, one),
-            _ => draw_small(grid, y, one),
+            Form::Full => draw_full(grid, y, each, one, graphs),
+            Form::Normal if is_wide => draw_normal(grid, y, one, graphs),
+            Form::Normal => draw_narrow(grid, y, one, graphs),
+            _ => draw_small(grid, y, one, graphs),
         }
     }
 }
@@ -128,7 +147,7 @@ pub fn name_of(one: &Machine, fleet: &[Machine], room: usize) -> String {
 
 /// Which colors the numbers of a machine have.
 #[derive(Clone, Copy, PartialEq)]
-enum Tone {
+pub enum Tone {
     New,
     /// They are old, or there is none.
     Gray,
@@ -136,7 +155,7 @@ enum Tone {
     Alert,
 }
 
-fn tone(one: &Machine) -> Tone {
+pub fn tone(one: &Machine) -> Tone {
     match one.card.is_silent || one.card.is_old {
         false => Tone::New,
         true if one.has_alert => Tone::Alert,
@@ -199,6 +218,20 @@ fn unit_of(field: &Field) -> String {
 
 /// The frame with the name, the hardware if it is wide, the state, and between them the time since the start or the
 /// cost.
+/// "99.9" and "0.34": the longest number that watts and a cost usually have.
+const LONGEST: usize = 4;
+
+/// How many places its number can still need. What has room is chosen with them, so that nothing comes and goes while
+/// the watts change.
+fn spare(field: &Field) -> usize {
+    match field.kind {
+        Kind::Power | Kind::Cost if field.has_number() => {
+            LONGEST.saturating_sub(width(&field.value))
+        }
+        _ => 0,
+    }
+}
+
 fn draw_frame(
     grid: &mut Grid,
     y: usize,
@@ -240,7 +273,8 @@ fn draw_frame(
         _ => vec![],
     };
     let size: usize = foot.iter().map(|(text, _)| width(text)).sum();
-    if size > 0 && right >= left + size + 2 {
+    let spare = if has_cost { spare(cost) } else { 0 };
+    if size > 0 && right >= left + size + spare + 2 {
         right -= size + 1;
         foot.iter()
             .fold(right, |x, (text, look)| grid.put(x, y, text, *look));
@@ -254,9 +288,103 @@ fn draw_frame(
         [first, _, .., last] => format!("{first}, {last}"),
         _ => String::new(),
     };
-    let has_room = |text: &&str| !text.is_empty() && left + width(text) + 4 <= right;
+    let has_room = |text: &&str| !text.is_empty() && left + width(text) + spare + 4 <= right;
     if let Some(text) = [&*all.join(", "), &short].into_iter().find(has_room) {
         grid.put(left + 1, y, &format!(" {text} "), ink(QUIET));
+    }
+}
+
+/// The place of the graphs of a machine.
+struct Area {
+    x: usize,
+    y: usize,
+    columns: usize,
+    rows: usize,
+    /// The lower edge of the frame, which says how long the graphs are, and its first free place.
+    edge: usize,
+    from: usize,
+}
+
+/// CPU, GPU and with `is_full` the power, as far as there is something. Each has its name before its last line, and there
+/// is never one without the other. `has_gap` is whether the sentence about the last gap stands somewhere already.
+fn draw_graphs(
+    grid: &mut Grid,
+    graphs: &Graphs,
+    one: &Machine,
+    area: Area,
+    is_full: bool,
+    has_gap: bool,
+) {
+    let Some(lines) = graphs.past.of(&one.id) else {
+        return;
+    };
+    let needs_update = one.card.is_silent && one.state.sign == Sign::Look;
+    if needs_update || area.columns < 12 || area.rows == 0 {
+        return;
+    }
+    let highest = past::highest(&lines.kinds[2]);
+    // No computer needs more than "0–9,500 W".
+    let scale = cut(&format!("0–{} W", words::whole(highest)), 10);
+    let label = if is_full { 8.max(width(&scale) + 1) } else { 5 };
+    let places = area.columns - label;
+    let kinds = [
+        ("CPU", CPU, 100.0),
+        ("GPU", GPU, 100.0),
+        ("Power", POWER, highest),
+    ];
+    let shown = if is_full && area.rows > 2 { 3 } else { 2 };
+    let mut all: Vec<_> = lines.kinds.iter().zip(kinds).take(shown).collect();
+    all.retain(|_| !lines.is_refused);
+    let mut all: Vec<_> = all
+        .into_iter()
+        .map(|(pieces, kind)| (past::averages(pieces, graphs.now_ms, places), kind))
+        .filter(|(values, _)| values.iter().any(Option::is_some))
+        .collect();
+    all.truncate(area.rows);
+    let mut y = area.y;
+    for (index, (values, (name, color, highest))) in all.iter().enumerate() {
+        let rows = area.rows / all.len() + usize::from(index < area.rows % all.len());
+        let values: Vec<_> = values
+            .iter()
+            .map(|value| Some((*value)? / highest))
+            .collect();
+        grid.graph(area.x + label, y, rows, &values, *color);
+        y += rows;
+        grid.put(area.x, y - 1, name, ink(*color));
+        if *name == "Power" && rows > 1 {
+            grid.put(area.x, y - 2, &scale, ink(QUIET));
+        }
+    }
+
+    let own = lines.kinds.iter().take(shown);
+    let end = own.filter_map(|pieces| past::newest(pieces)).max();
+    let caption = match end {
+        _ if lines.is_refused => "no graph".into(),
+        Some(end) if !all.is_empty() => past::caption(end, one.seen_ms, graphs.now_ms),
+        _ => return,
+    };
+    // One that leaves a hole is seen.
+    let is_seen = |ms: u64| ms >= past::step_ms(places);
+    let gap = lines.gap(graphs.now_ms);
+    let gap = gap.filter(|(ms, _)| !has_gap && (is_full || !is_seen(*ms)));
+    let texts = match gap {
+        // Only the calm caption can go, and only for one that nobody sees.
+        Some((ms, gap)) if caption == past::LIVE && !is_seen(ms) => {
+            vec![
+                vec![caption, gap.clone()],
+                vec![gap],
+                vec![past::LIVE.into()],
+            ]
+        }
+        Some((_, gap)) if !lines.is_refused => vec![vec![caption.clone(), gap], vec![caption]],
+        _ => vec![vec![caption]],
+    };
+    let left = (area.x + area.columns).saturating_sub(area.from);
+    let size = |texts: &Vec<String>| texts.iter().map(|text| width(text) + 3).sum::<usize>() - 1;
+    if let Some(texts) = texts.iter().find(|texts| size(texts) <= left) {
+        texts.iter().fold(area.x + area.columns, |x, text| {
+            grid.right(x, area.edge, &format!(" {text} "), ink(QUIET)) - 1
+        });
     }
 }
 
@@ -286,13 +414,22 @@ fn draw_field(grid: &mut Grid, x: usize, y: usize, field: &Field, tone: Tone, pl
             let ground = grid.area(bar, y, places.bar, 1).next();
             let ground = ground.map_or(TILE, |cell| cell.ground);
             grid.bar(bar, y, places.bar, percent, color);
-            // Only bars that stand alone have room for a word.
-            if width(&field.note) + 2 <= places.bar {
-                let full = (places.bar as f64 * percent.clamp(0.0, 100.0) / 100.0) as usize;
-                let on_it = full.saturating_sub(1).min(field.note.len());
+            // Only bars that stand alone have room for a word, on the full part or on the dots.
+            let full = places.bar as f64 * percent.clamp(0.0, 100.0) / 100.0;
+            let (full, dots) = (full as usize, full.ceil() as usize);
+            let size = field.note.len();
+            let place = match () {
+                () if size + 2 <= full => Some((1, size)),
+                // The name, the number and the frame are orange already.
+                () if field.is_high || size + 2 > places.bar => None,
+                () if dots + size + 2 <= places.bar => Some((dots + 1, 0)),
+                // Nothing else says that the pressure is raised, so then it stands on both.
+                () => Some((1, full.saturating_sub(1))),
+            };
+            if let Some((x, on_it)) = place {
                 let (on_it, behind) = field.note.split_at(on_it);
                 let word = ink(PAGE).on(color).reversed();
-                let x = grid.put(bar + 1, y, on_it, word.bold().over());
+                let x = grid.put(bar + x, y, on_it, word.bold().over());
                 grid.put(x, y, behind, ink(color).on(ground).bold().over());
             }
         }
@@ -423,72 +560,112 @@ fn silence(one: &Machine, room: usize, lines: usize) -> Vec<(String, Style)> {
     all
 }
 
-fn draw_full(grid: &mut Grid, y: usize, rows: usize, one: &Machine) {
+fn draw_full(grid: &mut Grid, y: usize, rows: usize, one: &Machine, graphs: &Graphs) {
     let (columns, card) = (grid.columns, &one.card);
     let (is_wide, tone) = (is_wide(columns), tone(one));
-    let room = columns - 4;
+    let (room, edge) = (columns - 4, y + rows - 1);
+    // In a wide window the graphs stand at the right, else below.
+    let left = if is_wide { room * 11 / 20 } else { room };
     let unit = unit_of_size(columns);
     let places = Places {
-        bar: room - 11 - unit,
+        bar: left - 11 - unit,
         number: 6,
         unit,
     };
     for (index, field) in card.bars.iter().enumerate() {
         draw_field(grid, 2, y + 1 + index, field, tone, &places);
     }
-    let line = y + 5 + usize::from(is_wide);
+    let mut line = y + 5 + usize::from(is_wide && rows >= 14);
     if card.is_silent {
-        for (index, (text, look)) in silence(one, room, 4).iter().enumerate() {
-            grid.put(2, line + index, text, *look);
+        for (text, look) in silence(one, left, 4) {
+            grid.put(2, line, &text, look);
+            line += 1;
+        }
+    } else if is_wide {
+        for field in values(one, true) {
+            draw_value(grid, 2, line, &field, tone, 8, left);
+            line += 1;
         }
     } else {
-        for (index, field) in values(one, true).enumerate() {
-            draw_value(
-                grid,
-                2,
-                line + index,
-                &field,
-                tone,
-                8,
-                if is_wide { 34 } else { room },
-            );
+        draw_pair(grid, line, one);
+        let cost = &card.cost;
+        if cost.has_number() {
+            let text = format!("{} {}", cost.value, unit_of(cost));
+            grid.right(columns - 2, line + 1, &text, ink(QUIET));
         }
+        if let Some(fan) = &card.fan {
+            draw_value(grid, 2, line + 1, fan, tone, 5, room);
+        }
+        line += 2;
     }
+    let problem = match card.is_silent && one.state.sign == Sign::Look {
+        true => "",
+        false => &*card.problem,
+    };
+    let first = problem.split_inclusive('.').next().unwrap_or("");
+    let has_room = |text: &&str| !text.is_empty() && width(text) + 2 <= room;
+    let from = match [problem, first].into_iter().find(has_room) {
+        Some(text) => grid.put(2, edge, &format!(" {text} "), ink(QUIET)) + 1,
+        None => 2,
+    };
+
+    // A line for the last gap, and in a narrow window two for the graphs.
+    let gap = usize::from(rows >= 14);
+    let free = (edge - line).saturating_sub(if is_wide { 0 } else { gap + 2 });
+    let above = usize::from(is_wide && rows >= 16);
     let mut parts: Vec<_> = card.parts.iter().collect();
     // It stands there already, or there is no room.
-    if card.bars[3].kind == Kind::PageFile || parts.len() > 4 {
+    if card.bars[3].kind == Kind::PageFile || above + parts.len() > free {
         parts.retain(|part| part.kind != Kind::PageFile);
     }
     // All of the watts or nothing.
-    let has_room = is_wide || rows > 10;
-    if has_room && parts.len() <= 4 {
-        let (x, line) = match is_wide {
-            true => (38, line),
-            false => (2, y + rows - 1 - parts.len()),
-        };
-        // "Graphics card (2)" and "1,185 W" beside each other.
-        let widest = parts.iter().map(|part| width(&part.label)).max();
-        let end = x + (widest.unwrap_or(0) + 8).clamp(22, 25);
-        for (index, part) in parts.into_iter().enumerate() {
-            let line = line + index;
-            let look = ink(color_of(part, tone)).bold();
-            let number = format!("{} {}", part.value, part.unit);
-            let left = grid.right(end, line, number.trim_end(), look);
-            grid.put(x, line, &cut(&part.label, left - 1 - x), ink(QUIET));
-            grid.put(
-                end + 1,
-                line,
-                &cut(&part.note, columns - 2 - end - 1),
-                ink(QUIET),
-            );
-        }
+    if !parts.is_empty() && above + parts.len() <= free {
+        line += above;
+        draw_parts(grid, 2, line, left, &parts, tone);
+        line += parts.len();
     }
-    if one.state.sign != Sign::Look || !card.is_silent {
-        let first = card.problem.split_inclusive('.').next().unwrap_or("");
-        let has_room = |text: &&str| !text.is_empty() && width(text) + 2 <= room;
-        if let Some(text) = [&*card.problem, first].into_iter().find(has_room) {
-            grid.put(2, y + rows - 1, &format!(" {text} "), ink(QUIET));
-        }
+    let said = graphs
+        .past
+        .of(&one.id)
+        .and_then(|lines| lines.gap(graphs.now_ms));
+    let has_room = |(_, text): &(u64, String)| gap > 0 && line < edge && width(text) <= left;
+    let said = said.filter(has_room);
+    if let Some((_, text)) = &said {
+        grid.put(2, line, text, ink(QUIET));
+    }
+    let area = match is_wide {
+        true => Area {
+            x: 2 + left + 2,
+            y: y + 1,
+            columns: room - left - 2,
+            rows: rows - 2,
+            edge,
+            from,
+        },
+        false => Area {
+            x: 2,
+            y: line + gap,
+            columns: room,
+            rows: edge - line - gap,
+            edge,
+            from,
+        },
+    };
+    draw_graphs(grid, graphs, one, area, true, said.is_some());
+}
+
+/// What is in the watts of a PC.
+pub fn draw_parts(grid: &mut Grid, x: usize, y: usize, room: usize, parts: &[&Field], tone: Tone) {
+    // "Graphics card (2)" and "1,185 W" beside each other.
+    let widest = parts.iter().map(|part| width(&part.label)).max();
+    let number = x + (widest.unwrap_or(0) + 8).clamp(22, 25);
+    for (y, part) in (y..).zip(parts) {
+        let look = ink(color_of(part, tone)).bold();
+        let text = format!("{} {}", part.value, part.unit);
+        let left = grid.right(number, y, text.trim_end(), look);
+        grid.put(x, y, &cut(&part.label, left - x - 1), ink(QUIET));
+        let note = cut(&part.note, x + room - number - 1);
+        grid.put(number + 1, y, &note, ink(QUIET));
     }
 }
 
@@ -511,24 +688,39 @@ fn right_of(columns: usize) -> usize {
     if columns >= 110 { 27 } else { 19 }
 }
 
-fn draw_normal(grid: &mut Grid, y: usize, one: &Machine) {
+fn draw_normal(grid: &mut Grid, y: usize, one: &Machine, graphs: &Graphs) {
     let columns = grid.columns;
-    let unit = unit_of_size(columns);
+    let (unit, right) = (unit_of_size(columns), right_of(columns));
+    // Name and number, the unit, a gap on each side of the graphs, and the values.
+    let bar = (columns - 4 - 11 - unit - 4 - right) * 11 / 20;
     let places = Places {
-        bar: columns - 4 - 11 - unit - 2 - right_of(columns),
+        bar,
         number: 6,
         unit,
     };
     for (index, field) in one.card.bars.iter().enumerate() {
         draw_field(grid, 2, y + 1 + index, field, tone(one), &places);
     }
+    let x = 2 + 11 + bar + unit + 2;
+    let area = Area {
+        x,
+        y: y + 1,
+        columns: columns - 2 - right - 2 - x,
+        rows: 4,
+        edge: y + 5,
+        from: 2,
+    };
+    draw_graphs(grid, graphs, one, area, false, false);
     draw_right(grid, y + 1, 4, one);
 }
 
-fn draw_small(grid: &mut Grid, y: usize, one: &Machine) {
+fn draw_small(grid: &mut Grid, y: usize, one: &Machine, graphs: &Graphs) {
     let columns = grid.columns;
+    let right = right_of(columns);
+    // With a gap.
+    let graph = if columns >= 110 { 24 } else { 0 };
     // Name, bar and number twice, with a unit behind the second one, and a gap behind each.
-    let bar = (columns - 4 - 12 - 23 - right_of(columns)) / 2;
+    let bar = (columns - 4 - 12 - 23 - graph - right) / 2;
     let [first, second] = [(5, 0), (6, 10)].map(|(number, unit)| Places { bar, number, unit });
     for (index, field) in one.card.bars.iter().enumerate() {
         let (x, places) = match index {
@@ -537,90 +729,81 @@ fn draw_small(grid: &mut Grid, y: usize, one: &Machine) {
         };
         draw_field(grid, x, y + 1 + index % 2, field, tone(one), places);
     }
+    if graph > 0 {
+        let area = Area {
+            x: columns - 2 - right - graph,
+            y: y + 1,
+            columns: graph - 2,
+            rows: 2,
+            edge: y + 3,
+            from: 2,
+        };
+        draw_graphs(grid, graphs, one, area, false, false);
+    }
     draw_right(grid, y + 1, 2, one);
 }
 
-fn draw_narrow(grid: &mut Grid, y: usize, one: &Machine) {
-    let (columns, tone) = (grid.columns, tone(one));
-    let room = columns - 4;
+fn draw_narrow(grid: &mut Grid, y: usize, one: &Machine, graphs: &Graphs) {
+    let room = grid.columns - 4;
     let places = Places {
         bar: room - 21,
         number: 6,
         unit: 10,
     };
     for (index, field) in one.card.bars.iter().enumerate() {
-        draw_field(grid, 2, y + 1 + index, field, tone, &places);
+        draw_field(grid, 2, y + 1 + index, field, tone(one), &places);
     }
-    let line = y + 5;
     if one.card.is_silent {
-        let mut x = 2;
-        // All in one line, as far as there is room.
-        let lines = if one.state.sign == Sign::Look { 1 } else { 4 };
-        for (text, look) in silence(one, room, lines) {
-            if x + width(&text) <= columns - 2 {
-                x = grid.put(x, line, &text, look) + 2;
-            }
+        for (index, (text, look)) in silence(one, room, 3).iter().enumerate() {
+            grid.put(2, y + 5 + index, text, *look);
         }
         return;
     }
+    draw_pair(grid, y + 5, one);
+    let area = Area {
+        x: 2,
+        y: y + 6,
+        columns: room,
+        rows: 2,
+        edge: y + 8,
+        from: 2,
+    };
+    draw_graphs(grid, graphs, one, area, false, false);
+}
+
+/// Heat and power in one line of a narrow window.
+fn draw_pair(grid: &mut Grid, y: usize, one: &Machine) {
+    let (room, tone) = (grid.columns - 4, tone(one));
     let mut both = values(one, false).take(2).collect::<Vec<_>>();
     // First "normal" or "graphics card" goes, and then why there are no watts.
     for index in [0, 1] {
-        if 5 + width_of(&both[0]) + 2 + 6 + width_of(&both[1]) > room {
+        if 5 + width_of(&both[0]) + 2 + 6 + width_of(&both[1]) + spare(&both[1]) > room {
             both[index] = shorter(&both[index]);
         }
     }
-    let end = draw_value(grid, 2, line, &both[0], tone, 5, room);
-    draw_value(grid, end + 2, line, &both[1], tone, 6, room);
+    let end = draw_value(grid, 2, y, &both[0], tone, 5, room);
+    draw_value(grid, end + 2, y, &both[1], tone, 6, room);
 }
 
 fn draw_short(grid: &mut Grid, y: usize, rows: usize, fleet: &[Machine], machines: &[Machine]) {
     let columns = grid.columns;
     grid.frame(0, y, columns, rows, FRAME, TILE);
     grid.put(2, y, " Machines ", ink(WHITE).bold());
-    let each = (rows - 2) / machines.len();
-    let places = Places {
-        bar: columns - 27,
-        number: 6,
-        unit: 10,
-    };
-    for (index, one) in machines.iter().enumerate() {
-        let (y, tone) = (y + 1 + each * index, tone(one));
-        draw_sign(grid, y, each, one, TILE);
-        let texts = match one.card.is_silent {
-            true => draw_silence(grid, y, one, fleet),
-            false => {
-                draw_line(grid, y, one, fleet);
-                vec![]
-            }
-        };
-        // What has no room beside the name takes the place of the last bars.
-        let bars = match one.state.sign {
-            Sign::Look if one.card.is_silent => 0,
-            _ if each == 5 => 4 - texts.len(),
-            _ if one.card.is_silent => 0,
-            _ => 4,
-        };
-        for (line, (text, look)) in texts.iter().enumerate() {
-            let above = if each == 5 { bars } else { 0 };
-            grid.put(4, y + 1 + above + line, text, *look);
+    for (y, one) in (y + 1..).step_by(3).zip(machines) {
+        draw_sign(grid, y, 3, one, TILE);
+        if one.card.is_silent {
+            draw_silence(grid, y, one, fleet);
+            continue;
         }
-        for (index, field) in one.card.bars.iter().take(bars).enumerate() {
-            match each {
-                5 => draw_field(grid, 4, y + 1 + index, field, tone, &places),
-                _ => draw_half(grid, index, y + 1 + index / 2, field, tone),
-            }
+        draw_line(grid, y, one, fleet);
+        for (index, field) in one.card.bars.iter().enumerate() {
+            draw_half(grid, index, y + 1 + index / 2, field, tone(one));
         }
     }
 }
 
-/// Name, state and as much as there is room for on the first line. Gives the rest.
-fn draw_silence(
-    grid: &mut Grid,
-    y: usize,
-    one: &Machine,
-    fleet: &[Machine],
-) -> Vec<(String, Style)> {
+/// Name, state and as much as there is room for on the first line, and the rest below.
+fn draw_silence(grid: &mut Grid, y: usize, one: &Machine, fleet: &[Machine]) {
     let end = grid.columns - 2;
     let x = grid.put(4, y, &name_of(one, fleet, 16), look_of_name(one));
     let x = grid.put(x + 1, y, &one.state.text(), ink(QUIET));
@@ -630,7 +813,17 @@ fn draw_silence(
         let (text, look) = texts.remove(0);
         grid.right(end, y, &text, look);
     }
-    texts
+    // Bars without a value take the lines that are left.
+    let bars = match one.state.sign {
+        Sign::Look => 0,
+        _ => 4 - 2 * texts.len(),
+    };
+    for (index, field) in one.card.bars.iter().take(bars).enumerate() {
+        draw_half(grid, index, y + 1 + index / 2, field, tone(one));
+    }
+    for (y, (text, look)) in (y + 1 + bars / 2..).zip(texts) {
+        grid.put(4, y, &text, look);
+    }
 }
 
 /// Name, heat, watts and cost.
@@ -649,30 +842,32 @@ fn draw_line(grid: &mut Grid, y: usize, one: &Machine, fleet: &[Machine]) {
         } else {
             strong
         };
-        texts.push((text.trim_end().to_string(), look));
+        let text = text.trim_end().to_string();
+        texts.push((width(&text) + spare(&field), text, look));
     }
     let is_stale = one.state.sign == Sign::Stale;
     if is_stale {
         texts.truncate(2);
-        texts.push((one.state.text(), ink(QUIET)));
+        let text = one.state.text();
+        texts.push((width(&text), text, ink(QUIET)));
     }
-    let names = [16, 10].map(|room| name_of(one, fleet, room));
+    // A name of 10 letters goes before a text does.
+    let whole = name_of(one, fleet, 16);
     let name = loop {
-        let size: usize = texts.iter().map(|(text, _)| width(text) + 2).sum();
-        let has_room = |name: &&String| 4 + width(name) + size <= end;
+        let size: usize = texts.iter().map(|(room, ..)| room + 2).sum();
+        let room = end.saturating_sub(4 + size);
         // Without a text there is room for the name.
-        match names.iter().find(has_room) {
-            Some(name) => break name,
-            None if texts.is_empty() => break &names[1],
-            // The word "stale" goes last.
-            None => texts.remove(texts.len() - if is_stale && texts.len() > 1 { 2 } else { 1 }),
-        };
+        if texts.is_empty() || room >= width(&whole).min(10) {
+            break name_of(one, fleet, room.clamp(10, 16));
+        }
+        // The word "stale" goes last.
+        texts.remove(texts.len() - if is_stale && texts.len() > 1 { 2 } else { 1 });
     };
-    grid.put(4, y, name, look_of_name(one));
-    texts
-        .iter()
-        .rev()
-        .fold(end, |x, (text, look)| grid.right(x, y, text, *look) - 2);
+    grid.put(4, y, &name, look_of_name(one));
+    texts.iter().rev().fold(end, |x, (room, text, look)| {
+        grid.right(x, y, text, *look);
+        x - room - 2
+    });
 }
 
 /// One of two beside each other. There is no room for a size, so it is a percent.
@@ -873,7 +1068,7 @@ fn draw_row(grid: &mut Grid, y: usize, one: &Machine, fleet: &[Machine], at: &Co
         } else if !at.is_wide && !at.is_small {
             // One small block, and the number in the color of its bar.
             let level = (percent / 100.0 * 8.0).clamp(0.0, 7.0) as usize;
-            let block = ["▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"][level];
+            let block = BLOCKS[level];
             grid.put(end - 5, y, block, ink(color));
             look = ink(color).bold();
         }

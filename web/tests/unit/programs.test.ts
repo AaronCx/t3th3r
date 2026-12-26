@@ -290,6 +290,26 @@ test('names that somebody switches off on a machine go at once, and no row moves
   assert.deepEqual(all.rows.map(({ title }) => title), ['', 'b']);
 });
 
+test('they do not come back when that machine goes away or the hub starts again', () => {
+  const picked = { device: 'Desk', name: 'svchost', seen: NOW };
+  const studio = mac('Studio', [['b', 8, 1]]);
+  const desk = [['svchost', 9, 1], ['a', 8, 2]] as Uses[];
+  let all = first([pc('Desk', desk), studio], { picked });
+  assert.equal(all.secret.has('Desk'), false);
+  for (const [seconds, machine] of [
+    [1, pc('Desk', without('switched_off'))], [2, pc('Desk', null)], [3, pc('Desk', null, off)],
+    // Another list that somebody cannot read is no list.
+    [4, pc('Desk', without('no_window'))], [60, pc('Desk', null, off)],
+  ] as const) {
+    all = at(all, seconds, [machine, studio], { picked, isHeld: seconds < 60 });
+    assert.deepEqual([all.program?.name, all.secret.has('Desk')], ['svchost', true], `${seconds} s`);
+    assert.doesNotMatch(rows(all).join() + all.rows.map(({ title }) => title), /Windows|svchost|a \|/, `${seconds} s`);
+  }
+  // Somebody has switched them on again there.
+  all = at(all, 70, [pc('Desk', desk), studio], { picked });
+  assert.deepEqual([all.secret.has('Desk'), marked(all)], [false, ['> Windows services | Desk | 9% | 1.0 GB']]);
+});
+
 test('from four machines on the table has 12 rows until somebody wants all', () => {
   const uses = (count: number): Uses[] => Array.from({ length: count }, (_, index) => [`p${index}`, 50 - index, 1]);
   /** How many rows there are, and how many more the button offers. */

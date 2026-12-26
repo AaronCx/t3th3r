@@ -1,8 +1,13 @@
-use super::super::cells::changes;
+use super::super::cells::{BLOCKS, changes};
 use super::super::screen::{Screen, Shown};
 use super::*;
+use machines::Form;
 use serde_json::{Value as Json, json};
 use std::collections::BTreeMap;
+use std::time::Instant;
+use t3th3r_proto::api::{Break, Device, History, Point, Series, Value};
+
+mod lists;
 
 /// Four machines and two alerts.
 const FOUR: &str = include_str!("../../../../hub/tests/fixtures/devices.json");
@@ -12,6 +17,11 @@ const LIVE: State = State {
     machine: None,
     explained: None,
     scrolled: 0,
+    sort: Sort::Cpu,
+    is_hidden: false,
+    is_followed: false,
+    moved_ms: None,
+    list: None,
 };
 
 fn devices(json: &str) -> Devices {
@@ -335,11 +345,129 @@ fn large() -> Json {
     one
 }
 
-fn shown(link: Link, size: (usize, usize), state: &State) -> Screen {
-    let grid = draw(link, at(NOW), size, state);
+/// A value for each second of the last 5 minutes, with the hills of the drawings: until each of these seconds one
+/// level.
+fn hills(swing: f64, highest: f64, levels: [(usize, f64); 3], seed: u64) -> Vec<f64> {
+    let (mut random, mut now) = (seed, levels[0].1);
+    let value = |second| {
+        random = random * 48_271 % 2_147_483_647;
+        let (_, level) = levels.into_iter().find(|(end, _)| second < *end).unwrap();
+        now += (level - now) * 0.4 + (random as f64 / 2_147_483_647.0 - 0.5) * swing;
+        now.clamp(0.0, highest)
+    };
+    (0..300).map(value).collect()
+}
+
+/// The gap of "Desk", in seconds.
+const GAP: std::ops::Range<usize> = 40..58;
+
+fn point_at(point: &Point) -> Value {
+    let (Point::Sample([at, _]) | Point::Step([at, ..])) = point;
+    *at
+}
+
+/// What the hub has of this machine until it was silent.
+fn history(device: &Device, now_ms: u64) -> History {
+    let (cpu, gpu, watts) = match &*device.name {
+        name if name.starts_with("Desk") => (
+            hills(8.0, 100.0, [(118, 12.0), (236, 34.0), (300, 34.0)], 1),
+            hills(4.0, 100.0, [(118, 3.0), (236, 96.0), (300, 96.0)], 2),
+            hills(10.0, 300.0, [(118, 74.0), (236, 286.0), (300, 286.0)], 3),
+        ),
+        name if name.starts_with("Laptop") => (
+            hills(8.0, 100.0, [(190, 9.0), (235, 44.0), (300, 17.0)], 4),
+            hills(4.0, 100.0, [(190, 3.0), (235, 21.0), (300, 9.0)], 5),
+            hills(1.5, 30.0, [(190, 8.0), (235, 24.0), (300, 13.6)], 6),
+        ),
+        _ => (
+            hills(9.0, 100.0, [(100, 18.0), (170, 62.0), (300, 41.0)], 7),
+            hills(7.0, 100.0, [(100, 4.0), (170, 88.0), (300, 72.0)], 8),
+            hills(4.0, 80.0, [(100, 14.0), (170, 71.0), (300, 58.0)], 9),
+        ),
+    };
+    let from_ms = now_ms - 300_000;
+    let end = device.last_seen_ms.unwrap_or(0).saturating_sub(from_ms) / 1_000;
+    let has_gap = device.name.starts_with("Desk");
+    let series = |(metric, gpu, values): (&'static str, Option<&String>, &Vec<f64>)| {
+        let points = values.iter().enumerate().take(end as usize);
+        let point = |(second, value): (usize, &f64)| (second, [second as f64 + 0.4, *value]);
+        let pieces = points
+            .map(point)
+            .fold(vec![vec![]], |mut pieces, (second, point)| {
+                match has_gap && GAP.contains(&second) {
+                    true if pieces.last().is_some_and(Vec::is_empty) => {}
+                    true => pieces.push(vec![]),
+                    false => pieces
+                        .last_mut()
+                        .unwrap()
+                        .push(Point::Sample(point.map(Value::Real))),
+                }
+                pieces
+            });
+        Series {
+            metric: metric.into(),
+            gpu: gpu.cloned(),
+            sources: vec!["example".into()],
+            unit: "other".into(),
+            status: "measured".into(),
+            scope: None,
+            pieces: pieces
+                .into_iter()
+                .filter(|piece| !piece.is_empty())
+                .collect(),
+        }
+    };
+    let main = device.main_gpu.as_ref();
+    let mut all = vec![("cpu_usage", None, &cpu)];
+    all.extend(main.map(|_| ("busiest_engine_usage", main, &gpu)));
+    all.extend(main.map(|_| ("power", None, &watts)));
+    let gap = Break {
+        kind: "missing".into(),
+        from_ms: from_ms + GAP.start as u64 * 1_000,
+        to_ms: from_ms + GAP.end as u64 * 1_000,
+        ms: GAP.len() as u64 * 1_000,
+    };
+    History {
+        device: device.id.clone(),
+        from_ms,
+        to_ms: now_ms,
+        step_ms: 1_000,
+        series: all.into_iter().map(series).collect(),
+        breaks: if has_gap && end > 60 {
+            vec![gap]
+        } else {
+            vec![]
+        },
+    }
+}
+
+/// The last 5 minutes of these machines, after an answer of the hub.
+fn past_of(all: &Devices) -> Past {
+    past_with(all, |_| {})
+}
+
+/// The same with a change in each history.
+fn past_with(all: &Devices, change: impl Fn(&mut History)) -> Past {
+    let mut past = Past::default();
+    past.hear(Some(all), Instant::now());
+    for device in &all.devices {
+        let mut history = history(device, all.now_ms);
+        change(&mut history);
+        past.hear_history(&device.id, Ok(Some(history)));
+    }
+    past
+}
+
+fn shown_with(link: Link, past: &Past, size: (usize, usize), state: &State) -> Screen {
+    let grid = draw(link, past, at(NOW), size, state);
     let mut screen = Screen::new(size, true);
     screen.read(changes(None, &grid, Colors::All).as_bytes());
     screen
+}
+
+fn shown(link: Link, size: (usize, usize), state: &State) -> Screen {
+    let past = link.devices().map(past_of).unwrap_or_default();
+    shown_with(link, &past, size, state)
 }
 
 fn text(link: Link, size: (usize, usize), state: &State) -> String {
@@ -370,6 +498,14 @@ fn ink_of(screen: &Screen, text: &str) -> String {
         .clone()
 }
 
+/// How many lines the arrows can scroll away.
+fn last_scroll(link: Link, size: (usize, usize), state: &State) -> usize {
+    match uses(link, size, state).1 {
+        Arrows::Machines(last) | Arrows::Programs(last) | Arrows::Explanation(last) => last,
+        Arrows::Nothing | Arrows::Choice(_) => 0,
+    }
+}
+
 fn only(name: &str) -> State {
     State {
         machine: Some(name.into()),
@@ -388,20 +524,48 @@ fn explained(start: usize) -> State {
 #[cfg(target_os = "macos")]
 #[test]
 fn the_screens_are_the_frozen_ones() {
-    let (alert, six, bad, twelve) = (alert(), six(), bad(), twelve());
-    let (names, large) = (names(), fleet(&[large()], &[]));
+    use lists::{chosen_at, running};
+    let [alert, six, bad] = [alert(), six(), bad()].map(running);
+    let (names, large, twelve) = (names(), fleet(&[large()], &[]), twelve());
     let away = fleet(&[studio(), desk(), away(laptop(), "offline", 4)], &[]);
     let hot = fleet(&[hot(), desk(), laptop()], &[("heat", 0, 14 * 60 + 12)]);
+    let [away, hot, one] = [away, hot, fleet(&[studio()], &[])].map(running);
     let none = fleet(&[], &[]);
-    let one = fleet(&[studio()], &[]);
+    let hidden = State {
+        is_hidden: true,
+        sort: Sort::Memory,
+        ..LIVE
+    };
+    // The one of "Laptop" was in the list a minute ago.
+    let last = chosen_at(3, LIVE, &alert);
+    let mut left = alert.clone();
+    left.now_ms += 60_000;
+    let lists = left.devices[2].programs.as_mut().unwrap();
+    for list in [&mut lists.by_cpu, &mut lists.by_memory] {
+        list.retain(|one| one.name != "Example Browser");
+    }
     let live = Link::Live;
     let wide = [
         ("Three machines", live(&alert), (120, 40), LIVE),
         ("What can be missing", live(&bad), (120, 28), LIVE),
+        (
+            "A program of a Mac",
+            live(&alert),
+            (120, 40),
+            chosen_at(1, LIVE, &alert),
+        ),
+        ("One of three", live(&alert), (120, 40), only("Desk")),
         ("One of three", live(&alert), (120, 18), only("Desk")),
         ("Six", live(&six), (120, 36), LIVE),
         ("Three", live(&alert), (80, 24), LIVE),
+        ("One of three", live(&alert), (80, 24), only("Desk")),
         ("One is offline", live(&away), (80, 24), LIVE),
+        (
+            "The one that is offline",
+            live(&away),
+            (80, 24),
+            only("Laptop"),
+        ),
         ("Large numbers", live(&large), (80, 16), LIVE),
         ("What can be missing", live(&bad), (80, 20), LIVE),
         ("Six", live(&six), (80, 16), LIVE),
@@ -415,6 +579,7 @@ fn the_screens_are_the_frozen_ones() {
     ];
     let narrow = [
         ("Three machines", live(&alert), (45, 42), LIVE),
+        ("One of three", live(&alert), (45, 42), only("Desk")),
         ("One of three", live(&alert), (45, 24), only("Desk")),
         ("Three", live(&alert), (45, 24), LIVE),
         ("One is hot", live(&hot), (45, 30), LIVE),
@@ -452,6 +617,9 @@ fn the_screens_are_the_frozen_ones() {
             (80, 16),
             LIVE,
         ),
+        ("Names are hidden", live(&alert), (80, 24), hidden.clone()),
+        ("Names are hidden", live(&alert), (120, 36), hidden),
+        ("A program has left", live(&left), (120, 36), last),
         ("Explained", live(&alert), (120, 30), explained(0)),
         ("Explained", live(&alert), (80, 24), explained(0)),
         (
@@ -530,9 +698,11 @@ fn each_window_and_each_fleet_has_a_picture() {
     let heights = [
         8, 12, 13, 15, 17, 18, 20, 22, 24, 28, 30, 35, 36, 42, 50, 60,
     ];
+    let fleets: Vec<_> = fleets.iter().map(|all| (all, past_of(all))).collect();
     let mut turn = 0;
     for columns in 30..=200 {
-        for all in &fleets {
+        for (all, past) in &fleets {
+            let all = *all;
             let mut states = vec![LIVE, explained(0), explained(1_000)];
             states.push(State {
                 scrolled: 1_000,
@@ -554,7 +724,7 @@ fn each_window_and_each_fleet_has_a_picture() {
                     continue;
                 }
                 let size = (columns, heights[turn / 3 % heights.len()]);
-                let grid = draw(link, at(NOW), size, state);
+                let grid = draw(link, past, at(NOW), size, state);
                 assert_eq!((grid.columns, grid.rows), size);
             }
         }
@@ -743,6 +913,49 @@ fn nothing_jumps_when_a_machine_changes() {
     }
 }
 
+/// The words about the machines, without their numbers.
+fn words_of_machines(all: &Devices, size: (usize, usize)) -> Vec<String> {
+    let text = text(Link::Live(all), size, &LIVE);
+    let sums = head_rows(size.0) + machines::plan(size, &shown::fleet(all).machines).sums;
+    let text = text.split(" Programs ").next().unwrap();
+    let words = text.lines().skip(sums).flat_map(str::split_whitespace);
+    let words = words
+        .map(|word| word.trim_matches(|sign: char| "<.,".contains(sign) || sign.is_ascii_digit()));
+    let is_word =
+        |word: &&str| word.contains(|sign: char| sign.is_alphabetic() || "°¢$%".contains(sign));
+    words.filter(is_word).map(String::from).collect()
+}
+
+/// The watts change each second. A name or a cost that came and went with them would be hard to read.
+#[test]
+fn no_word_comes_or_goes_with_the_watts() {
+    let with = |watts: f64| {
+        let names = ["Example Studio", "Example PC", "Example Laptop"];
+        let all = [studio(), desk(), laptop()].into_iter().zip(names);
+        let all: Vec<_> = all
+            .map(|(one, name)| {
+                let mut one = named(one, name);
+                one["power"]["value"] = json!(watts);
+                one
+            })
+            .collect();
+        fleet(&all, &[])
+    };
+    let all = [8.5, 13.6, 45.0, 99.9, 286.0, 612.0].map(with);
+    let mut faults = Vec::new();
+    for columns in 38..=200 {
+        for rows in [12, 24, 30, 42] {
+            let drawn = all
+                .each_ref()
+                .map(|all| words_of_machines(all, (columns, rows)));
+            if let Some(other) = drawn.iter().find(|words| **words != drawn[0]) {
+                faults.push(format!("{columns}x{rows}\n{:?}\n{other:?}", drawn[0]));
+            }
+        }
+    }
+    assert!(faults.is_empty(), "{}\n{}", faults.len(), faults.join("\n"));
+}
+
 /// A machine that sleeps looks like one, and not like a part that was not loaded.
 #[test]
 fn no_machine_leaves_a_hole() {
@@ -756,11 +969,13 @@ fn no_machine_leaves_a_hole() {
             let all = fleet(&[studio(), desk(), one.clone()], alerts);
             for columns in 38..76 {
                 let text = text(Link::Live(&all), (columns, 24), &LIVE);
+                let text = text.split(" Programs ").next().unwrap();
                 let is_empty =
                     |line: &str| line.starts_with('│') && line.trim_matches(['│', ' ']).is_empty();
                 assert!(!text.lines().any(is_empty), "{text}");
                 let own = text.lines().skip(4).filter(|line| line.contains('—'));
-                assert!(own.count() >= 2, "{text}");
+                // In a very narrow one the sentences need both lines.
+                assert!(own.count() >= usize::from(columns >= 45), "{text}");
             }
         }
     }
@@ -769,9 +984,9 @@ fn no_machine_leaves_a_hole() {
 #[test]
 fn a_name_is_whole_if_it_has_room() {
     let all = fleet(&[studio(), named(desk(), "Desk Upstairs"), laptop()], &[]);
-    // Between them are widths at which the name is a little shorter for the cost.
-    for columns in [38, 40, 45, 60] {
-        for rows in [18, 24, 42] {
+    // Between them are widths at which the name is a little shorter for the watts or the cost.
+    for columns in [39, 40, 45, 60] {
+        for rows in [24, 30, 42] {
             let text = text(Link::Live(&all), (columns, rows), &LIVE);
             assert!(text.contains(" Desk Upstairs "), "{text}");
         }
@@ -783,9 +998,9 @@ fn a_size_has_its_unit_in_each_window() {
     let one = fleet(&[large()], &[]);
     let three = fleet(&["A", "B", "C"].map(|name| named(large(), name)), &[]);
     for columns in 38..=200 {
-        // Three machines have no room for frames of their own there.
-        let few = if is_wide(columns) { 16 } else { 24 };
-        for (all, rows) in [(&one, 12), (&one, 13), (&one, 24), (&three, few)] {
+        // With fewer lines three machines have no frames of their own.
+        let few = if is_wide(columns) { 24 } else { 42 };
+        for (all, rows) in [(&one, 12), (&one, 24), (&one, 42), (&three, few)] {
             let text = text(Link::Live(all), (columns, rows), &LIVE);
             let expected = [" 1.0 of 1.0 TB", " 100 of 192 GB"];
             assert!(expected.iter().all(|size| text.contains(size)), "{text}");
@@ -915,6 +1130,52 @@ fn a_raised_pressure_is_said_where_a_bar_has_room() {
     }
 }
 
+/// The colors behind it. With two of them it stands on the full part of a bar and on the dots. None if it is not there.
+fn grounds_of(screen: &Screen, word: &str) -> Option<Vec<String>> {
+    let cells = screen.cells.chunks(screen.size.0);
+    cells.into_iter().find_map(|row| {
+        let place = (0..row.len()).find(|x| {
+            let text: String = row[*x..].iter().map(|cell| &*cell.text).collect();
+            text.starts_with(word)
+        });
+        let cells = row[place?..][..word.len()].iter();
+        let mut grounds: Vec<_> = cells.map(|cell| cell.ground.clone()).collect();
+        grounds.dedup();
+        Some(grounds)
+    })
+}
+
+/// Across the end of the bar a word looks like a fault.
+#[test]
+fn a_word_about_the_pressure_is_on_one_side_of_its_bar() {
+    let raised = |used: f64| {
+        let one = with(studio(), json!({"memory_used": used, "memory_pressure": 1}));
+        fleet(&[one], &[])
+    };
+    let high = [fleet(&[tight()], &[]), alert(), six()];
+    let mut count = 0;
+    for columns in 38..=200 {
+        for rows in [24, 30, 42] {
+            for all in &high {
+                // Name, number and frame are orange already, so it can stay away.
+                let screen = shown(Link::Live(all), (columns, rows), &LIVE);
+                if let Some(grounds) = grounds_of(&screen, "pressure high") {
+                    assert_eq!(grounds, [code(EMBER)], "{}", screen.text());
+                    count += 1;
+                }
+            }
+            // A shorter bar has no room for it on one side.
+            for used in [4.0, 44.0].into_iter().filter(|_| columns >= 45) {
+                let screen = shown(Link::Live(&raised(used)), (columns, rows), &LIVE);
+                let grounds = grounds_of(&screen, "pressure raised");
+                let is_whole = grounds.is_none_or(|grounds| grounds.len() == 1);
+                assert!(is_whole, "{used}\n{}", screen.text());
+            }
+        }
+    }
+    assert!(count > 100);
+}
+
 #[test]
 fn a_hot_machine_says_so_wherever_its_heat_has_words() {
     let one = with(
@@ -951,7 +1212,7 @@ fn a_sentence_is_whole_or_not_there() {
         }
     }
     // What to do fits into two lines of a phone.
-    let text = text(Link::Live(&bad()), (45, 19), &LIVE);
+    let text = text(Link::Live(&bad()), (45, 27), &LIVE);
     assert!(text.contains("the hub first."), "{text}");
 }
 
@@ -1071,7 +1332,13 @@ fn without_the_hub_each_machine_has_its_own_time() {
         &[("offline", 2, 851)],
     );
     let link = Link::Gone(Problem::NotRunning, Some(&all));
-    let grid = draw(link, at(NOW) + 24 * 3_600_000, (80, 24), &LIVE);
+    let grid = draw(
+        link,
+        &past_of(&all),
+        at(NOW) + 24 * 3_600_000,
+        (80, 24),
+        &LIVE,
+    );
     let mut screen = Screen::new((80, 24), true);
     screen.read(changes(None, &grid, Colors::All).as_bytes());
     let text = screen.text();
@@ -1110,7 +1377,14 @@ fn what_to_do_is_whole_in_each_window() {
             ] {
                 let link = Link::Gone(problem, Some(&all));
                 let much_later = at(NOW) + 100 * 24 * 3_600_000;
-                let text = lines(&mut draw(link, much_later, (columns, rows), &LIVE)).concat();
+                let text = lines(&mut draw(
+                    link,
+                    &Past::default(),
+                    much_later,
+                    (columns, rows),
+                    &LIVE,
+                ))
+                .concat();
                 assert!(last.split(' ').all(|word| text.contains(word)), "{text}");
             }
         }
@@ -1124,7 +1398,10 @@ fn old_numbers_are_gray() {
         &[tight(), desk(), stale(laptop())],
         &[("memory_pressure", 0, 849)],
     );
-    let colors = [CPU, GPU, MEMORY, HEAT, POWER, GREEN].map(code);
+    let graphs = [CPU, GPU, POWER].map(|color| color.on(TILE, OF_GRAPH));
+    let graphs = graphs.into_iter().chain([CPU.on(ALERT_TILE, OF_GRAPH)]);
+    let colors = [CPU, GPU, MEMORY, HEAT, POWER, GREEN].into_iter();
+    let colors: Vec<_> = colors.chain(graphs).map(code).collect();
     for size in [(120, 40), (120, 20), (80, 24), (45, 42), (45, 24), (45, 12)] {
         let screen = shown(Link::Reconnecting(&all), size, &LIVE);
         let cells = &screen.cells[size.0..size.0 * (size.1 - 1)];
@@ -1160,19 +1437,20 @@ fn a_chosen_machine_stands_alone_until_the_hub_forgets_it() {
     };
     assert_eq!(names("gone"), names("another one"));
     assert!(names("gone") >= 4);
-    let one = text(Link::Live(&all), (80, 24), &only(&all.devices[1].id));
+    let own = only(&all.devices[1].id);
+    let one = text(Link::Live(&all), (80, 24), &own);
     assert!(
         one.contains("Example PC") && !one.contains("Example Laptop"),
         "{one}"
     );
     // What is in its watts, and what is wrong with it.
-    for text in [
-        "Graphics card",
-        "Processor",
-        "Page file",
-        "Clock wrong by over a minute. The readings",
-    ] {
+    let says = "Clock wrong by over a minute. The readings";
+    for text in ["Graphics card", "Processor", says] {
         assert!(one.contains(text), "{one}");
+    }
+    let large = text(Link::Live(&all), (80, 40), &own);
+    for text in ["Graphics card", "Processor", "Page file", says] {
+        assert!(large.contains(text), "{large}");
     }
 }
 
@@ -1295,14 +1573,433 @@ fn the_explanation_has_the_sentences_of_the_page() {
     let own = SIGNS.iter().map(|(_, _, text)| text);
     let own = own.chain(WORDS.iter().map(|(_, text)| text));
     let other: Vec<_> = own.filter(|text| !PAGE.contains(**text)).collect();
-    assert_eq!(other.len(), 4, "{other:?}");
+    assert_eq!(other.len(), 5, "{other:?}");
     let starts = [
         "The memory of the computer, and",
         "In °C.",
         "Watts and their",
+        "The largest, not all.",
         "The page has more",
     ];
     for (text, start) in other.iter().zip(starts) {
         assert!(text.starts_with(start), "{text}");
+    }
+}
+
+/// The drawings have these heights: form, lines of the machines, lines of the programs.
+#[test]
+fn the_heights_are_those_of_the_drawings() {
+    let machines = |count: usize| {
+        let names = (0..count).map(|index| named(studio(), &format!("Rack {index}")));
+        shown::fleet(&fleet(&names.collect::<Vec<_>>(), &[])).machines
+    };
+    for (size, count, expected) in [
+        ((200, 50), 3, (Form::Normal, 18, 26)),
+        ((120, 40), 3, (Form::Normal, 18, 16)),
+        ((100, 30), 3, (Form::Normal, 18, 8)),
+        ((80, 24), 3, (Form::Small, 12, 8)),
+        ((45, 50), 3, (Form::Normal, 27, 17)),
+        ((45, 42), 3, (Form::Normal, 27, 9)),
+        ((45, 24), 3, (Form::Short, 11, 8)),
+        ((40, 30), 3, (Form::Short, 11, 14)),
+        ((120, 40), 6, (Form::Small, 24, 10)),
+        ((45, 42), 6, (Form::Short, 20, 16)),
+        ((120, 40), 1, (Form::Full, 21, 13)),
+        ((80, 24), 1, (Form::Full, 12, 8)),
+        ((45, 42), 1, (Form::Full, 23, 13)),
+        ((45, 24), 1, (Form::Full, 11, 8)),
+        // Heat and power have no room beside the graphs of so few lines, but they have some at their right.
+        ((80, 20), 1, (Form::Normal, 6, 10)),
+        ((45, 22), 1, (Form::Normal, 9, 8)),
+        ((45, 12), 1, (Form::Normal, 9, 0)),
+        ((38, 12), 3, (Form::List, 6, 0)),
+        ((80, 12), 3, (Form::List, 6, 0)),
+        ((80, 13), 3, (Form::List, 6, 5)),
+        ((45, 24), 12, (Form::List, 15, 0)),
+        ((45, 25), 12, (Form::List, 15, 5)),
+        ((38, 12), 12, (Form::List, 9, 0)),
+    ] {
+        let plan = plan(size, &machines(count));
+        let own = (plan.form, plan.rows, plan.programs);
+        assert_eq!(own, expected, "{count} in {size:?}");
+    }
+    for count in 1..=12 {
+        let machines = machines(count);
+        for (columns, rows) in (12..=70).flat_map(|rows| [(120, rows), (80, rows), (45, rows)]) {
+            let plan = plan((columns, rows), &machines);
+            let used = head_rows(columns) + plan.sums + plan.rows + plan.programs + 1;
+            assert!(
+                used <= rows && plan.rows >= 4,
+                "{count} in {columns} x {rows}"
+            );
+            // The arrows scroll one of the two lists, so only one of them can have more than its room.
+            let has_all = last_machine((columns, rows), &machines) == 0;
+            assert!(
+                plan.programs == 0 || has_all && plan.programs >= 5,
+                "{count} in {columns} x {rows}"
+            );
+        }
+    }
+}
+
+/// The letters of the last line of the first graph with this name.
+fn graph(screen: &Screen, name: &str) -> String {
+    let start = format!("{name} ");
+    let is_block =
+        |text: &&str| !text.is_empty() && text.chars().all(|letter| ('▁'..='█').contains(&letter));
+    let last = (0..screen.size.1).find_map(|y| {
+        let line: Vec<_> = screen.line(y).chars().collect();
+        let place = (0..line.len()).rev().find(|x| {
+            let text: String = line[*x..].iter().collect();
+            // A bar has dots or a number behind it.
+            text.starts_with(&start)
+                && text
+                    .split_whitespace()
+                    .skip(1)
+                    .take(1)
+                    .any(|word| is_block(&word))
+        });
+        place.map(|x| (y, x + width(&start)))
+    });
+    let (last, x) = last.unwrap_or_else(|| panic!("no graph of {name} in\n{}", screen.text()));
+    let line: String = screen.line(last).chars().skip(x).collect();
+    line.trim_start().into()
+}
+
+#[test]
+fn a_machine_has_its_graphs_where_they_have_room() {
+    let all = alert();
+    let live = Link::Live(&all);
+    for (size, state, captions, scales) in [
+        ((200, 50), LIVE, 3, 0),
+        ((120, 40), LIVE, 3, 0),
+        ((100, 30), LIVE, 3, 0),
+        // Bars in pairs, with graphs beside them only in a wide window.
+        ((120, 24), LIVE, 3, 0),
+        ((109, 24), LIVE, 0, 0),
+        ((80, 24), LIVE, 0, 0),
+        ((45, 42), LIVE, 3, 0),
+        ((45, 24), LIVE, 0, 0),
+        ((120, 14), LIVE, 0, 0),
+        // The scale of the watts needs a second line.
+        ((120, 40), only("Desk"), 1, 1),
+        ((80, 24), only("Desk"), 1, 1),
+        ((45, 42), only("Desk"), 1, 1),
+        ((45, 24), only("Studio"), 1, 0),
+    ] {
+        let text = text(live, size, &state);
+        assert_eq!(
+            text.matches(" last 5 minutes ─").count(),
+            captions,
+            "{size:?}\n{text}"
+        );
+        assert_eq!(text.matches("0–300 W").count(), scales, "{size:?}\n{text}");
+        let mut parts = text.lines().filter_map(|line| line.split_once("Power   "));
+        let power = parts.any(|(_, line)| BLOCKS.iter().any(|block| line.contains(block)));
+        assert_eq!(power, state != LIVE, "{size:?}\n{text}");
+    }
+}
+
+/// Its bars, words, parts and graphs share the lines of one frame, and `put` stops at two texts in one place.
+#[test]
+fn one_machine_has_a_picture_in_each_height() {
+    let alerts = [("offline", 0, 851)];
+    let mut fleets = [
+        unfit(studio()),
+        unfit(desk()),
+        away(desk(), "offline", 3),
+        away(laptop(), "paused", 2),
+        away(laptop(), "stale", 1),
+        stale(desk()),
+        large(),
+    ]
+    .map(|one| fleet(&[one], &alerts));
+    for all in &mut fleets[4..] {
+        all.alerts.clear();
+        all.devices[0].problems = vec!["wrong_clock".into()];
+    }
+    // Something else can answer in place of the hub.
+    let nonsense = |history: &mut History| {
+        for point in history
+            .series
+            .iter_mut()
+            .flat_map(|one| &mut one.pieces)
+            .flatten()
+        {
+            *point = Point::Sample([shown::number(point_at(point)), 1e300].map(Value::Real));
+        }
+    };
+    for all in &fleets {
+        for past in [past_of(all), past_with(all, nonsense)] {
+            for columns in [38, 39, 45, 60, 75, 76, 80, 99, 100, 109, 110, 120, 200] {
+                for rows in 12..=64 {
+                    draw(Link::Live(all), &past, at(NOW), (columns, rows), &LIVE);
+                }
+            }
+        }
+    }
+}
+
+/// A name without its graph says nothing, and neither does a graph without its name.
+#[test]
+fn a_graph_and_its_name_have_the_color_of_the_bar() {
+    let all = alert();
+    for (size, state, ground) in [
+        // The last one is that of "Laptop".
+        ((120, 40), LIVE, TILE),
+        ((45, 42), only("Studio"), ALERT_TILE),
+        ((80, 24), only("Studio"), ALERT_TILE),
+    ] {
+        let screen = shown(Link::Live(&all), size, &state);
+        let rows = screen.cells.chunks(size.0);
+        for (name, color) in [("CPU", CPU), ("GPU", GPU)] {
+            // The first line is that of the bar.
+            let mut own = rows.clone().filter_map(|row| {
+                let text: Vec<_> = row.iter().map(|cell| &*cell.text).collect();
+                let x = (2..row.len() - 3)
+                    .rev()
+                    .find(|x| text[*x..].concat().starts_with(name))?;
+                let blocks = row[x..].iter().filter(|cell| BLOCKS.contains(&&*cell.text));
+                Some((
+                    row[x].ink.clone(),
+                    blocks.map(|cell| cell.ink.clone()).collect::<Vec<_>>(),
+                ))
+            });
+            let (label, blocks) = own
+                .next_back()
+                .unwrap_or_else(|| panic!("no {name}\n{}", screen.text()));
+            assert_eq!(label, code(color));
+            let soft = code(color.on(ground, OF_GRAPH));
+            assert!(
+                blocks.len() > 9 && blocks.iter().all(|ink| *ink == soft),
+                "{}",
+                screen.text()
+            );
+        }
+    }
+    // Without colors the letters are the same.
+    let past = past_of(&all);
+    let size = (120, 40);
+    let grid = draw(Link::Live(&all), &past, at(NOW), size, &LIVE);
+    let texts = [Colors::All, Colors::Indexed, Colors::None].map(|colors| {
+        let mut screen = Screen::new(size, true);
+        screen.read(changes(None, &grid, colors).as_bytes());
+        screen.text()
+    });
+    assert!(texts[0].contains("GPU  ▁") && texts.iter().all(|text| *text == texts[0]));
+}
+
+#[test]
+fn a_hill_moves_by_one_place_and_keeps_its_form() {
+    let all = fleet(&[laptop(), studio()], &[]);
+    let past = past_of(&all);
+    // 36 places, so one stands for a bit more than 8 seconds.
+    let size = (45, 42);
+    let at_ms = |ms| {
+        let grid = draw(Link::Live(&all), &past, at(NOW) + ms, size, &LIVE);
+        let mut screen = Screen::new(size, true);
+        screen.read(changes(None, &grid, Colors::All).as_bytes());
+        graph(&screen, "CPU").chars().take(36).collect::<Vec<_>>()
+    };
+    let first = at_ms(0);
+    assert!(first.contains(&'▃') && !first.contains(&' '), "{first:?}");
+    let moved = [1, 2, 5].map(|steps| (steps, at_ms(steps as u64 * 300_000 / 36)));
+    for (steps, moved) in moved {
+        // The last place of each picture has only begun.
+        assert_eq!(first[steps..35], moved[..35 - steps], "{steps}");
+    }
+}
+
+/// The page has the same sentence.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_gap_is_empty_and_a_short_one_is_said() {
+    let all = fleet(&[studio(), desk(), laptop()], &[]);
+    let live = Link::Live(&all);
+    let gap = |from_ago: u64, seconds: u64, kind: &'static str| {
+        past_with(&all, move |history| {
+            let from = 300 - from_ago as usize;
+            let is_in = |point: &Point| {
+                let second = shown::number(point_at(point)) as usize;
+                (from..from + seconds as usize).contains(&second)
+            };
+            for series in &mut history.series {
+                let all = series.pieces.concat();
+                let parts = all.split(is_in).filter(|part| !part.is_empty());
+                series.pieces = parts.map(<[Point]>::to_vec).collect();
+            }
+            let from_ms = history.from_ms + from as u64 * 1_000;
+            let ms = seconds * 1_000;
+            history.breaks = vec![Break {
+                kind: kind.into(),
+                from_ms,
+                to_ms: from_ms + ms,
+                ms,
+            }];
+        })
+    };
+    let holes = |screen: &Screen| {
+        let line = graph(screen, "CPU");
+        line.trim_end()
+            .trim_end_matches(['│', ' '])
+            .matches(' ')
+            .count()
+    };
+    let (long, short) = (gap(255, 40, "paused"), gap(255, 6, "missing"));
+    let (said, said_short) = (
+        "Gap at 14:09: paused, no data for 40 s.",
+        "Gap at 14:09: no data for 6 s.",
+    );
+    let one = only("Desk");
+    for (size, state) in [
+        ((120, 40), &LIVE),
+        ((120, 24), &LIVE),
+        ((100, 30), &LIVE),
+        ((76, 40), &LIVE),
+        ((45, 42), &LIVE),
+        ((38, 42), &LIVE),
+    ] {
+        // One that leaves a hole is seen.
+        let screen = shown_with(live, &long, size, state);
+        assert!(holes(&screen) > 0, "{}", screen.text());
+        assert!(!screen.text().contains("Gap at"), "{}", screen.text());
+        let screen = shown_with(live, &short, size, state);
+        assert_eq!(
+            screen.text().matches(said_short).count(),
+            3,
+            "{}",
+            screen.text()
+        );
+        // Without a graph it is about nothing.
+        let mut refused = gap(255, 6, "missing");
+        for one in &all.devices {
+            refused.hear_history(&one.id, Ok(None));
+        }
+        let text = shown_with(live, &refused, size, state).text();
+        assert_eq!(text.matches(" no graph ").count(), 3, "{text}");
+        assert!(!text.contains("Gap at"), "{text}");
+    }
+    // One machine alone says it always. Only if there is one line for both, a hole that is seen is enough.
+    for (size, has_line) in [
+        ((120, 40), true),
+        ((80, 24), true),
+        ((45, 42), true),
+        ((45, 24), false),
+        ((38, 24), false),
+    ] {
+        for (past, text, is_seen) in [(&long, said, true), (&short, said_short, false)] {
+            let screen = shown_with(live, past, size, &one).text();
+            let is_said = width(text) + 6 <= size.0 && (has_line || !is_seen);
+            assert_eq!(screen.contains(text), is_said, "{screen}");
+            let has_both = has_line || !is_said;
+            assert_eq!(screen.contains(" last 5 minutes "), has_both, "{screen}");
+        }
+        assert!(holes(&shown_with(live, &long, size, &one)) > 0);
+    }
+}
+
+/// Its watts can go on without the other two, and somebody sees them only if there is one machine alone.
+#[test]
+fn the_words_below_the_graphs_are_about_those_that_stand_there() {
+    let mut one = studio();
+    for metrics in ["/metrics", "/gpus/0/metrics"] {
+        let metrics = one.pointer_mut(metrics).unwrap().as_object_mut();
+        metrics
+            .unwrap()
+            .retain(|name, _| !["cpu_usage", "active_residency"].contains(&&**name));
+    }
+    let all = fleet(&[one.clone(), named(one, "Attic")], &[]);
+    let past = past_with(&all, |history| {
+        for series in history
+            .series
+            .iter_mut()
+            .filter(|one| one.metric != "power")
+        {
+            for piece in &mut series.pieces {
+                piece.retain(|point| shown::number(point_at(point)) < 200.0);
+            }
+        }
+    });
+    for (state, live, ended) in [(LIVE, 0, 2), (only("Studio"), 1, 0)] {
+        let text = shown_with(Link::Live(&all), &past, (120, 40), &state).text();
+        assert_eq!(text.matches(" last 5 minutes ─").count(), live, "{text}");
+        assert_eq!(text.matches("─ no data").count(), ended, "{text}");
+    }
+}
+
+/// The graph of a machine that is gone stays in its colors until it has left, as on the page.
+#[test]
+fn a_silent_machine_has_a_graph_until_it_was_seen() {
+    let has = |one: Json, size: (usize, usize)| {
+        let all = fleet(&[named(one, "Rack")], &[]);
+        let text = text(Link::Live(&all), size, &LIVE);
+        let captions = ["last 5 minutes", "─ no data "].map(|caption| text.contains(caption));
+        let blocks = text
+            .chars()
+            .filter(|letter| ('▁'..='▇').contains(letter))
+            .count();
+        (captions, blocks > 5)
+    };
+    let (caption, since) = ([true, false], [false, true]);
+    for size in [(120, 40), (120, 20), (80, 24), (45, 42)] {
+        assert_eq!(has(studio(), size), (caption, true), "{size:?}");
+        assert_eq!(has(stale(studio()), size), (caption, true), "{size:?}");
+        assert_eq!(
+            has(away(studio(), "offline", 3), size),
+            (since, true),
+            "{size:?}"
+        );
+        assert_eq!(
+            has(away(studio(), "paused", 2), size),
+            (since, true),
+            "{size:?}"
+        );
+        // The card says since when.
+        assert_eq!(
+            has(away(studio(), "paused", 12), size),
+            ([false; 2], false),
+            "{size:?}"
+        );
+        assert_eq!(has(unfit(studio()), size), ([false; 2], false), "{size:?}");
+    }
+}
+
+/// Also before the first answer, and for a machine whose sources are too many for one.
+#[test]
+fn without_a_history_nothing_stands_elsewhere() {
+    let all = alert();
+    let mut refused = past_of(&all);
+    for one in &all.devices {
+        refused.hear_history(&one.id, Ok(None));
+    }
+    for (size, state) in [
+        ((120, 40), LIVE),
+        ((45, 42), LIVE),
+        ((120, 40), only("Desk")),
+        ((45, 42), only("Desk")),
+    ] {
+        let live = Link::Live(&all);
+        let places = |past: &Past| {
+            let screen = shown_with(live, past, size, &state);
+            let cells = screen.cells.iter().enumerate();
+            let sides = cells.filter(|(_, cell)| ["╭", "╮", "╰", "╯", "│"].contains(&&*cell.text));
+            (
+                sides.map(|(place, _)| place).collect::<Vec<_>>(),
+                screen.text(),
+            )
+        };
+        let (own, _) = places(&past_of(&all));
+        let (without, text) = places(&Past::default());
+        assert_eq!(own, without);
+        assert!(
+            !text.contains("5 minutes") && !text.contains("0–"),
+            "{text}"
+        );
+        let (without, text) = places(&refused);
+        assert_eq!(own, without);
+        assert!(
+            text.contains(" no graph ") && !text.contains("0–"),
+            "{text}"
+        );
     }
 }

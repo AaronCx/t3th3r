@@ -1,7 +1,7 @@
 //! The cells of a terminal: how many a text needs, what is left of it in less room, and a grid of them, which is one
 //! picture. `changes` makes the codes out of it, and only here.
 
-use super::colors::{Color, Colors, WHITE};
+use super::colors::{Color, Colors, OF_GRAPH, WHITE};
 use super::words;
 use unicode_width::UnicodeWidthChar;
 
@@ -163,6 +163,14 @@ impl Style {
     }
 }
 
+/// What follows the full part of a bar.
+#[derive(Clone, Copy)]
+pub enum Behind {
+    /// Dots, and before them a dark part for so many percent.
+    Dots(f64),
+    Nothing,
+}
+
 /// One picture. Places count from 0, first the column and then the row.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Grid {
@@ -281,27 +289,80 @@ impl Grid {
         self.put(x, bottom, &format!("╰{line}╯"), ink(color));
     }
 
-    /// The full part in eighths of a cell, then dots. The cell between them is only a little brighter than the ground,
-    /// so that it does not look like a third part.
+    /// The full part in eighths of a cell, then dots.
     pub fn bar(&mut self, x: usize, y: usize, columns: usize, percent: f64, color: Color) {
+        self.bar_with(x, y, columns, percent, color, Behind::Dots(0.0));
+    }
+
+    /// The cell at the end is only a little brighter than the ground, so that it does not look like a third part.
+    pub fn bar_with(
+        &mut self,
+        x: usize,
+        y: usize,
+        columns: usize,
+        percent: f64,
+        color: Color,
+        behind: Behind,
+    ) {
         // Without room there is no bar.
         let Some(ground) = self.area(x, y, columns, 1).next().map(|cell| cell.ground) else {
             return;
         };
-        let eighths =
-            (percent.clamp(0.0, 100.0) / 100.0 * columns as f64 * 8.0).round_ties_even() as usize;
+        let part_of = |percent: f64, all: usize| percent.clamp(0.0, 100.0) / 100.0 * all as f64;
+        let eighths = part_of(percent, columns * 8).round_ties_even() as usize;
         // Something small is not 0.
         let eighths = eighths.max((percent > 0.0).into());
         let (full, part) = (eighths / 8, eighths % 8);
+        let (rest, has_dots) = match behind {
+            Behind::Dots(rest) => (rest, true),
+            Behind::Nothing => (0.0, false),
+        };
+        let other = match rest > 0.0 {
+            true => part_of(percent + rest, columns).round() as usize,
+            false => 0,
+        };
+        let dark = color.on(ground, 0.55);
         let mut end = self.put(x, y, &"█".repeat(full), ink(color));
         if part > 0 {
             let sign = ["▏", "▎", "▍", "▌", "▋", "▊", "▉"][part - 1];
-            end = self.put(end, y, sign, ink(color).on(color.on(ground, 0.15)));
+            let below = match () {
+                () if full < other => dark,
+                () if has_dots => color.on(ground, 0.15),
+                () => ground,
+            };
+            end = self.put(end, y, sign, ink(color).on(below));
         }
-        let dots = "░".repeat(x + columns - end);
-        self.put(end, y, &dots, ink(color.on(ground, 0.6)));
+        // In one color it is a full block, and without colors it is still another sign.
+        let rest = "▒".repeat((x + other).saturating_sub(end));
+        end = self.put(end, y, &rest, ink(dark).on(dark));
+        if has_dots {
+            let dots = "░".repeat(x + columns - end);
+            self.put(end, y, &dots, ink(color.on(ground, 0.6)));
+        }
+    }
+
+    /// One column for each value from 0 to 1. The first eighth of the highest line is always free, so that two graphs
+    /// never touch, and a value of 0 is not empty.
+    pub fn graph(&mut self, x: usize, y: usize, rows: usize, values: &[Option<f64>], color: Color) {
+        let Some(ground) = self.area(x, y, 1, 1).next().map(|cell| cell.ground) else {
+            return;
+        };
+        let look = ink(color.on(ground, OF_GRAPH));
+        for (index, value) in values.iter().enumerate() {
+            let Some(value) = value else { continue };
+            let eighths = (value.clamp(0.0, 1.0) * (rows * 8 - 1) as f64).round() as usize;
+            for (above, y) in (y..y + rows).rev().enumerate() {
+                match eighths.max(1).saturating_sub(above * 8) {
+                    0 => break,
+                    part => self.put(x + index, y, BLOCKS[part.min(8) - 1], look),
+                };
+            }
+        }
     }
 }
+
+/// From the bottom of a cell.
+pub const BLOCKS: [&str; 8] = ["▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"];
 
 fn blank(ground: Color) -> Cell {
     Cell {
@@ -385,7 +446,7 @@ fn style_codes(before: Option<&Cell>, cell: &Cell, colors: Colors) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::super::colors::{ALERT_TILE, BAR, CPU, EMBER, MEMORY, PAGE, QUIET, TILE};
+    use super::super::colors::{ALERT_TILE, BAR, CPU, EMBER, MEMORY, PAGE, PANEL, QUIET, TILE};
     use super::super::screen::{Screen, Shown};
     use super::*;
     use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -573,6 +634,28 @@ mod tests {
     }
 
     #[test]
+    fn a_graph_grows_by_eighths_and_leaves_a_gap_empty() {
+        let mut grid = Grid::new((12, 4), TILE);
+        let values = [0.0, 0.01, 0.5, 0.99, 1.0, 7.0, -1.0];
+        let values: Vec<_> = values
+            .into_iter()
+            .map(Some)
+            .chain([None, Some(0.24)])
+            .collect();
+        grid.graph(1, 0, 2, &values, CPU);
+        grid.graph(1, 2, 1, &values, QUIET);
+        let expected = [
+            "    ▇▇▇     ",
+            " ▁▁████▁ ▄  ",
+            " ▁▁▄▇▇▇▁ ▂  ",
+            "            ",
+        ];
+        assert_eq!(lines(&grid), expected);
+        assert_eq!(grid.cells[4].ink, CPU.on(TILE, OF_GRAPH));
+        assert_eq!(grid.cells[4].ground, TILE);
+    }
+
+    #[test]
     fn a_bar_grows_by_eighths_and_the_rest_has_dots() {
         let bar = |percent| {
             let mut grid = Grid::new((4, 1), ALERT_TILE);
@@ -594,6 +677,26 @@ mod tests {
             (f64::NAN, "░░░░"),
         ] {
             assert_eq!(lines(&bar(percent)), [expected], "{percent}");
+        }
+        // With something else behind it, and without dots.
+        for (percent, behind, expected) in [
+            (25.0, Behind::Dots(25.0), "█▒░░"),
+            (30.0, Behind::Dots(20.0), "█▎░░"),
+            (30.0, Behind::Dots(60.0), "█▎▒▒"),
+            (0.0, Behind::Dots(50.0), "▒▒░░"),
+            (75.0, Behind::Dots(90.0), "███▒"),
+            (50.0, Behind::Dots(0.0), "██░░"),
+            (59.4, Behind::Nothing, "██▍ "),
+            (0.0, Behind::Nothing, "    "),
+        ] {
+            let mut grid = Grid::new((4, 1), PANEL);
+            grid.bar_with(0, 0, 4, percent, CPU, behind);
+            assert_eq!(lines(&grid), [expected], "{percent}");
+            let dark = CPU.on(PANEL, 0.55);
+            for cell in &grid.cells {
+                // One color, so that it looks like a block.
+                assert_eq!(cell.text == "▒", (cell.ink, cell.ground) == (dark, dark));
+            }
         }
         let mut grid = Grid::new((4, 1), PAGE);
         grid.bar(1, 0, 0, 50.0, CPU);

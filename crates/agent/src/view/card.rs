@@ -367,7 +367,7 @@ fn fan(device: &Device) -> Option<Field> {
     })
 }
 
-/// Of a Mac, one number is the whole machine.
+/// Of a Mac, one number is the whole machine. Its frame has it already, and also the swap.
 fn parts(device: &Device) -> Vec<Field> {
     if is_mac(device) {
         return vec![];
@@ -391,31 +391,44 @@ fn parts(device: &Device) -> Vec<Field> {
         (Kind::PageFile, "Page file", "page_file_used"),
     ];
     let more = more.map(|(kind, label, name)| (kind, label.to_string(), own(name)));
-    let part = |(kind, label, metric): (Kind, String, Option<Metric>)| {
-        let metric = metric?;
-        let note = match &*metric.status {
-            "measured" => "measured".into(),
-            "estimated" => "estimate".into(),
-            // "Processor: none here" would say that the machine has no processor.
-            "unavailable"
-                if metric.unit == "watts" && metric.reason.as_deref() == Some("not_present") =>
-            {
-                "not measured here".into()
-            }
-            "unavailable" => why(false, Some(&metric)),
-            other => words::visible(other),
-        };
-        let (value, unit) = match metric.value.map(number) {
-            Some(value) if metric.unit == "watts" => (words::short(value), "W"),
-            Some(value) => words::size(value),
-            None => (DASH.into(), ""),
-        };
-        Some(Field {
-            note,
-            ..Field::new(kind, &label, value, unit)
-        })
+    let all = gpus.chain(more);
+    all.filter_map(|(kind, label, metric)| Some(part(kind, &label, &metric?)))
+        .collect()
+}
+
+/// The same of a Mac, for the details of a program. They have no other place for it.
+pub fn whole_mac(device: &Device) -> Vec<Field> {
+    let all = [
+        (Kind::Power, "Whole Mac", "system_power"),
+        (Kind::Ram, "Swap", "swap_used"),
+    ];
+    let all = all.into_iter();
+    all.filter_map(|(kind, label, name)| Some(part(kind, label, device.metrics.get(name)?)))
+        .collect()
+}
+
+fn part(kind: Kind, label: &str, metric: &Metric) -> Field {
+    let note = match &*metric.status {
+        "measured" => "measured".into(),
+        "estimated" => "estimate".into(),
+        // "Processor: none here" would say that the machine has no processor.
+        "unavailable"
+            if metric.unit == "watts" && metric.reason.as_deref() == Some("not_present") =>
+        {
+            "not measured here".into()
+        }
+        "unavailable" => why(false, Some(metric)),
+        other => words::visible(other),
     };
-    gpus.chain(more).filter_map(part).collect()
+    let (value, unit) = match metric.value.map(number) {
+        Some(value) if metric.unit == "watts" => (words::short(value), "W"),
+        Some(value) => words::size(value),
+        None => (DASH.into(), ""),
+    };
+    Field {
+        note,
+        ..Field::new(kind, label, value, unit)
+    }
 }
 
 fn kind(device: &Device, gpu: &Gpu) -> &'static str {

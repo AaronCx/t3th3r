@@ -1,5 +1,6 @@
 //! Asks the hub on this computer. Its lock says whether it runs, and its file has the address and the token.
 
+use super::past;
 use crate::background::client::{Connection, Failure, Reply};
 use crate::background::files::Files;
 use crate::background::token::Pairing;
@@ -7,7 +8,7 @@ use std::fs::{File, TryLockError};
 use std::io::{self, ErrorKind};
 use std::path::Path;
 use std::time::{Duration, Instant};
-use t3th3r_proto::api::Devices;
+use t3th3r_proto::api::{Devices, History};
 
 /// The most bytes of one answer. Three machines have about 10,000.
 const MOST: usize = 2 * 1024 * 1024;
@@ -55,12 +56,29 @@ impl<'a> Hub<'a> {
     }
 
     pub fn devices(&mut self) -> Result<Devices, Problem> {
-        let reply = self.ask("/v1/devices")?;
+        let reply = self.ask("/v1/devices", self.whole)?;
         serde_json::from_slice(&reply.body).map_err(|_| Problem::OtherVersion)
     }
 
-    fn ask(&mut self, path: &str) -> Result<Reply, Problem> {
-        let end = Instant::now() + self.whole;
+    /// The last 5 minutes of a machine. None if the hub refuses the question, because the machine has too many sources.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub fn history(&mut self, id: &str, limit: Duration) -> Result<Option<History>, Problem> {
+        let letter = |byte| match byte {
+            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' => char::from(byte).to_string(),
+            _ => format!("%{byte:02X}"),
+        };
+        let id: String = id.bytes().map(letter).collect();
+        let path = format!("/v1/history?device={id}&{}", past::QUESTION);
+        let reply = self.ask(&path, limit)?;
+        if reply.status == 400 {
+            return Ok(None);
+        }
+        let history = serde_json::from_slice(&reply.body);
+        history.map(Some).map_err(|_| Problem::OtherVersion)
+    }
+
+    fn ask(&mut self, path: &str, limit: Duration) -> Result<Reply, Problem> {
+        let end = Instant::now() + limit;
         match is_held(&self.files.lock) {
             Ok(Some(true)) => {}
             Ok(Some(false)) => return Err(Problem::NotRunning),
@@ -105,7 +123,8 @@ impl<'a> Hub<'a> {
         let left = end.saturating_duration_since(Instant::now());
         let reply = connection.get(path, &token, MOST, left)?;
         match reply.status {
-            200 => {
+            // The connection is still good after a question that the hub refuses.
+            200 | 400 => {
                 self.open = Some((connection, token));
                 Ok(reply)
             }
@@ -224,6 +243,71 @@ mod tests {
             let token = format!("Authorization: Bearer {}", "a".repeat(64));
             assert!(lines.any(|line| line == token));
         }
+    }
+
+    #[test]
+    fn a_history_comes_over_the_same_connection_or_is_refused() {
+        const HISTORY: &str = include_str!("../../../hub/tests/fixtures/history.json");
+        let home = TestHome::new("history");
+        let files = Files::new(HUB, &home.0);
+        let _lock = lock(HUB, &files).unwrap();
+        let fake = FakeHub::start(|request| {
+            let has = |text: &str| request.head.contains(text);
+            Answer::Bytes(match () {
+                () if has("/v1/devices ") => answer(200, DEVICES),
+                () if has("device=good&") => answer(200, HISTORY),
+                () if has("device=many&") => answer(400, "{}"),
+                () if has("device=broken&") => answer(200, "{\"device\":1}"),
+                () if has("device=old&") => answer(401, "{}"),
+                () => answer(404, "{}"),
+            })
+        });
+        write_token(&files, fake.address, "a");
+        let mut hub = patient(&files);
+        assert!(hub.devices().is_ok());
+        let history = hub.history("good", LONG).unwrap().unwrap();
+        assert_eq!(history.series.len(), 2);
+        assert_eq!(hub.history("many", LONG), Ok(None));
+        assert_eq!(hub.history("broken", LONG), Err(Problem::OtherVersion));
+        assert!(hub.devices().is_ok());
+        assert_eq!(fake.connections(), 1);
+        // Each of these needs a new connection, and the next question gets its answer.
+        assert_eq!(hub.history("gone", LONG), Err(Problem::NoAnswer));
+        assert_eq!(hub.history("old", LONG), Err(Problem::OtherVersion));
+        assert_eq!(hub.history("a b\r\nX: é", LONG), Err(Problem::NoAnswer));
+        assert!(hub.devices().is_ok());
+        let requests = fake.requests();
+        let lines = requests.iter().map(|one| one.head.lines().next().unwrap());
+        let lines: Vec<_> = lines.collect();
+        assert_eq!(
+            lines[1],
+            format!("GET /v1/history?device=good&{} HTTP/1.1", past::QUESTION)
+        );
+        assert!(
+            lines[lines.len() - 2]
+                .starts_with("GET /v1/history?device=a%20b%0D%0AX%3A%20%C3%A9&metric=")
+        );
+    }
+
+    #[test]
+    fn a_history_that_hangs_ends_with_its_time_and_holds_up_no_number() {
+        let home = TestHome::new("history hangs");
+        let files = Files::new(HUB, &home.0);
+        let _lock = lock(HUB, &files).unwrap();
+        let fake = FakeHub::start(|request| match request.head.contains("/v1/devices ") {
+            true => Answer::Bytes(answer(200, DEVICES)),
+            false => Answer::Silence,
+        });
+        write_token(&files, fake.address, "a");
+        let mut hub = patient(&files);
+        for _ in 0..2 {
+            assert!(hub.devices().is_ok());
+            let start = Instant::now();
+            let short = Duration::from_millis(200);
+            assert_eq!(hub.history("one", short), Err(Problem::NoAnswer));
+            assert!(start.elapsed() < SOON);
+        }
+        assert!(hub.devices().is_ok());
     }
 
     #[test]

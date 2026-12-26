@@ -5,8 +5,11 @@ use super::card::{self, DASH};
 use super::cells::{Grid, Style, cut, ink, width, wrap};
 use super::colors::*;
 use super::explain;
-use super::machines::{self, last_machine, plan};
+use super::machines::{self, Form, Graphs, Plan, last_machine, plan};
+use super::past::Past;
+use super::programs::{self, List, ORDER_MS, Sort, View};
 use super::shown::{self, Alert, Fleet, Machine};
+use super::table::{self, Table};
 use super::totals::Sum;
 use super::words;
 use t3th3r_proto::api::Devices;
@@ -47,14 +50,23 @@ impl<'a> Link<'a> {
 }
 
 /// What the keys have changed.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Default, PartialEq)]
 pub struct State {
     /// The id of the only machine that is shown. The hub can forget it, and then all are shown.
     pub machine: Option<String>,
     /// The first line of the explanation, if it is open.
     pub explained: Option<usize>,
-    /// How many machines stand above a list that has no room for all.
+    /// How many rows stand above the visible ones, in the list that the arrows scroll.
     pub scrolled: usize,
+    pub sort: Sort,
+    /// Whether the names of the programs are hidden.
+    pub is_hidden: bool,
+    /// An arrow has chosen the program, so its row stays visible. After `s` the list begins with its first row.
+    pub is_followed: bool,
+    /// The clock of the hub when somebody went through the programs. For some seconds they keep their places.
+    pub moved_ms: Option<u64>,
+    /// The programs after the last answer or key. The next list follows this one, so that no row runs away.
+    pub list: Option<List>,
 }
 
 /// All machines, or the only one that is shown. Without numbers there is none.
@@ -69,49 +81,137 @@ fn chosen<'a>(link: Link, fleet: Option<&'a Fleet>, state: &State) -> &'a [Machi
     one.map_or(all, std::slice::from_ref)
 }
 
-/// The keys that do something while nothing covers the machines.
-fn usable(
-    link: Link,
-    fleet: Option<&Fleet>,
-    size: (usize, usize),
-    state: &State,
-) -> Vec<&'static str> {
-    let has_many = fleet.is_some_and(|fleet| fleet.machines.len() > 1);
-    let last = last_machine(size, chosen(link, fleet, state));
-    let keys = [
-        ("q", true),
-        ("m", link.is_known() && has_many),
-        ("?", true),
-        ("↑↓", last > 0),
-    ];
-    keys.into_iter()
-        .filter(|(_, does)| *does)
-        .map(|(key, _)| key)
-        .collect()
+/// The programs as they are now. None if the hub is gone.
+pub fn list(link: Link, state: &State) -> Option<List> {
+    let all = link.devices().filter(|_| link.is_known())?;
+    Some(list_of(all, &shown::fleet(all).machines, state))
 }
 
-/// The largest number of lines that the arrows can scroll away. 0 if everything has room.
-pub fn last_scroll(link: Link, size: (usize, usize), state: &State) -> usize {
+fn list_of(all: &Devices, machines: &[Machine], state: &State) -> List {
+    let is_soon = |then: u64| all.now_ms.abs_diff(then) <= ORDER_MS;
+    let view = View {
+        sort: state.sort,
+        tab: state.machine.as_deref(),
+        is_hidden: state.is_hidden,
+        is_held: state.moved_ms.is_some_and(is_soon),
+    };
+    programs::list(state.list.as_ref(), all, machines, &view)
+}
+
+/// What the arrows do. Only one list can have more rows than room, because the machines take the room of the programs
+/// first. With a number they scroll so many lines at most.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Arrows {
+    Nothing,
+    Machines(usize),
+    Programs(usize),
+    /// The next program, whose details stand beside the list. So many of them are visible.
+    Choice(usize),
+    Explanation(usize),
+}
+
+/// The machines that are shown, and the programs below them.
+struct Body<'a> {
+    machines: &'a [Machine],
+    plan: Plan,
+    list: List,
+    arrows: Arrows,
+}
+
+impl<'a> Body<'a> {
+    /// None if there is no number to show.
+    fn new(
+        link: Link,
+        fleet: Option<&'a Fleet>,
+        size: (usize, usize),
+        state: &State,
+    ) -> Option<Self> {
+        let machines = chosen(link, fleet, state);
+        let (all, fleet) = link.devices().zip(fleet)?;
+        if machines.is_empty() {
+            return None;
+        }
+        let plan = plan(size, machines);
+        let list = list_of(all, &fleet.machines, state);
+        let further = list.rows.len().saturating_sub(table::room(plan.programs));
+        let arrows = match last_machine(size, machines) {
+            0 if plan.programs == 0 => Arrows::Nothing,
+            0 if table::has_details(size.0, plan.programs, &list) => {
+                Arrows::Choice(table::room(plan.programs))
+            }
+            0 if further > 0 => Arrows::Programs(further),
+            0 => Arrows::Nothing,
+            last => Arrows::Machines(last),
+        };
+        Some(Self {
+            machines,
+            plan,
+            list,
+            arrows,
+        })
+    }
+}
+
+/// A key that does something, with its word in the last row and its sentence in the explanation.
+pub type Key = (&'static str, &'static str, &'static str);
+
+/// The keys that do something while nothing covers the machines.
+fn usable(fleet: Option<&Fleet>, body: Option<&Body>, state: &State) -> Vec<Key> {
+    let has_many = fleet.is_some_and(|fleet| fleet.machines.len() > 1);
+    let has_programs =
+        body.is_some_and(|body| body.plan.programs > 0 && !body.list.rows.is_empty());
+    let (names, sort) = match state.is_hidden {
+        true => ("Show names", "Sort by CPU or memory"),
+        false => ("Hide names", "Sort by CPU, memory, name"),
+    };
+    let (word, sentence) = match body.map(|body| body.arrows) {
+        Some(Arrows::Choice(_)) => ("Program", "Choose a program"),
+        Some(Arrows::Programs(_)) => ("More", "See more programs"),
+        Some(Arrows::Machines(_)) => ("More", "See more machines"),
+        _ => ("", ""),
+    };
+    let keys = [
+        (true, ("q", "Quit", "Quit. Ctrl+C does the same")),
+        (has_programs, ("s", "Sort", sort)),
+        (
+            has_many && body.is_some(),
+            ("m", "Machine", "All machines, or one of them"),
+        ),
+        (has_programs, ("h", names, "Hide or show names of programs")),
+        (true, ("?", "Explain", "Open and close this")),
+        (!word.is_empty(), ("↑↓", word, sentence)),
+    ];
+    let keys = keys.into_iter().filter(|(does, _)| *does);
+    keys.map(|(_, key)| key).collect()
+}
+
+/// What the keys do now: whether there are programs that they can change, and the arrows.
+pub fn uses(link: Link, size: (usize, usize), state: &State) -> (bool, Arrows) {
     let (columns, rows) = size;
     if columns < LEAST.0 || rows < LEAST.1 {
-        return 0;
+        return (false, Arrows::Nothing);
     }
     let fleet = link.devices().map(shown::fleet);
-    if state.explained.is_none() {
-        return last_machine(size, chosen(link, fleet.as_ref(), state));
+    let body = Body::new(link, fleet.as_ref(), size, state);
+    let keys = usable(fleet.as_ref(), body.as_ref(), state);
+    if state.explained.is_some() {
+        let last = explain::last_line(columns, rows - 1 - head_rows(columns), &keys);
+        return (false, Arrows::Explanation(last));
     }
-    let keys = usable(link, fleet.as_ref(), size, state);
-    explain::last_line(columns, rows - 1 - head_rows(columns), &keys)
+    let has_programs = keys.iter().any(|(key, ..)| *key == "s");
+    (
+        has_programs,
+        body.map_or(Arrows::Nothing, |body| body.arrows),
+    )
 }
 
-/// How many lines an arrow scrolls: one machine, or half of what is visible of the explanation.
-pub fn step((columns, rows): (usize, usize), state: &State) -> usize {
-    let visible = rows.saturating_sub(1 + head_rows(columns) + 2);
-    state.explained.map_or(1, |_| (visible / 2).max(1))
+/// How many lines an arrow scrolls in the explanation: half of what is visible.
+pub fn step((columns, rows): (usize, usize)) -> usize {
+    (rows.saturating_sub(1 + head_rows(columns) + 2) / 2).max(1)
 }
 
 /// `now_ms` is the time of day. The colors are always the same, and `changes` makes those of the terminal.
-pub fn draw(link: Link, now_ms: u64, size: (usize, usize), state: &State) -> Grid {
+pub fn draw(link: Link, past: &Past, now_ms: u64, size: (usize, usize), state: &State) -> Grid {
     let mut grid = Grid::new(size, PAGE);
     let (columns, rows) = size;
     if columns < LEAST.0 || rows < LEAST.1 {
@@ -126,30 +226,50 @@ pub fn draw(link: Link, now_ms: u64, size: (usize, usize), state: &State) -> Gri
         }
     }
     let fleet = fleet.as_ref();
-    let shown = chosen(link, fleet, state);
-    draw_head(&mut grid, link, fleet.filter(|_| !shown.is_empty()), now_ms);
+    let body = Body::new(link, fleet, size, state);
+    draw_head(&mut grid, link, fleet.filter(|_| body.is_some()), now_ms);
     let top = head_rows(columns);
-    if let Some(fleet) = fleet.filter(|_| !shown.is_empty()) {
-        let plan = plan(size, shown);
+    if let Some((body, (all, fleet))) = body.as_ref().zip(link.devices().zip(fleet)) {
+        let plan = &body.plan;
         draw_sums(&mut grid, top, plan.sums, &fleet.totals);
         let y = top + plan.sums;
-        machines::draw(&mut grid, y, &plan, &fleet.machines, shown, state.scrolled);
+        let graphs = Graphs { past, now_ms };
+        let scrolled = state.scrolled;
+        machines::draw(
+            &mut grid,
+            y,
+            plan,
+            &fleet.machines,
+            body.machines,
+            scrolled,
+            &graphs,
+        );
+        if plan.programs > 0 {
+            let table = Table {
+                all,
+                fleet: &fleet.machines,
+                list: &body.list,
+                is_hidden: state.is_hidden,
+                scrolled,
+                has_power: plan.form == Form::Full,
+            };
+            table.draw(&mut grid, y + plan.rows, plan.programs, &graphs);
+        }
     } else {
         draw_box(&mut grid, top, link, fleet, now_ms);
     }
     if matches!(link, Link::Reconnecting(_)) {
         dim(&mut grid, top);
     }
-    let mut keys = usable(link, fleet, size, state);
+    let mut keys = usable(fleet, body.as_ref(), state);
     if let Some(start) = state.explained {
         let last = explain::draw(&mut grid, top, &keys, start);
-        keys = if last > 0 {
-            vec!["q", "?", "↑↓"]
-        } else {
-            vec!["q", "?"]
-        };
+        keys = vec![("q", "Quit", ""), ("?", "Close", "")];
+        if last > 0 {
+            keys.push(("↑↓", "More", ""));
+        }
     }
-    draw_keys(&mut grid, &keys, state.explained.is_some());
+    draw_keys(&mut grid, &keys);
     grid
 }
 
@@ -536,13 +656,19 @@ fn draw_box(grid: &mut Grid, top: usize, link: Link, fleet: Option<&Fleet>, now_
     }
 }
 
-/// The hub is silent: all colors go, also those of the bars. The orange letters and frames of an alert stay.
+/// The hub is silent: all colors go, also those of the bars and of the chosen row. The orange letters and frames of an
+/// alert stay.
 fn dim(grid: &mut Grid, top: usize) {
-    let [bar, dots] = [0.42, 0.32].map(|part| QUIET.on(PAGE, part));
+    let [bar, dots, rest] = [0.42, 0.32, 0.22].map(|part| QUIET.on(PAGE, part));
     let (columns, rows) = (grid.columns, grid.rows);
     for cell in grid.area(0, top, columns, rows - 1 - top) {
-        // A word on a bar.
-        if !GROUNDS.contains(&cell.ground) {
+        if cell.ground == CHOSEN_ROW {
+            (cell.ground, cell.is_reversed) = (STRIPE, false);
+        }
+        if cell.text() == "▒" {
+            (cell.ink, cell.ground) = (rest, rest);
+        } else if !GROUNDS.contains(&cell.ground) {
+            // A word on a bar.
             (cell.ink, cell.ground) = match cell.text() {
                 text if text.starts_with(is_block) => (bar, TILE),
                 _ => (WHITE, bar),
@@ -551,6 +677,8 @@ fn dim(grid: &mut Grid, top: usize) {
             cell.ink = dots;
         } else if cell.text().starts_with(is_block) {
             cell.ink = bar;
+        } else if cell.ink == BLUE {
+            cell.ink = FRAME;
         } else if ![EMBER, FRAME].contains(&cell.ink) {
             cell.ink = QUIET;
         }
@@ -564,29 +692,24 @@ fn is_block(letter: char) -> bool {
 }
 
 /// Only keys that change something now. In a narrow window some lose their word.
-fn draw_keys(grid: &mut Grid, keys: &[&'static str], is_explained: bool) {
+fn draw_keys(grid: &mut Grid, keys: &[Key]) {
     let y = grid.rows - 1;
     let room = grid.columns - 2;
     grid.fill(0, y, grid.columns, 1, BAR);
-    let word = |key: &str| match key {
-        "q" => "Quit",
-        "m" => "Machine",
-        "?" if is_explained => "Close",
-        "?" => "Explain",
-        _ => "More",
-    };
-    let mut keys: Vec<_> = keys.iter().map(|key| (*key, word(key))).collect();
+    let mut keys: Vec<_> = keys.iter().map(|(key, word, _)| (*key, *word)).collect();
     let size = |keys: &[(&str, &str)]| -> usize {
         let one = |(key, word): &(&str, &str)| {
             width(key) + if word.is_empty() { 0 } else { 1 + width(word) }
         };
         keys.iter().map(one).sum()
     };
-    for short in ["↑↓", "?", "m"] {
+    // "Hide" for "Hide names" is the first one.
+    for (short, words) in [("h", 1), ("↑↓", 0), ("h", 0), ("?", 0), ("m", 0)] {
         if size(&keys) + keys.len() - 1 > room {
-            keys.iter_mut()
-                .filter(|(key, _)| *key == short)
-                .for_each(|(_, word)| *word = "");
+            let own = keys.iter_mut().filter(|(key, _)| *key == short);
+            own.for_each(|(_, word)| {
+                *word = word.split(' ').next().filter(|_| words > 0).unwrap_or("")
+            });
         }
     }
     let gap = ((room - size(&keys)) / (keys.len() - 1)).min(4);

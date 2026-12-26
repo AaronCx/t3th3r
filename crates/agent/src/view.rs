@@ -14,6 +14,10 @@ mod layout;
 mod line;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod machines;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod past;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod programs;
 #[cfg(all(test, target_os = "macos"))]
 #[allow(dead_code)]
 #[path = "../tests/terminal/pty.rs"]
@@ -23,6 +27,8 @@ mod pty;
 #[path = "../tests/terminal/screen.rs"]
 mod screen;
 mod shown;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod table;
 #[cfg(target_os = "macos")]
 mod terminal;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]

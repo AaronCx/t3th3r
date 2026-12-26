@@ -75,6 +75,13 @@ pub fn memory(bytes: f64, total: f64) -> (String, String) {
     (short(part), format!("of {}", installed(total)))
 }
 
+/// A part of something that is no hardware, in the unit of that: "5.2" and "of 16.5 GB".
+pub fn part(bytes: f64, all: f64) -> (String, String) {
+    let (value, unit) = size(all);
+    let one = if unit == "TB" { GB * 1_024.0 } else { GB };
+    (short(bytes / one), format!("of {value} {unit}"))
+}
+
 /// Watt-hours or kilowatt-hours.
 pub fn energy(watt_hours: f64) -> (String, &'static str) {
     match watt_hours {
@@ -143,6 +150,16 @@ pub fn reason(word: Option<&str>) -> String {
         Some("read_failed") => "read failed".into(),
         Some("system_default") => "not set, so macOS decides".into(),
         Some(word) => visible(word),
+    }
+}
+
+/// Why nobody measured a machine for some time. Nothing if nobody knows it.
+pub fn gap(word: &str) -> String {
+    match word {
+        "missing" => String::new(),
+        "stopped" => "agent stopped".into(),
+        "asleep" => "slept".into(),
+        _ => visible(word),
     }
 }
 

@@ -3,15 +3,9 @@
 
 use super::cells::{Grid, Style, ink, width, wrap};
 use super::colors::*;
-use super::layout::is_wide;
+use super::layout::{Key, is_wide};
 
-const KEYS: [(&str, &str); 4] = [
-    ("q", "Quit. Ctrl+C does the same"),
-    ("m", "All machines, or one of them"),
-    ("?", "Open and close this"),
-    ("↑↓", "See more machines"),
-];
-pub const SIGNS: [(&str, Color, &str); 11] = [
+pub const SIGNS: [(&str, Color, &str); 12] = [
     ("● online", GREEN, "Sends readings"),
     ("◐ waiting", QUIET, "No reading since the hub started"),
     ("◐ stale", QUIET, "Silent for over 5 s"),
@@ -31,8 +25,9 @@ pub const SIGNS: [(&str, Color, &str); 11] = [
     ("— dash", WHITE, "No value, and never a 0"),
     ("est.", QUIET, "The real one can differ"),
     ("███░░ bar", CPU, "Bright: this value. Dots: the rest"),
+    ("▃▃  ▃ gap", CPU, "No reading for over 5 s"),
 ];
-pub const WORDS: [(&str, &str); 9] = [
+pub const WORDS: [(&str, &str); 10] = [
     (
         "CPU, GPU",
         "The processor, and the chip for graphics and AI: how busy they are.",
@@ -60,6 +55,10 @@ pub const WORDS: [(&str, &str); 9] = [
     (
         "Sums",
         "Watts and their cost are those of the machines that are online and measure them.",
+    ),
+    (
+        "Programs",
+        "The largest, not all. On a Mac only those of one account.",
     ),
     (
         "Alert",
@@ -92,16 +91,16 @@ fn part(title: &str, room: usize, indent: usize, rows: &[(&str, Style, &str, Sty
 }
 
 /// Two columns, or everything below each other with the words first. `keys` are those that do something.
-fn columns(columns: usize, keys: &[&str]) -> Vec<Vec<Line>> {
+fn columns(columns: usize, keys: &[Key]) -> Vec<Vec<Line>> {
     let is_wide = is_wide(columns);
     let room = if is_wide {
         (columns - 6) / 2
     } else {
         columns - 4
     };
-    let own = KEYS.iter().filter(|(key, _)| keys.contains(key));
-    let own: Vec<_> = own
-        .map(|(key, text)| (*key, ink(KEY).bold(), *text, ink(WHITE)))
+    let own: Vec<_> = keys
+        .iter()
+        .map(|(key, _, text)| (*key, ink(KEY).bold(), *text, ink(WHITE)))
         .collect();
     let signs = SIGNS.map(|(sign, color, text)| {
         let look = if color == WHITE {
@@ -124,13 +123,13 @@ fn columns(columns: usize, keys: &[&str]) -> Vec<Vec<Line>> {
 }
 
 /// How many lines the arrows can scroll away, with `rows` for all of it.
-pub fn last_line(width: usize, rows: usize, keys: &[&str]) -> usize {
+pub fn last_line(width: usize, rows: usize, keys: &[Key]) -> usize {
     let most = columns(width, keys).iter().map(Vec::len).max();
     most.unwrap_or(0).saturating_sub(rows - 2)
 }
 
 /// Covers everything below the head. Gives the same as `last_line`.
-pub fn draw(grid: &mut Grid, top: usize, keys: &[&str], start: usize) -> usize {
+pub fn draw(grid: &mut Grid, top: usize, keys: &[Key], start: usize) -> usize {
     let (width, rows) = (grid.columns, grid.rows - 1 - top);
     let columns = columns(width, keys);
     let last = last_line(width, rows, keys);

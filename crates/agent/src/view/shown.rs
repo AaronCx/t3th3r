@@ -25,6 +25,7 @@ pub fn fleet(all: &Devices) -> Fleet {
             name: words::name(&device.name),
             state: state(device, all.now_ms),
             has_alert: all.alerts.iter().any(|alert| alert.device == device.id),
+            seen_ms: device.last_seen_ms,
             card: card::card(device, &readings, &all.alerts, all.now_ms),
             readings,
         }
@@ -42,6 +43,8 @@ pub struct Machine {
     pub name: String,
     pub state: State,
     pub has_alert: bool,
+    /// When the hub has last heard it.
+    pub seen_ms: Option<u64>,
     pub readings: Readings,
     /// The same and more, for the live view.
     pub card: Card,
@@ -320,6 +323,8 @@ fn sums(all: &Devices) -> Sums {
 #[cfg(test)]
 mod tests {
     use super::super::card::{DASH, Field};
+    use super::super::past::{self, Lines};
+    use super::super::programs::{self, Choice, List, Sort, View};
     use super::*;
     use serde::Deserialize;
     use serde_json::{Value as Json, json};
@@ -635,6 +640,279 @@ mod tests {
         json!(said)
     }
 
+    #[cfg(target_os = "macos")]
+    fn gap_of(from: &Json) -> Json {
+        let now_ms = local(&from["now"]);
+        let breaks: Vec<(String, u64, u64)> =
+            serde_json::from_value(from["breaks"].clone()).unwrap();
+        let of = |(kind, ago, ms): (String, u64, u64)| {
+            let to_ms = now_ms - ago;
+            json!({"kind": kind, "from_ms": to_ms - ms, "to_ms": to_ms, "ms": ms})
+        };
+        let mut lines = Lines::default();
+        lines.hear_history(history(
+            now_ms - 300_000,
+            now_ms,
+            json!([]),
+            breaks.into_iter().map(of).collect(),
+        ));
+        json!(lines.gap(now_ms).map_or(String::new(), |(_, text)| text))
+    }
+
+    #[cfg(target_os = "macos")]
+    fn caption_of(from: &Json) -> Json {
+        let now_ms = local(&from["now"]);
+        let [end, seen] = ["end", "seen"].map(|name| now_ms - from[name].as_u64().unwrap());
+        json!(past::caption(end, Some(seen), now_ms))
+    }
+
+    fn history(from_ms: u64, to_ms: u64, series: Json, breaks: Json) -> api::History {
+        let all = json!({
+            "device": "", "from_ms": from_ms, "to_ms": to_ms, "step_ms": 1_000, "series": series,
+            "breaks": breaks,
+        });
+        serde_json::from_value(all).unwrap()
+    }
+
+    /// The line of the CPU of a machine, and when its history is due. All times are milliseconds after the same
+    /// moment. An event has its value, the age of the value and its source, and a history has pieces with seconds and
+    /// a source. All values are whole.
+    fn points_of(steps: &Json) -> Json {
+        const START: u64 = 1_800_000_000_000;
+        let all: Devices = serde_json::from_str(DEVICES).unwrap();
+        let mut device = all.devices[0].clone();
+        device.metrics.retain(|name, _| name == "cpu_usage");
+        (device.gpus, device.power) = (vec![], None);
+        let mut lines = Lines::default();
+        for step in steps.as_array().unwrap() {
+            let now = START + step[1].as_u64().unwrap();
+            match step[0].as_str().unwrap() {
+                "begin" => lines.begin(now),
+                "asked" => lines.asked(),
+                "event" => {
+                    let cpu = device.metrics.get_mut("cpu_usage").unwrap();
+                    cpu.value = serde_json::from_value(step[2].clone()).unwrap();
+                    cpu.age_ms = Some(step[3].as_u64().unwrap_or(0));
+                    cpu.source = step[4].as_str().unwrap_or("one").to_string().into();
+                    lines.hear(&device, now);
+                }
+                _ => {
+                    let series = step.as_array().unwrap()[2..].iter().map(|one| {
+                        let (source, pieces) = one.as_array().unwrap().split_first().unwrap();
+                        json!({
+                            "metric": "cpu_usage", "gpu": null, "sources": [source], "unit": "percent",
+                            "status": "measured", "pieces": pieces,
+                        })
+                    });
+                    lines.hear_history(history(START, now, series.collect(), json!([])));
+                }
+            }
+        }
+        let pieces = lines.kinds[0].iter().map(|piece| {
+            let points = piece.points.iter();
+            points
+                .map(|(at, value)| (at - START, *value as u64))
+                .collect()
+        });
+        let pieces: Vec<Vec<_>> = pieces.collect();
+        json!({"pieces": pieces, "again": lines.again.map(|again| again - START)})
+    }
+
+    /// An invented machine with a list. Its name is its id, and each program has its name, its CPU usage and its GB.
+    fn with_programs(name: &str, own: &Json) -> Device {
+        let all: Json = serde_json::from_str(DEVICES).unwrap();
+        let is_mac = own["platform"] == "macos";
+        let mut device = all["devices"][if is_mac { 0 } else { 1 }].clone();
+        let bytes = |gb: &Json| json!((gb.as_f64().unwrap() * f64::from(1 << 30)).round() as u64);
+        match own.get("ram") {
+            Some(Json::Null) => drop(
+                device["metrics"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("memory_total"),
+            ),
+            Some(ram) => {
+                device["metrics"]["memory_used"]["value"] = bytes(&ram[0]);
+                device["metrics"]["memory_total"]["value"] = bytes(&ram[1]);
+            }
+            None => {}
+        }
+        (device["id"], device["name"], device["problems"]) = (json!(name), json!(name), json!([]));
+        for name in ["state", "problems"] {
+            if let Some(value) = own.get(name) {
+                device[name] = value.clone();
+            }
+        }
+        device["programs"] = own["programs"].clone();
+        if let Some(programs) = device["programs"].as_object_mut() {
+            for list in ["by_cpu", "by_memory"] {
+                let rows = programs.get(list).and_then(Json::as_array).cloned();
+                let row = |row: Json| json!({"name": row[0], "cpu_percent": row[1], "memory_bytes": bytes(&row[2])});
+                let rows: Vec<_> = rows.unwrap_or_default().into_iter().map(row).collect();
+                programs.insert(list.into(), json!(rows));
+            }
+            for (name, value) in [
+                ("status", json!("measured")),
+                ("source", json!("one")),
+                ("scope", json!("machine")),
+                ("age_ms", json!(600)),
+                ("window_ms", json!(5_000)),
+            ] {
+                programs.entry(name).or_insert(value);
+            }
+        }
+        serde_json::from_value(device).unwrap()
+    }
+
+    fn sort_of(name: &Json) -> Sort {
+        match name.as_str().unwrap() {
+            "cpu" => Sort::Cpu,
+            "memory" => Sort::Memory,
+            _ => Sort::Name,
+        }
+    }
+
+    fn name_of_sort(sort: Sort) -> String {
+        format!("{sort:?}").to_lowercase()
+    }
+
+    /// The list of the programs after each answer of the hub, in lines. A step has the seconds since the first one, and
+    /// what is not as before.
+    fn programs_of(steps: &Json) -> Json {
+        let mut all: Devices = serde_json::from_str(DEVICES).unwrap();
+        all.alerts.clear();
+        let start = all.now_ms;
+        let mut view = json!({"sort": "cpu", "tab": null, "isHidden": false, "isHeld": false});
+        let mut before: Option<List> = None;
+        let mut said = Vec::new();
+        for step in steps.as_array().unwrap() {
+            all.now_ms = start + (step["after"].as_f64().unwrap() * 1_000.0).round() as u64;
+            if let Some(machines) = step["machines"].as_array() {
+                let machine = |own: &Json| with_programs(own[0].as_str().unwrap(), &own[1]);
+                all.devices = machines.iter().map(machine).collect();
+            }
+            if let Some(other) = step["view"].as_object() {
+                view.as_object_mut().unwrap().extend(other.clone());
+            }
+            if let Some(pick) = step["pick"].as_array() {
+                let is_it = |row: &programs::Row| {
+                    [&row.program.device, &row.program.name]
+                        == [pick[0].as_str().unwrap(), pick[1].as_str().unwrap()]
+                };
+                let list = before.as_mut().unwrap();
+                while !list.rows.get(list.place).is_some_and(is_it) {
+                    let place = list.place;
+                    list.step(true);
+                    assert_ne!(place, list.place);
+                }
+            }
+            let own = View {
+                sort: sort_of(&view["sort"]),
+                tab: view["tab"].as_str(),
+                is_hidden: view["isHidden"] == true,
+                is_held: view["isHeld"] == true,
+            };
+            let list = programs::list(before.as_ref(), &all, &fleet(&all).machines, &own);
+            let tabs = list.tabs.iter().map(|(id, count)| match count {
+                Some(count) => format!(" | {id} {count}"),
+                None => format!(" | {id}"),
+            });
+            let mut lines = vec![name_of_sort(list.sort)];
+            if !list.tabs.is_empty() {
+                lines[0] += &format!(" | All {}{}", list.count, tabs.collect::<String>());
+            }
+            for (place, row) in list.rows.iter().enumerate() {
+                let sign = if list.is_there && place == list.place {
+                    "> "
+                } else {
+                    ""
+                };
+                let size = format!("{} {}", row.size.0, row.size.1);
+                let [cpu, memory] = row.bars.map(f64::round);
+                let old = if row.is_old { " | old" } else { "" };
+                lines.push(format!(
+                    "{sign}{} | {} | {} | {} | {cpu} | {memory}{old}",
+                    row.label,
+                    row.program.device,
+                    row.cpu,
+                    size.trim()
+                ));
+            }
+            lines.extend(list.notes.iter().map(|note| note.text(str::to_string)));
+            lines.push(match &list.program {
+                Some(Choice {
+                    device,
+                    name,
+                    seen_ms,
+                }) => {
+                    format!(
+                        "{name} | {device} | {} s",
+                        (all.now_ms - seen_ms) as f64 / 1_000.0
+                    )
+                }
+                None => "no choice".into(),
+            });
+            said.push(lines);
+            before = Some(list);
+        }
+        json!(said)
+    }
+
+    /// The details of a program. `cpu` has the CPU usage of its machine in each second until the list was made.
+    fn program_details(from: &Json) -> Json {
+        let mut all: Devices = serde_json::from_str(DEVICES).unwrap();
+        #[cfg(target_os = "macos")]
+        if let Some(now) = from.get("now") {
+            all.now_ms = local(now);
+        }
+        all.devices = vec![with_programs("Desk", &from["machine"])];
+        let device = &all.devices[0];
+        let age = device
+            .programs
+            .as_ref()
+            .map_or(0, |programs| programs.age_ms);
+        let cpu: Vec<f64> = from
+            .get("cpu")
+            .map_or(vec![], |cpu| serde_json::from_value(cpu.clone()).unwrap());
+        let mut lines = Lines::default();
+        lines.kinds[0] = past::line(all.now_ms - age + 1_000 - cpu.len() as u64 * 1_000, &cpu);
+        let choice = Choice {
+            device: "Desk".into(),
+            name: from["name"].as_str().unwrap().into(),
+            #[cfg(target_os = "macos")]
+            seen_ms: from.get("seen").map_or(0, local),
+            #[cfg(not(target_os = "macos"))]
+            seen_ms: 0,
+        };
+        let now_ms = all.now_ms + from["later"].as_u64().unwrap_or(0);
+        let machine = &fleet(&all).machines[0];
+        let is_hidden = from["isHidden"] == true;
+        let own = programs::details(
+            &choice,
+            device,
+            machine,
+            Some(&lines),
+            &all,
+            now_ms,
+            is_hidden,
+        );
+        let bar = |name: &str, part: &programs::Part| {
+            let number = format!("{name} {} {}", part.value, part.unit);
+            format!(
+                "{} [{}+{}]",
+                number.trim_end(),
+                part.percent.round(),
+                part.rest.round()
+            )
+        };
+        json!([
+            own.label,
+            bar("CPU", &own.cpu),
+            bar("RAM", &own.ram),
+            own.texts.join(" ")
+        ])
+    }
+
     #[test]
     fn the_terminal_says_what_the_page_says() {
         let cases: Vec<Case> = serde_json::from_str(CASES).unwrap();
@@ -681,8 +959,22 @@ mod tests {
                 "totals" => totals_of(&from),
                 #[cfg(target_os = "macos")]
                 "foot" => foot_of(&from),
+                "highest watts" => {
+                    let watts: Vec<f64> = serde_json::from_value(from.clone()).unwrap();
+                    json!(past::highest(&past::line(0, &watts)) as u64)
+                }
+                "points" => points_of(&from),
+                "programs" => programs_of(&from),
+                "next sort" => json!(name_of_sort(sort_of(&from[0]).next(from[1] == true))),
+                "program" => program_details(&from),
+                #[cfg(target_os = "macos")]
+                "program that left" => program_details(&from),
+                #[cfg(target_os = "macos")]
+                "gap" => gap_of(&from),
+                #[cfg(target_os = "macos")]
+                "caption" => caption_of(&from),
                 #[cfg(not(target_os = "macos"))]
-                "foot" => out.clone(),
+                "foot" | "gap" | "caption" | "program that left" => out.clone(),
                 _ => panic!("nobody here knows the rule \"{rule}\""),
             };
             if said != out {

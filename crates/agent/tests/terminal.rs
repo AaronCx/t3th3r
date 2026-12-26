@@ -8,15 +8,17 @@ mod screen;
 
 use pty::Pty;
 use screen::{Screen, UNKNOWN};
+use serde_json::{Value, json};
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
+use std::ops::Deref;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
+use std::sync::{Arc, Mutex};
 use std::thread::{self, sleep};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 /// Example Mac, Example PC, Example Laptop and Example Desktop.
 const DEVICES: &str = include_str!("../../hub/tests/fixtures/devices.json");
@@ -78,9 +80,26 @@ impl Drop for Home {
 
 /// Says always the same. It has the lock and the file of a real hub.
 struct FakeHub {
-    hangs: Arc<AtomicBool>,
-    questions: Arc<AtomicUsize>,
+    answers: Answers,
     _lock: File,
+}
+
+#[derive(Clone, Default)]
+struct Answers {
+    hangs: Arc<AtomicBool>,
+    /// How often somebody asked for the machines.
+    questions: Arc<AtomicUsize>,
+    /// What it does with a question for a history. If it is not empty, the machines have the time of now.
+    history: Arc<Mutex<&'static str>>,
+    histories: Arc<AtomicUsize>,
+}
+
+impl Deref for FakeHub {
+    type Target = Answers;
+
+    fn deref(&self) -> &Answers {
+        &self.answers
+    }
 }
 
 impl FakeHub {
@@ -92,45 +111,99 @@ impl FakeHub {
         let token = "a".repeat(64);
         let text = format!("{address}\n127.0.0.1\n{token}\n");
         fs::write(home.data().join("hub.viewer"), text).unwrap();
+        let answers = Answers::default();
         let hub = Self {
-            hangs: Arc::default(),
-            questions: Arc::default(),
+            answers: answers.clone(),
             _lock: lock,
         };
-        let (hangs, questions) = (hub.hangs.clone(), hub.questions.clone());
         // Its connections end with the program that asks.
         thread::spawn(move || {
             for stream in listener.incoming() {
-                let (hangs, questions) = (hangs.clone(), questions.clone());
-                thread::spawn(move || serve(stream.unwrap(), &hangs, &questions));
+                let answers = answers.clone();
+                thread::spawn(move || answers.serve(stream.unwrap()));
             }
         });
         hub
     }
 }
 
-fn serve(stream: TcpStream, hangs: &AtomicBool, questions: &AtomicUsize) {
-    let mut stream = BufReader::new(stream);
-    let mut line = String::new();
-    loop {
-        line.clear();
-        if !stream.read_line(&mut line).is_ok_and(|size| size > 0) {
-            return;
-        }
-        // The last line of a question is empty.
-        if line != "\r\n" {
-            continue;
-        }
-        questions.fetch_add(1, SeqCst);
-        while hangs.load(SeqCst) {
-            sleep(Duration::from_millis(20));
-        }
-        let size = DEVICES.len();
-        let answer = format!("HTTP/1.1 200 OK\r\ncontent-length: {size}\r\n\r\n{DEVICES}");
-        if stream.get_mut().write_all(answer.as_bytes()).is_err() {
-            return;
+impl Answers {
+    fn serve(&self, stream: TcpStream) {
+        let mut stream = BufReader::new(stream);
+        let (mut line, mut path) = (String::new(), String::new());
+        loop {
+            line.clear();
+            if !stream.read_line(&mut line).is_ok_and(|size| size > 0) {
+                return;
+            }
+            if line.starts_with("GET ") {
+                path.clone_from(&line);
+            }
+            // The last line of a question is empty.
+            if line != "\r\n" {
+                continue;
+            }
+            let (status, text) = match path.contains("/v1/history") {
+                true => self.history(),
+                false => (200, self.devices()),
+            };
+            let size = text.len();
+            let answer = format!("HTTP/1.1 {status} \r\ncontent-length: {size}\r\n\r\n{text}");
+            if stream.get_mut().write_all(answer.as_bytes()).is_err() {
+                return;
+            }
         }
     }
+
+    fn devices(&self) -> String {
+        self.questions.fetch_add(1, SeqCst);
+        while self.hangs.load(SeqCst) {
+            sleep(Duration::from_millis(20));
+        }
+        if self.history.lock().unwrap().is_empty() {
+            return DEVICES.into();
+        }
+        let mut all: Value = serde_json::from_str(DEVICES).unwrap();
+        let old = all["now_ms"].as_u64().unwrap();
+        all["now_ms"] = json!(now_ms());
+        for device in all["devices"].as_array_mut().unwrap() {
+            if let Some(seen) = device["last_seen_ms"].as_u64() {
+                device["last_seen_ms"] = json!(now_ms() - (old - seen));
+            }
+        }
+        all.to_string()
+    }
+
+    /// A processor that was busy all the time.
+    fn history(&self) -> (u16, String) {
+        self.histories.fetch_add(1, SeqCst);
+        let mode = || *self.history.lock().unwrap();
+        while mode() == "hangs" {
+            sleep(Duration::from_millis(20));
+        }
+        match mode() {
+            "good" => {}
+            "broken" => return (200, "{\"device\": [".into()),
+            "refused" => return (400, "{}".into()),
+            "unauthorized" => return (401, "{}".into()),
+            _ => return (404, "{}".into()),
+        }
+        let points: Vec<_> = (0..300).map(|second| json!([second, 100])).collect();
+        let cpu = json!({
+            "metric": "cpu_usage", "gpu": null, "sources": ["one"], "unit": "percent", "status": "measured",
+            "pieces": [points],
+        });
+        let all = json!({
+            "device": "", "from_ms": now_ms() - 300_000, "to_ms": now_ms(), "step_ms": 1_000, "series": [cpu],
+            "breaks": [],
+        });
+        (200, all.to_string())
+    }
+}
+
+fn now_ms() -> u64 {
+    let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
+    now.unwrap().as_millis() as u64
 }
 
 /// Waits long enough also for a slow computer.
@@ -314,6 +387,52 @@ fn a_program_that_was_frozen_draws_everything_again() {
     assert_end(&mut view, 0);
 }
 
+/// "Example Mac" has three programs, "Example PC" sends none, and the hub says the same each second.
+#[test]
+fn the_keys_order_hide_and_choose_the_programs() {
+    let home = Home::new("programs");
+    let _hub = FakeHub::start(&home);
+    let mut view = home.watch((120, 40));
+    let chosen = |name: &'static str| {
+        move |screen: &Screen| {
+            let text = screen.text();
+            text.contains(&format!("│ ▶ {name} ")) && text.contains(&format!("╭─ {name} ─"))
+        }
+    };
+    let names = ["Browser", "model", "Beispiel", "Töne"];
+    let has_name = move |screen: &Screen| names.iter().any(|name| has(name)(screen));
+    view.until("the largest by CPU", chosen("Example Browser"));
+    assert!(has("▼ CPU")(&view.screen));
+    view.press("s");
+    view.until("the largest by memory", chosen("model-server"));
+    assert!(has("▼ Memory")(&view.screen));
+    view.press("s");
+    view.until("by name", chosen("Beispiel für \"Töne\""));
+    assert!(has("▲ Program")(&view.screen));
+    // Both arrows, as a terminal sends them.
+    view.press("\u{1b}[B\u{1b}[B");
+    view.until("two further down", chosen("model-server"));
+    view.press("\u{1b}[A");
+    view.until("one up", chosen("Example Browser"));
+    view.press("h");
+    view.until("hidden", chosen("hidden"));
+    assert!(!has_name(&view.screen) && has("h Show names")(&view.screen));
+    view.resize((45, 42));
+    view.until("hidden in a narrow window", has("│ hidden "));
+    assert!(!has_name(&view.screen));
+    view.resize((120, 40));
+    view.press("h");
+    view.until("visible, with the same choice", chosen("Example Browser"));
+    view.press("mm");
+    view.until(
+        "without a list",
+        has("Example PC does not send its programs."),
+    );
+    assert!(!has_name(&view.screen) && !has("s Sort")(&view.screen));
+    view.press("q");
+    assert_end(&mut view, 0);
+}
+
 /// Each answer wakes the view. Without that it would come with the next second.
 #[test]
 fn an_answer_is_shown_at_once() {
@@ -415,7 +534,7 @@ fn a_hub_that_hangs_holds_nobody_up() {
     hub.hangs.store(true, SeqCst);
     // The old names stay.
     view.until("old", |screen| {
-        has("◐ Reconnecting")(screen) && has("Example Mac")(screen)
+        has("◐ Reconnecting")(screen) && has("Example PC")(screen)
     });
     view.press("?");
     view.until("explained", has(" Explain ─"));
@@ -430,6 +549,57 @@ fn a_hub_that_hangs_holds_nobody_up() {
     hub.hangs.store(true, SeqCst);
     view.press("q");
     assert_end(&mut view, 0);
+}
+
+/// A graph can come late or not at all, and nobody waits for it.
+#[test]
+fn the_graphs_hold_no_number_up() {
+    let home = Home::new("history");
+    let hub = FakeHub::start(&home);
+    // The four machines have graphs in a window of this size.
+    let size = (120, 40);
+    let is_full = has("▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇");
+    for mode in [
+        "hangs",
+        "broken",
+        "unauthorized",
+        "refused",
+        "missing",
+        "good",
+    ] {
+        *hub.history.lock().unwrap() = mode;
+        let asked = hub.histories.load(SeqCst);
+        let mut view = home.watch(size);
+        view.until("live", is_live);
+        let (start, answered) = (Instant::now(), hub.questions.load(SeqCst));
+        view.until("later", |screen| {
+            let text = screen.text();
+            // These two would say that the numbers wait.
+            assert!(
+                !text.contains("Hub unreachable") && !text.contains("Install"),
+                "{mode}: {text}"
+            );
+            hub.questions.load(SeqCst) >= answered + 3
+        });
+        // One question each second, also on a computer that needs ten times as long.
+        assert!(start.elapsed() < Duration::from_secs(30), "{mode}");
+        view.until("a question for a graph", |_| {
+            hub.histories.load(SeqCst) > asked
+        });
+        if mode == "refused" {
+            view.until("a reason", has(" no graph ─"));
+        }
+        if mode == "hangs" {
+            assert!(!is_full(&view.screen));
+            // It asks again by itself.
+            *hub.history.lock().unwrap() = "good";
+        }
+        if ["hangs", "good"].contains(&mode) {
+            view.until("graphs", &is_full);
+        }
+        view.press("q");
+        assert_end(&mut view, 0);
+    }
 }
 
 /// A phone without a network takes nothing more. What is new then waits, and does not pile up.

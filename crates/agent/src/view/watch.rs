@@ -3,13 +3,16 @@
 use super::ask::{Hub, Problem};
 use super::cells::changes;
 use super::colors::Colors;
-use super::layout::{self, Link, State};
+use super::layout::{self, Arrows, Link, State};
+use super::past::Past;
+use super::programs::Sort;
 use super::terminal::{self, Event, Key, Terminal};
 use crate::background::HUB;
 use crate::background::files::Files;
 use std::io::{self, IsTerminal, Write};
 use std::process::ExitCode;
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 use std::{env, thread};
 use t3th3r_proto::api::Devices;
@@ -21,6 +24,10 @@ const SECOND: Duration = Duration::from_secs(1);
 const CALM: Duration = Duration::from_secs(5);
 /// Older numbers are not shown.
 const LONG: Duration = Duration::from_secs(60);
+/// So long a history can take, and no question for one begins if there is less time than the second one before the next
+/// numbers.
+const HISTORY: Duration = Duration::from_millis(700);
+const SHORT: Duration = Duration::from_millis(300);
 
 type Answer = Result<Devices, Problem>;
 
@@ -33,9 +40,16 @@ pub fn run() -> ExitCode {
         }
     };
     let (send, answers) = mpsc::channel();
+    let past = Arc::new(Mutex::new(Past::default()));
+    let own = past.clone();
     // Nobody waits for it. It ends with the program, also in the middle of a question.
-    thread::spawn(move || ask(&files, &send));
-    ExitCode::from(show(terminal, &answers))
+    thread::spawn(move || ask(&files, &send, &own));
+    ExitCode::from(show(terminal, &answers, &past))
+}
+
+/// Nobody has it while waiting for the hub.
+fn lock(past: &Mutex<Past>) -> MutexGuard<'_, Past> {
+    past.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Or a problem and the exit code.
@@ -50,21 +64,37 @@ fn start() -> Result<(Files, Terminal), (&'static str, u8)> {
     Ok((files, Terminal::open().map_err(|_| REFUSED)?))
 }
 
-fn ask(files: &Files, answers: &Sender<Answer>) {
+fn ask(files: &Files, answers: &Sender<Answer>, past: &Mutex<Past>) {
     terminal::block_signals();
     let mut hub = Hub::new(files);
     loop {
         let next = Instant::now() + SECOND;
-        if answers.send(hub.devices()).is_err() {
+        let answer = hub.devices();
+        lock(past).hear(answer.as_ref().ok(), Instant::now());
+        if answers.send(answer).is_err() {
             return;
         }
         terminal::wake();
+        // The graphs get the time that is left, one machine after the other.
+        while Instant::now() + SHORT < next {
+            let Some(id) = lock(past).question() else {
+                break;
+            };
+            let limit = next.saturating_duration_since(Instant::now());
+            let answer = hub.history(&id, limit.min(HISTORY));
+            let has_failed = answer.is_err();
+            lock(past).hear_history(&id, answer);
+            if has_failed {
+                break;
+            }
+            terminal::wake();
+        }
         thread::sleep(next.saturating_duration_since(Instant::now()));
     }
 }
 
 /// Gives the exit code.
-fn show(mut terminal: Terminal, answers: &Receiver<Answer>) -> u8 {
+fn show(mut terminal: Terminal, answers: &Receiver<Answer>, past: &Mutex<Past>) -> u8 {
     let has = |name: &str| env::var_os(name).unwrap_or_default();
     // See https://no-color.org. The other variable is not a standard, and ssh does not send it.
     let colors = match has("COLORTERM") {
@@ -100,7 +130,8 @@ fn show(mut terminal: Terminal, answers: &Receiver<Answer>) -> u8 {
         let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
         let now_ms = now.map_or(0, |now| now.as_millis() as u64);
         let link = heard.link(Instant::now());
-        let picture = layout::draw(link, now_ms, terminal.size(), &state);
+        go_on(&mut state, link, terminal.size());
+        let picture = layout::draw(link, &lock(past), now_ms, terminal.size(), &state);
         let codes = changes(last.as_ref(), &picture, colors);
         if !codes.is_empty() {
             terminal.show(&codes);
@@ -109,10 +140,28 @@ fn show(mut terminal: Terminal, answers: &Receiver<Answer>) -> u8 {
     }
 }
 
+/// The programs after an answer or a key.
+fn go_on(state: &mut State, link: Link, size: (usize, usize)) {
+    state.list = layout::list(link, state).or(state.list.take());
+    if state.is_followed
+        && let (_, Arrows::Choice(room)) = layout::uses(link, size, state)
+    {
+        follow(state, room);
+    }
+}
+
+/// The list stands still, and scrolls only as far as the chosen row needs. So many rows are visible.
+fn follow(state: &mut State, room: usize) {
+    if let Some(list) = state.list.as_ref().filter(|list| list.is_there) {
+        let last = list.rows.len().saturating_sub(room);
+        let least = (list.place + 1).saturating_sub(room);
+        state.scrolled = state.scrolled.min(last).min(list.place).max(least);
+    }
+}
+
 /// Does what a key says. True for the end.
 fn press(state: &mut State, key: Key, link: Link, size: (usize, usize)) -> bool {
-    let last = layout::last_scroll(link, size, state);
-    let step = layout::step(size, state);
+    let (has_programs, arrows) = layout::uses(link, size, state);
     let letter = match key {
         Key::Letter(letter) => letter.to_ascii_lowercase(),
         _ => '\0',
@@ -130,22 +179,68 @@ fn press(state: &mut State, key: Key, link: Link, size: (usize, usize)) -> bool 
                 _ if devices.len() > 1 => ids.next().cloned(),
                 _ => None,
             };
+            state.scrolled = 0;
+            // The details are about a program of this machine.
+            let program = state.list.as_ref().and_then(|list| list.program.as_ref());
+            let is_own = |own: &String| program.is_none_or(|program| program.device == *own);
+            if !state.machine.as_ref().is_none_or(is_own) {
+                state.list = None;
+            }
+        }
+        ('s', None) if has_programs => {
+            let now = layout::list(link, state).map_or(state.sort, |list| list.sort);
+            state.sort = now.next(state.is_hidden);
+            begin_order(state);
+        }
+        ('h', None) if has_programs => {
+            state.is_hidden = !state.is_hidden;
+            if state.sort == Sort::Name {
+                begin_order(state);
+            }
         }
         ('?', None) => state.explained = Some(0),
         ('?', Some(_)) => state.explained = None,
-        (_, Some(line)) => match key {
-            Key::Up => state.explained = Some(line.min(last).saturating_sub(step)),
-            Key::Down => state.explained = Some((line + step).min(last)),
-            Key::Esc => state.explained = None,
-            Key::Letter(_) => {}
-        },
-        _ => match key {
-            Key::Up => state.scrolled = state.scrolled.min(last).saturating_sub(step),
-            Key::Down => state.scrolled = (state.scrolled + step).min(last),
-            Key::Esc | Key::Letter(_) => {}
-        },
+        (_, Some(_)) if key == Key::Esc => state.explained = None,
+        _ if key == Key::Up || key == Key::Down => {
+            arrow(state, key == Key::Down, arrows, link, size)
+        }
+        _ => {}
     }
     false
+}
+
+/// Somebody wants to see the first rows of a new order. The first program is chosen again, if nobody has chosen another
+/// one.
+fn begin_order(state: &mut State) {
+    (state.scrolled, state.is_followed) = (0, false);
+    state.list = state.list.take().filter(|list| list.is_picked);
+}
+
+fn arrow(state: &mut State, is_down: bool, arrows: Arrows, link: Link, size: (usize, usize)) {
+    let after = |line: usize, step: usize, last: usize| match is_down {
+        true => (line + step).min(last),
+        false => line.min(last).saturating_sub(step),
+    };
+    match arrows {
+        Arrows::Explanation(last) => {
+            let line = state.explained.unwrap_or(0);
+            state.explained = Some(after(line, layout::step(size), last));
+            return;
+        }
+        Arrows::Machines(last) | Arrows::Programs(last) => {
+            state.scrolled = after(state.scrolled, 1, last);
+        }
+        Arrows::Nothing => state.scrolled = 0,
+        Arrows::Choice(room) => {
+            state.list = layout::list(link, state);
+            if let Some(list) = &mut state.list {
+                list.step(is_down);
+            }
+            state.is_followed = true;
+            follow(state, room);
+        }
+    }
+    state.moved_ms = link.devices().map(|all| all.now_ms);
 }
 
 /// What the hub has said. The times are those of a clock that nobody sets and that stands still while the computer
@@ -196,7 +291,12 @@ impl Heard {
 
 #[cfg(test)]
 mod tests {
+    use super::super::screen::Screen;
     use super::*;
+    use crate::background::client::tests::{Answer as Reply, FakeHub, answer};
+    use crate::background::files::tests::TestHome;
+    use crate::background::lock as hold;
+    use std::fs;
 
     const DEVICES: &str = include_str!("../../../hub/tests/fixtures/devices.json");
 
@@ -257,6 +357,38 @@ mod tests {
         assert_eq!(name(heard.link(after(100_000_100))), "NotRunning");
     }
 
+    /// Each picture needs the past too, so the view would stand still as long as the hub needs for a history.
+    #[test]
+    fn nobody_holds_the_past_while_the_hub_looks_for_it() {
+        let home = TestHome::new("past");
+        let files = Files::new(HUB, &home.0);
+        let _hub = hold(HUB, &files).unwrap();
+        let past = Arc::new(Mutex::new(Past::default()));
+        let (send, answers) = mpsc::channel();
+        let (say, said) = mpsc::channel();
+        let (own, mut answers, mut left) = (past.clone(), Some(answers), 9);
+        let hub = FakeHub::start(move |request| {
+            let is_history = request.head.contains("/v1/history?");
+            if is_history {
+                let _ = say.send(own.try_lock().is_ok());
+            }
+            left -= 1;
+            if is_history || left == 0 {
+                // The thread that asks ends when nobody wants its next answer.
+                drop(answers.take());
+            }
+            Reply::Bytes(answer(200, if is_history { "{}" } else { DEVICES }))
+        });
+        let text = format!("{}\n127.0.0.1\n{}\n", hub.address, "a".repeat(64));
+        fs::write(&files.viewer, text).unwrap();
+        // It blocks the signals of its thread.
+        thread::scope(|threads| {
+            threads.spawn(|| ask(&files, &send, &past));
+        });
+        let said: Vec<_> = said.try_iter().collect();
+        assert!(!said.is_empty() && said.iter().all(|is_free| *is_free));
+    }
+
     #[test]
     fn m_goes_through_the_machines_and_back_to_all() {
         let mut all = devices();
@@ -296,7 +428,10 @@ mod tests {
         for _ in 0..4 {
             all.devices.extend(devices().devices);
         }
-        let last = layout::last_scroll(Link::Live(&all), (45, 12), &State::default());
+        let Arrows::Machines(last) = layout::uses(Link::Live(&all), (45, 12), &State::default()).1
+        else {
+            panic!("nothing to scroll");
+        };
         assert!(last > 1);
         let mut state = State::default();
         let mut press = |key, size| {
@@ -314,17 +449,260 @@ mod tests {
         assert_eq!(press(Key::Down, (120, 60)), 0);
     }
 
+    /// The first machine has these programs with their CPU usage, and the others have none.
+    fn running(after_ms: u64, programs: &[(&str, f64)]) -> Devices {
+        let mut all = devices();
+        all.now_ms += after_ms;
+        for one in &mut all.devices {
+            one.programs = None;
+        }
+        let row = |(name, cpu): &(&str, f64)| serde_json::json!({"name": name, "cpu_percent": cpu, "memory_bytes": 0});
+        let own = serde_json::json!({
+            "status": "measured", "source": "example", "scope": "machine", "age_ms": 600, "window_ms": 5_000,
+            "by_cpu": programs.iter().map(row).collect::<Vec<_>>(), "by_memory": [],
+        });
+        all.devices[0].programs = Some(serde_json::from_value(own).unwrap());
+        all
+    }
+
+    /// An answer of the hub, and the order of the programs then. The chosen one has a sign.
+    fn order(state: &mut State, all: &Devices) -> String {
+        order_in(state, all, WIDE)
+    }
+
+    fn order_in(state: &mut State, all: &Devices, size: (usize, usize)) -> String {
+        go_on(state, Link::Live(all), size);
+        let list = state.list.as_ref().unwrap();
+        let rows = list.rows.iter().enumerate();
+        let rows = rows.map(|(place, row)| match list.is_there && place == list.place {
+            true => format!(">{}", row.label),
+            false => row.label.clone(),
+        });
+        rows.collect::<Vec<_>>().join(" ")
+    }
+
+    const WIDE: (usize, usize) = (120, 60);
+
+    fn wide(state: &mut State, key: Key, all: &Devices) {
+        assert!(!press(state, key, Link::Live(all), WIDE));
+    }
+
+    /// Somebody reads a row, or goes to it. It does not run away.
+    #[test]
+    fn the_order_waits_and_the_choice_stays() {
+        let mut state = State::default();
+        let first = [("a", 9.0), ("b", 8.0), ("c", 7.0)];
+        let second = [("c", 30.0), ("a", 20.0), ("b", 1.0)];
+        assert_eq!(order(&mut state, &running(0, &first)), ">a b c");
+        // A new order at most every 5 seconds.
+        assert_eq!(order(&mut state, &running(4_999, &second)), ">a b c");
+        assert_eq!(order(&mut state, &running(5_000, &second)), "c >a b");
+        // For 5 seconds after an arrow there is none.
+        let all = running(9_000, &second);
+        wide(&mut state, Key::Down, &all);
+        assert_eq!(order(&mut state, &all), "c a >b");
+        assert_eq!(order(&mut state, &running(14_000, &first)), "c a >b");
+        assert_eq!(order(&mut state, &running(14_001, &first)), "a >b c");
+        // The last row and the first one are the ends.
+        let all = running(14_001, &first);
+        for (key, expected) in [
+            (Key::Down, "a b >c"),
+            (Key::Down, "a b >c"),
+            (Key::Up, "a >b c"),
+            (Key::Up, ">a b c"),
+            (Key::Up, ">a b c"),
+            (Key::Down, "a >b c"),
+        ] {
+            wide(&mut state, key, &all);
+            assert_eq!(order(&mut state, &all), expected);
+        }
+        // It leaves the list, and no other one is taken for it until the next arrow.
+        let left = [("a", 9.0), ("c", 7.0), ("d", 6.0)];
+        assert_eq!(order(&mut state, &running(20_000, &left)), "a c d");
+        assert_eq!(
+            state.list.as_ref().unwrap().program.as_ref().unwrap().name,
+            "b"
+        );
+        // It can come back.
+        assert_eq!(order(&mut state, &running(26_000, &first)), "a >b c");
+        let all = running(32_000, &left);
+        assert_eq!(order(&mut state, &all), "a c d");
+        wide(&mut state, Key::Down, &all);
+        assert_eq!(order(&mut state, &all), "a >c d");
+    }
+
+    /// Nothing runs away from somebody who reads, and `s` begins with the largest.
+    #[test]
+    fn the_list_moves_only_as_far_as_the_choice_needs() {
+        const LOW: (usize, usize) = (120, 40);
+        // 20 programs, with this one at this place.
+        let with = |seconds: u64, name: &str, place: usize| {
+            let mut names: Vec<_> = ('a'..='t').map(String::from).collect();
+            names.retain(|own| own != name);
+            names.insert(place, name.into());
+            let rows = names.iter().zip(1..);
+            let rows: Vec<_> = rows
+                .map(|(name, place)| (&**name, 90.0 - f64::from(place)))
+                .collect();
+            running(seconds * 1_000, &rows)
+        };
+        // Which rows somebody sees after this answer.
+        let after = |state: &mut State, all: &Devices| {
+            order_in(state, all, LOW);
+            let grid = layout::draw(Link::Live(all), &Past::default(), all.now_ms, LOW, state);
+            let mut screen = Screen::new(LOW, true);
+            screen.read(changes(None, &grid, Colors::None).as_bytes());
+            let text = screen.text();
+            let (rows, _) = text.split_once(" of 20 ").expect("a whole list");
+            rows.rsplit(' ').next().unwrap().to_string()
+        };
+        let press = |state: &mut State, key, all: &Devices| {
+            assert!(!press(state, key, Link::Live(all), LOW));
+        };
+        // Nobody has chosen the first one.
+        let mut state = State::default();
+        assert_eq!(after(&mut state, &with(0, "a", 0)), "1–7");
+        assert_eq!(after(&mut state, &with(6, "a", 12)), "1–7");
+
+        let mut state = State::default();
+        let all = with(0, "c", 2);
+        after(&mut state, &all);
+        press(&mut state, Key::Down, &all);
+        press(&mut state, Key::Down, &all);
+        for (seconds, place, rows) in [
+            (0, 2, "1–7"),
+            (6, 5, "1–7"),
+            (12, 6, "1–7"),
+            (18, 9, "4–10"),
+            (24, 3, "4–10"),
+            (30, 1, "2–8"),
+            (36, 15, "10–16"),
+        ] {
+            let own = after(&mut state, &with(seconds, "c", place));
+            assert_eq!(own, rows, "{seconds} s");
+        }
+        // The details keep the choice, and its row is further down.
+        press(&mut state, Key::Letter('s'), &with(36, "c", 15));
+        for (seconds, place) in [(36, 15), (42, 14), (48, 16)] {
+            let own = after(&mut state, &with(seconds, "c", place));
+            assert_eq!(own, "1–7", "{seconds} s");
+            let list = state.list.as_ref().unwrap();
+            assert!(list.is_picked && list.place == place);
+        }
+        // An arrow goes on from there.
+        press(&mut state, Key::Down, &with(48, "c", 16));
+        assert_eq!(after(&mut state, &with(48, "c", 16)), "12–18");
+        press(&mut state, Key::Up, &with(48, "c", 16));
+        assert_eq!(after(&mut state, &with(48, "c", 16)), "12–18");
+    }
+
+    #[test]
+    fn s_and_h_change_the_order_and_the_names() {
+        let all = running(0, &[("c", 9.0), ("a", 9.0), ("b", 30.0)]);
+        let mut state = State::default();
+        assert_eq!(order(&mut state, &all), ">b a c");
+        let mut after = |key| {
+            wide(&mut state, Key::Letter(key), &all);
+            let rows = order(&mut state, &all);
+            (state.list.as_ref().unwrap().sort, rows)
+        };
+        // While nobody has chosen one it is the first one.
+        assert_eq!(after('s'), (Sort::Memory, ">b a c".into()));
+        assert_eq!(after('S'), (Sort::Name, ">a b c".into()));
+        // Nobody sees an order by name then.
+        assert_eq!(after('h'), (Sort::Cpu, ">hidden hidden hidden".into()));
+        assert_eq!(after('s'), (Sort::Memory, ">hidden hidden hidden".into()));
+        assert_eq!(after('s'), (Sort::Cpu, ">hidden hidden hidden".into()));
+        assert_eq!(after('H'), (Sort::Cpu, ">b a c".into()));
+        // A choice moves with its row.
+        wide(&mut state, Key::Down, &all);
+        for expected in ["b >a c", ">a b c", "b >a c"] {
+            wide(&mut state, Key::Letter('s'), &all);
+            assert_eq!(order(&mut state, &all), expected);
+        }
+    }
+
+    /// Not behind the explanation, not without a program, and not while the hub is gone.
+    #[test]
+    fn s_and_h_do_nothing_without_a_program() {
+        let all = running(0, &[("a", 9.0)]);
+        let none = devices();
+        let mut none = Devices {
+            devices: none.devices[2..].to_vec(),
+            ..none
+        };
+        none.devices.truncate(1);
+        let gone = Link::Gone(Problem::NotRunning, Some(&all));
+        for (link, size, explained) in [
+            (Link::Live(&all), WIDE, Some(0)),
+            // All lines are for the machines.
+            (Link::Live(&all), (45, 12), None),
+            (Link::Live(&none), WIDE, None),
+            (Link::Connecting, WIDE, None),
+            (gone, WIDE, None),
+        ] {
+            let mut state = State {
+                explained,
+                ..State::default()
+            };
+            for key in ['s', 'h'] {
+                press(&mut state, Key::Letter(key), link, size);
+            }
+            assert!((state.sort, state.is_hidden) == (Sort::Cpu, false));
+        }
+    }
+
+    /// The details beside a machine are about a program of it.
+    #[test]
+    fn m_keeps_only_a_choice_of_that_machine() {
+        let mut all = running(0, &[("a", 9.0), ("b", 8.0)]);
+        all.devices[1].programs = running(0, &[("c", 7.0), ("d", 6.0)]).devices[0]
+            .programs
+            .clone();
+        let mut state = State::default();
+        order(&mut state, &all);
+        wide(&mut state, Key::Down, &all);
+        assert_eq!(order(&mut state, &all), "a >b c d");
+        for expected in ["a >b", ">c d"] {
+            wide(&mut state, Key::Letter('m'), &all);
+            assert_eq!(order(&mut state, &all), expected);
+        }
+    }
+
+    /// Without the details nothing is chosen, and the arrows show more rows.
+    #[test]
+    fn the_arrows_scroll_the_programs_in_a_narrow_window() {
+        let all = running(
+            0,
+            &["a", "b", "c", "d", "e", "f", "g", "h", "i"].map(|name| (name, 9.0)),
+        );
+        let (link, small) = (Link::Live(&all), (45, 30));
+        let Arrows::Programs(last) = layout::uses(link, small, &State::default()).1 else {
+            panic!("nothing to scroll");
+        };
+        let mut state = State::default();
+        for expected in (1..=last).chain([last, last]) {
+            press(&mut state, Key::Down, link, small);
+            assert_eq!(state.scrolled, expected);
+        }
+        assert!(state.list.is_none() && state.moved_ms == Some(all.now_ms));
+        press(&mut state, Key::Up, link, small);
+        assert_eq!(state.scrolled, last - 1);
+        // Another order begins with its first row.
+        press(&mut state, Key::Letter('s'), link, small);
+        assert_eq!(state.scrolled, 0);
+    }
+
     #[test]
     fn the_explanation_opens_scrolls_and_closes() {
         let small = (45, 12);
-        let last = layout::last_scroll(
-            Link::Connecting,
-            small,
-            &State {
-                explained: Some(0),
-                ..State::default()
-            },
-        );
+        let open = State {
+            explained: Some(0),
+            ..State::default()
+        };
+        let Arrows::Explanation(last) = layout::uses(Link::Connecting, small, &open).1 else {
+            panic!("nothing to scroll");
+        };
         let mut state = State::default();
         let mut press = |key, size| {
             let is_end = super::press(&mut state, key, Link::Connecting, size);
