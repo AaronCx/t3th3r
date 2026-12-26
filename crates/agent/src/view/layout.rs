@@ -307,7 +307,7 @@ fn draw_head(grid: &mut Grid, link: Link, fleet: Option<&Fleet>, now_ms: u64) {
     };
     let columns = grid.columns;
     grid.fill(0, 0, columns, 1, BAR);
-    let badge = ink(WHITE).on(BADGE).bold().reversed();
+    let badge = ink(ON).on(BADGE).bold().reversed();
     let x = if columns >= 110 {
         let x = grid.put(0, 0, " Fleet Monitor ", badge);
         grid.put(x + 2, 0, "T3TH3R", ink(WHITE).bold())
@@ -336,7 +336,7 @@ fn draw_head(grid: &mut Grid, link: Link, fleet: Option<&Fleet>, now_ms: u64) {
     let amount = ink(if is_old { QUIET } else { WHITE }).bold();
     let tail = |end| today.map_or(vec![], |today| vec![(&**today, amount), (end, ink(QUIET))]);
     let tails = [tail(" est. today"), tail(" est."), vec![]];
-    let alert = ink(PAGE).on(EMBER).reversed();
+    let alert = ink(ON_BAR).on(EMBER).reversed();
     let end = columns - 1;
     if !is_wide(columns) {
         let tail = tails.iter().find(|tail| x + size_of(tail) <= end);
@@ -679,7 +679,7 @@ fn dim(grid: &mut Grid, top: usize) {
             cell.ink = bar;
         } else if cell.ink == BLUE {
             cell.ink = FRAME;
-        } else if ![EMBER, FRAME].contains(&cell.ink) {
+        } else if ![EMBER, EMBER.word(), FRAME].contains(&cell.ink) {
             cell.ink = QUIET;
         }
     }

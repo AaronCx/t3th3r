@@ -73,6 +73,11 @@ fn is_of_flag(letter: char) -> bool {
     ('\u{1f1e6}'..='\u{1f1ff}').contains(&letter)
 }
 
+/// Lines, blocks and signs such as ▲. All others are letters.
+fn is_drawing(letter: char) -> bool {
+    ('\u{2500}'..='\u{25ff}').contains(&letter)
+}
+
 /// The letters of a text with their marks, and how many cells each one needs.
 fn signs(text: &str) -> Vec<(String, usize)> {
     let mut all: Vec<(String, usize)> = Vec::new();
@@ -190,7 +195,8 @@ impl Grid {
 
     /// Writes a text and gives the place behind it. It is a mistake to write a code, or a text that leaves the grid
     /// or covers another one. Tests stop there. The real program leaves out what has no room in the
-    /// grid, and writes over another text.
+    /// grid, and writes over another text. A letter gets the word role of its color, so whoever looks for a color in
+    /// the cells asks for its `word()` too.
     pub fn put(&mut self, x: usize, y: usize, text: &str, style: Style) -> usize {
         debug_assert!(
             text.chars()
@@ -215,6 +221,10 @@ impl Grid {
             }
             // Both cells of a wide letter have the ground of the first one, as on a terminal.
             let ground = style.ground.unwrap_or(self.cells[place].ground);
+            let ink = match sign.starts_with(is_drawing) {
+                true => style.ink,
+                false => style.ink.word(),
+            };
             for (index, cell) in self.cells[place..place + size].iter_mut().enumerate() {
                 debug_assert!(
                     style.is_over || matches!(&*cell.text, " " | "─"),
@@ -227,7 +237,7 @@ impl Grid {
                     } else {
                         String::new()
                     },
-                    ink: style.ink,
+                    ink,
                     ground,
                     is_bold: style.is_bold,
                     is_reversed: style.is_reversed,
@@ -432,10 +442,10 @@ fn style_codes(before: Option<&Cell>, cell: &Cell, colors: Colors) -> String {
     {
         all.push(if cell.is_reversed { "7" } else { "27" }.into());
     }
-    if before.is_none_or(|before| before.ink != cell.ink) {
+    if before.is_none_or(|before| !before.ink.looks_like(cell.ink)) {
         all.extend(colors.code(38, cell.ink));
     }
-    if before.is_none_or(|before| before.ground != cell.ground) {
+    if before.is_none_or(|before| !before.ground.looks_like(cell.ground)) {
         all.extend(colors.code(48, cell.ground));
     }
     if all.is_empty() {
@@ -446,7 +456,7 @@ fn style_codes(before: Option<&Cell>, cell: &Cell, colors: Colors) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::super::colors::{ALERT_TILE, BAR, CPU, EMBER, MEMORY, PAGE, PANEL, QUIET, TILE};
+    use super::super::colors::{ALERT_TILE, BAR, CPU, EMBER, MEMORY, ON, PAGE, PANEL, QUIET, TILE};
     use super::super::screen::{Screen, Shown};
     use super::*;
     use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -571,7 +581,7 @@ mod tests {
         assert_eq!(look(&grid, 11), (QUIET, PAGE, false, false));
         // Both cells of a wide letter look the same.
         for (place, expected) in [
-            (14, (EMBER, TILE, false, false)),
+            (14, (EMBER.word(), TILE, false, false)),
             (17, (PAGE, EMBER, false, true)),
         ] {
             assert_eq!(
@@ -589,6 +599,19 @@ mod tests {
         grid.clear(1, 0, 10, 2, PAGE);
         assert_eq!(lines(&grid), ["╭          ╮", "╰          ╯"]);
         assert_eq!(look(&grid, 7), (WHITE, PAGE, false, false));
+    }
+
+    #[test]
+    fn a_reading_has_one_role_for_its_bar_and_one_for_its_letters() {
+        let mut grid = Grid::new((9, 1), TILE);
+        grid.put(0, 0, "▲█░ 9%書", ink(CPU));
+        assert_ne!(CPU, CPU.word());
+        for (place, cell) in grid.cells[..8].iter().enumerate() {
+            let expected = if place < 3 { CPU } else { CPU.word() };
+            assert_eq!(cell.ink, expected, "{cell:?}");
+        }
+        grid.put(8, 0, "—", ink(QUIET));
+        assert_eq!(grid.cells[8].ink, QUIET);
     }
 
     #[test]
@@ -854,6 +877,8 @@ mod tests {
             with(5, "72", ink(WHITE)),
             format!("{}72\u{1b}[31Ga{end}", start)
         );
+        // Two roles that look the same need no code between them.
+        assert_eq!(with(5, "72", ink(ON)), with(5, "72", ink(WHITE)));
         // Only what differs in the look is said again.
         assert_eq!(
             with(5, "2", ink(EMBER).bold()),

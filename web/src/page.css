@@ -3,8 +3,60 @@
   margin: 0;
 }
 
+/* Every color has its name here, so that a theme can change it in one place. Only the shadows, what lies behind a sheet
+   and the housings of the machines keep their own. */
 html {
-  background: #0C0E12;
+  /* The grounds: the page, a card, a card with an alert, a panel, each second row and a note, the head of a list, the
+     row of the keys */
+  --page: #0C0E12;
+  --tile: #161A22;
+  --alarm: #1C1A1D;
+  --panel: #0F1218;
+  --stripe: #1A1F28;
+  --head: #2C3340;
+  --foot: #222A35;
+  /* The letters, and those on the badge and on the chosen row */
+  --text: #F5F5F4;
+  --soft: #D6D3D1;
+  --quiet: #A8A29E;
+  --on: #F5F5F4;
+  --on-chosen: #FFF;
+  /* What leads somewhere or is chosen: a frame, the badge, the row of a list, the logo, a link */
+  --accent: #2F74E0;
+  --accent-line: #2F74E080;
+  --badge: #2B6CD6;
+  --chosen: #1D62C9;
+  --sign: #3B82F6;
+  --link: #6EA8F5;
+  /* An alert or a high value, the frame when the hub is gone, a machine that is online */
+  --alert: #F97316;
+  --alert-line: #F9731688;
+  --online: #34C759;
+  /* The letter of a key, the column that says the order of a list, the machine of a program */
+  --key: #FF9A3D;
+  --by: #8FD062;
+  --where: #7CC7D9;
+  /* The readings */
+  --cpu: #70B445;
+  --gpu: #C39DEE;
+  --memory: #408DEA;
+  --heat: #D9629A;
+  --power: #F9D544;
+  /* The other views */
+  --dot-2: #A855F7;
+  --dot-3: #D97706;
+  --dot-4: #3F9142;
+  /* The lines: in a graph, between rows, around a card, the connection, a command and a note */
+  --grid: #FFFFFF12;
+  --rule: #FFFFFF17;
+  --edge: #FFFFFF1C;
+  --chip: #FFFFFF1F;
+  --code: #FFFFFF26;
+  --strong: #FFFFFF33;
+  /* The rest of a bar in the chosen row, the frame of the field for the code */
+  --dots: #FFFFFF55;
+  --field: #6B7280;
+  background: var(--page);
   color-scheme: dark;
 }
 
@@ -23,7 +75,7 @@ body {
   flex-direction: column;
   min-height: 100vh;
   min-height: 100dvh;
-  color: #F5F5F4;
+  color: var(--text);
   font: 14px/1.4 -apple-system, "SF Pro Text", Inter, "Segoe UI", sans-serif;
   font-variant-numeric: tabular-nums;
   -webkit-font-smoothing: antialiased;
@@ -43,7 +95,7 @@ button:enabled {
 }
 
 :focus-visible {
-  outline: 2px solid #6EA8F5;
+  outline: 2px solid var(--link);
   outline-offset: 2px;
 }
 
@@ -54,7 +106,7 @@ button:enabled {
   gap: 14px;
   align-items: center;
   height: 56px;
-  border-bottom: 1px solid #FFFFFF17;
+  border-bottom: 1px solid var(--rule);
   /* With the border below, so that everything in here stands on a whole pixel. */
   padding: 1px 24px 0;
 }
@@ -65,7 +117,7 @@ button:enabled {
   place-items: center;
   width: 36px;
   height: 36px;
-  border: 1.5px solid #3B82F6;
+  border: 1.5px solid var(--sign);
   border-radius: 10px;
 }
 
@@ -77,7 +129,7 @@ button:enabled {
   align-items: center;
   justify-content: space-between;
   height: 36px;
-  border: 1px solid #2F74E080;
+  border: 1px solid var(--accent-line);
   border-radius: 10px;
   padding: 4px 11px 4px 5px;
 }
@@ -85,8 +137,9 @@ button:enabled {
 .mode b {
   margin-right: 3px;
   border-radius: 7px;
-  background: #2B6CD6;
+  background: var(--badge);
   padding: 4px 10px;
+  color: var(--on);
   font-weight: 600;
   white-space: nowrap;
 }
@@ -103,22 +156,22 @@ button:enabled {
 .mode i:nth-of-type(1),
 li:nth-of-type(1) .dot {
   background: currentColor;
-  color: #2F74E0;
+  color: var(--accent);
 }
 
 .mode i:nth-of-type(2),
 li:nth-of-type(2) .dot {
-  color: #A855F7;
+  color: var(--dot-2);
 }
 
 .mode i:nth-of-type(3),
 li:nth-of-type(3) .dot {
-  color: #D97706;
+  color: var(--dot-3);
 }
 
 .mode i:nth-of-type(4),
 li:nth-of-type(4) .dot {
-  color: #3F9142;
+  color: var(--dot-4);
 }
 
 .top strong {
@@ -144,16 +197,16 @@ li:nth-of-type(4) .dot {
   gap: 7px;
   align-items: center;
   height: 34px;
-  border: 1px solid #FFFFFF1F;
+  border: 1px solid var(--chip);
   border-radius: 10px;
   padding: 0 13px;
-  color: #D6D3D1;
+  color: var(--soft);
   white-space: nowrap;
 }
 
 .state.unreachable {
-  border-color: #F9731688;
-  color: #F97316;
+  border-color: var(--alert-line);
+  color: var(--alert);
 }
 
 .at {
@@ -164,12 +217,12 @@ li:nth-of-type(4) .dot {
   flex: none;
   height: 34px;
   margin-left: auto;
-  color: #A8A29E;
+  color: var(--quiet);
   white-space: nowrap;
 }
 
 .spend b {
-  color: #F5F5F4;
+  color: var(--text);
   font-weight: 600;
 }
 
@@ -184,7 +237,7 @@ li:nth-of-type(4) .dot {
   place-items: center;
   width: 31px;
   height: 36px;
-  color: #A8A29E;
+  color: var(--quiet);
 }
 
 .lay svg {
@@ -194,7 +247,7 @@ li:nth-of-type(4) .dot {
 }
 
 .lay [aria-pressed="true"] {
-  color: #3B82F6;
+  color: var(--sign);
 }
 
 .sub {
@@ -203,7 +256,7 @@ li:nth-of-type(4) .dot {
   align-items: center;
   justify-content: space-between;
   min-height: 38px;
-  border-bottom: 1px solid #FFFFFF17;
+  border-bottom: 1px solid var(--rule);
   padding: 0 24px;
 }
 
@@ -223,7 +276,7 @@ li:nth-of-type(4) .dot {
   position: relative;
   height: 32px;
   outline-offset: 0;
-  color: #6EA8F5;
+  color: var(--link);
   font-weight: 600;
   white-space: nowrap;
 }
@@ -258,15 +311,15 @@ li:nth-of-type(4) .dot {
 
 .sign {
   flex: none;
-  color: #A8A29E;
+  color: var(--quiet);
 }
 
 .sign.online {
-  color: #34C759;
+  color: var(--online);
 }
 
 .sign.look {
-  color: #F97316;
+  color: var(--alert);
 }
 
 /* The numbers of the whole fleet */
@@ -306,7 +359,7 @@ li:nth-of-type(4) .dot {
 }
 
 .big small {
-  color: #A8A29E;
+  color: var(--quiet);
   font-size: 13px;
   line-height: 18px;
 }
@@ -390,18 +443,18 @@ li:nth-of-type(4) .dot {
 /* What a phone says instead */
 .p {
   display: none;
-  color: #A8A29E;
+  color: var(--quiet);
   font-size: 13px;
   line-height: 18px;
 }
 
 .some :is(.big, .s) {
-  color: #F97316;
+  color: var(--alert);
 }
 
 .stats.old :is(.big, .s),
 .spend.old b {
-  color: #A8A29E;
+  color: var(--quiet);
 }
 
 /* The cards */
@@ -416,22 +469,22 @@ li:nth-of-type(4) .dot {
   /* The numbers follow the width of their card and not the one of the page. */
   container-type: inline-size;
   min-width: 0;
-  border: 1px solid #FFFFFF1C;
+  border: 1px solid var(--edge);
   border-radius: 14px;
-  background: #161A22;
+  background: var(--tile);
   padding: 16px 20px 14px;
   scroll-margin: 12px;
 }
 
 /* An alert has led to it. */
 .card:focus {
-  outline: 2px solid #6EA8F5;
+  outline: 2px solid var(--link);
   outline-offset: 2px;
 }
 
 .card.alert {
-  border-color: #F97316;
-  background: #1C1A1D;
+  border-color: var(--alert);
+  background: var(--alarm);
 }
 
 /* Its values are buttons and look like text. */
@@ -480,7 +533,7 @@ header h2 {
 }
 
 .head:focus-visible::after {
-  outline: 2px solid #6EA8F5;
+  outline: 2px solid var(--link);
 }
 
 /* Only the end of the name is cut, in every script, and never the number behind it. */
@@ -498,7 +551,7 @@ h2 i {
 
 .card header p {
   grid-column: span 2;
-  color: #A8A29E;
+  color: var(--quiet);
   font-size: 13px;
   line-height: 18.5px;
 }
@@ -523,7 +576,7 @@ h2 i {
 }
 
 .on.look {
-  color: #F97316;
+  color: var(--alert);
 }
 
 /* The rows have a fixed height, so that no card jumps when a line comes or goes. A card is as high as
@@ -540,7 +593,7 @@ h2 i {
 }
 
 .m {
-  --color: #408DEA;
+  --color: var(--memory);
 }
 
 .ms .m {
@@ -554,39 +607,39 @@ h2 i {
 
 .m.cpu,
 :is(.chart, .cap) .cpu {
-  --color: #70B445;
+  --color: var(--cpu);
 }
 
 .m.gpu,
 :is(.chart, .cap) .gpu,
 .more {
-  --color: #C39DEE;
+  --color: var(--gpu);
 }
 
 .m.heat {
-  --color: #D9629A;
+  --color: var(--heat);
 }
 
 .m.power,
 :is(.chart, .cap) .power {
-  --color: #F9D544;
+  --color: var(--power);
 }
 
 .m.missing,
 .more.missing {
-  --color: #A8A29E;
+  --color: var(--quiet);
 }
 
 .m.high,
 .more.high {
-  --color: #F97316;
+  --color: var(--alert);
 }
 
 .l {
   display: flex;
   gap: 6px;
   align-items: center;
-  color: #A8A29E;
+  color: var(--quiet);
   font-size: 13px;
   letter-spacing: .04em;
   line-height: 18px;
@@ -623,7 +676,7 @@ h2 i {
 }
 
 .n small {
-  color: #A8A29E;
+  color: var(--quiet);
   font-size: 13px;
 }
 
@@ -632,7 +685,7 @@ h2 i {
 }
 
 .missing .word {
-  color: #A8A29E;
+  color: var(--quiet);
 }
 
 .high .n,
@@ -662,7 +715,7 @@ h2 i {
 .s {
   display: block;
   margin-top: 1px;
-  color: #A8A29E;
+  color: var(--quiet);
   font-size: 13px;
   line-height: 18px;
   white-space: nowrap;
@@ -692,20 +745,20 @@ h2 i {
   width: 100%;
   min-height: 18px;
   margin-top: 8px;
-  color: #A8A29E;
+  color: var(--quiet);
   font-size: 13px;
   line-height: 18px;
   white-space: nowrap;
 }
 
 .foot b {
-  color: #F5F5F4;
+  color: var(--text);
   font-weight: 400;
 }
 
 .foot .high,
 .foot .high b {
-  color: #F97316;
+  color: var(--alert);
 }
 
 /* The graph. Without data it is as high. */
@@ -720,11 +773,11 @@ h2 i {
 }
 
 .chart path {
-  stroke: #FFFFFF12;
+  stroke: var(--grid);
 }
 
 .chart .base {
-  stroke: #FFFFFF33;
+  stroke: var(--strong);
 }
 
 /* The picture is as wide as its card, and the lines stay as thin. */
@@ -752,7 +805,7 @@ h2 i {
   align-items: center;
   height: 18px;
   margin-top: 6px;
-  color: #A8A29E;
+  color: var(--quiet);
   font-size: 13px;
   line-height: 18px;
   white-space: nowrap;
@@ -784,7 +837,7 @@ h2 i {
   width: 100%;
   height: 24px;
   margin-top: 6px;
-  color: #A8A29E;
+  color: var(--quiet);
   font-size: 13px;
   white-space: nowrap;
 }
@@ -795,7 +848,7 @@ h2 i {
 }
 
 .more b {
-  color: #F5F5F4;
+  color: var(--text);
   font-weight: 400;
 }
 
@@ -817,7 +870,7 @@ h2 i {
   display: grid;
   gap: 12px;
   margin-top: 12px;
-  border-top: 1px solid #FFFFFF17;
+  border-top: 1px solid var(--rule);
   padding-top: 12px;
 }
 
@@ -837,19 +890,19 @@ h2 i {
   align-items: center;
   min-height: 37px;
   margin-top: 4px;
-  color: #A8A29E;
+  color: var(--quiet);
   font-size: 13px;
   line-height: 18.5px;
 }
 
 .bottom.problem {
-  color: #F5F5F4;
+  color: var(--text);
 }
 
 /* Another color for the text and no opacity, so that everybody can still read it. */
 .dim :is(.n, .n2, .s, .foot, .foot b, .more, .more b),
 .old .on {
-  color: #A8A29E;
+  color: var(--quiet);
 }
 
 .dim :is(.picture, .icon, .bar, .chart),
@@ -1009,12 +1062,12 @@ h2 i {
   width: 340px;
   max-width: none;
   margin: 0;
-  border: 1px solid #FFFFFF33;
+  border: 1px solid var(--strong);
   border-radius: 12px;
   outline: none;
-  background: #1A1F28;
+  background: var(--stripe);
   padding: 0;
-  color: #F5F5F4;
+  color: var(--text);
   box-shadow: 0 12px 40px #000B;
 }
 
@@ -1031,7 +1084,7 @@ h2 i {
   align-items: center;
   justify-content: space-between;
   min-height: 46px;
-  background: #1A1F28;
+  background: var(--stripe);
 }
 
 .note header h2 {
@@ -1052,7 +1105,7 @@ h2 i {
   width: 44px;
   height: 44px;
   margin-right: -13px;
-  color: #A8A29E;
+  color: var(--quiet);
 }
 
 /* The place for a finger is larger than the frame. */
@@ -1063,19 +1116,19 @@ h2 i {
 
 /* Whole pixels. Between two of them, WebKit leaves out a thin line. */
 :is(.note, .panel) p {
-  color: #A8A29E;
+  color: var(--quiet);
   font-size: 13px;
   line-height: 20px;
 }
 
 .note .big {
-  color: #F5F5F4;
+  color: var(--text);
   font-size: 25px;
   line-height: 36px;
 }
 
 .note .ok {
-  color: #F5F5F4;
+  color: var(--text);
 }
 
 /* The small unit stays gray, as on a card. */
@@ -1100,7 +1153,7 @@ ul {
 /* The words of the agent */
 .raw {
   display: block;
-  color: #A8A29E;
+  color: var(--quiet);
   font-size: 13px;
   line-height: 20px;
   overflow-wrap: anywhere;
@@ -1110,7 +1163,7 @@ ul {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   column-gap: 10px;
-  border-top: 1px solid #FFFFFF17;
+  border-top: 1px solid var(--rule);
   padding: 9px 0;
   font-size: 14px;
   line-height: 20px;
@@ -1121,13 +1174,13 @@ ul {
 }
 
 .row b {
-  color: var(--color, #F5F5F4);
+  color: var(--color, var(--text));
   font-weight: 400;
 }
 
 .row > i,
 .row.to > span > i {
-  color: #A8A29E;
+  color: var(--quiet);
   font-size: 13px;
   line-height: 18px;
   font-style: normal;
@@ -1140,36 +1193,36 @@ ul {
 }
 
 .note.old :is(.big, .big span, .row b) {
-  color: #A8A29E;
+  color: var(--quiet);
 }
 
 .note ul:is(.cores, .cpu) {
-  --color: #70B445;
+  --color: var(--cpu);
 }
 
 .note :is(ul, li).gpu {
-  --color: #C39DEE;
+  --color: var(--gpu);
 }
 
 .note :is(ul, li).heat {
-  --color: #D9629A;
+  --color: var(--heat);
 }
 
 .note :is(ul, li):is(.memory, .ram, .vram, .swap, .page_file) {
-  --color: #408DEA;
+  --color: var(--memory);
 }
 
 .note ul:is(.power, .cost, .energy) {
-  --color: #F9D544;
+  --color: var(--power);
 }
 
 .note :is(p, li).high {
-  --color: #F97316;
+  --color: var(--alert);
 }
 
 /* A color stands for a value. */
 .note .none {
-  --color: #F5F5F4;
+  --color: var(--text);
 }
 
 /* The color of a view */
@@ -1208,12 +1261,12 @@ ul {
 
 :is(.cross, .row) path:only-child {
   fill: none;
-  stroke: #A8A29E;
+  stroke: var(--quiet);
   stroke-width: 1.6;
 }
 
 .row:disabled {
-  color: #A8A29E;
+  color: var(--quiet);
 }
 
 .sheet {
@@ -1297,9 +1350,9 @@ ul {
 .panel {
   min-width: 0;
   margin: 0;
-  border: 1.5px solid #2F74E0;
+  border: 1.5px solid var(--accent);
   border-radius: 8px;
-  background: #0F1218;
+  background: var(--panel);
   padding: 6px 18px 12px;
   font-size: 14px;
   line-height: 20px;
@@ -1310,8 +1363,8 @@ legend {
   margin-left: -4px;
   padding: 0 8px;
   /* Between two pixels, WebKit draws a part of the frame through the letters. */
-  background: linear-gradient(transparent calc(50% - 1px), #0F1218 0 calc(50% + 1px), transparent 0);
-  color: #6EA8F5;
+  background: linear-gradient(transparent calc(50% - 1px), var(--panel) 0 calc(50% + 1px), transparent 0);
+  color: var(--link);
   font-weight: 700;
 }
 
@@ -1341,13 +1394,13 @@ legend * {
 
 .panel .on:not(.look),
 .panel .problem {
-  color: #F5F5F4;
+  color: var(--text);
 }
 
 hr {
   margin: 11px 0 9px;
   border: 0;
-  border-top: 1px solid #FFFFFF17;
+  border-top: 1px solid var(--rule);
 }
 
 h3 {
@@ -1387,7 +1440,7 @@ p + .gauges {
 
 .fact > :first-child,
 .panel li i {
-  color: #A8A29E;
+  color: var(--quiet);
   font-size: 13px;
   font-style: normal;
 }
@@ -1435,13 +1488,13 @@ p + .gauges {
 }
 
 .gauge .value {
-  color: #A8A29E;
+  color: var(--quiet);
   text-align: right;
   white-space: nowrap;
 }
 
 .gauge b {
-  color: #F5F5F4;
+  color: var(--text);
 }
 
 .gauge.high b {
@@ -1459,13 +1512,13 @@ p + .gauges {
 }
 
 .line {
-  --color: #F9D544;
+  --color: var(--power);
   grid-column: 1 / -1;
   align-items: baseline;
 }
 
 .line:is(.swap, .page_file) {
-  --color: #408DEA;
+  --color: var(--memory);
 }
 
 .line > :first-child {
@@ -1504,7 +1557,7 @@ p + .gauges {
   min-height: 32px;
   /* On a phone the sign needs a part of the edge. */
   margin: 4px -14px 0 0;
-  color: #6EA8F5;
+  color: var(--link);
   text-align: left;
 }
 
@@ -1522,7 +1575,7 @@ p + .gauges {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   gap: 0 10px;
-  border-top: 1px solid #FFFFFF17;
+  border-top: 1px solid var(--rule);
   padding: 6px 0;
 }
 
@@ -1537,7 +1590,7 @@ p + .gauges {
 }
 
 .details.old :is(.value, .line, .reading) b {
-  color: #A8A29E;
+  color: var(--quiet);
 }
 
 :is(.details, .tr).old :is(.bar, .chart) {
@@ -1659,7 +1712,7 @@ p + .gauges {
   justify-content: space-between;
   min-height: 34px;
   padding: 0 14px 4px;
-  color: #A8A29E;
+  color: var(--quiet);
   font-size: 13px;
 }
 
@@ -1696,8 +1749,8 @@ p + .gauges {
 }
 
 .tabs [aria-selected="true"] {
-  background: #2C3340;
-  color: #F5F5F4;
+  background: var(--head);
+  color: var(--text);
   font-weight: 700;
 }
 
@@ -1714,12 +1767,12 @@ p + .gauges {
 }
 
 .tr:nth-child(even) {
-  background: #1A1F28;
+  background: var(--stripe);
 }
 
 .tr.th {
   height: 30px;
-  background: #2C3340;
+  background: var(--head);
   cursor: auto;
   font-weight: 700;
 }
@@ -1730,7 +1783,7 @@ p + .gauges {
 }
 
 .th button.by {
-  color: #8FD062;
+  color: var(--by);
 }
 
 .num {
@@ -1748,7 +1801,7 @@ p + .gauges {
 }
 
 .where {
-  color: #7CC7D9;
+  color: var(--where);
 }
 
 .tr .m {
@@ -1764,7 +1817,7 @@ p + .gauges {
 }
 
 .tr i {
-  color: #A8A29E;
+  color: var(--quiet);
   font-style: normal;
 }
 
@@ -1774,7 +1827,7 @@ p + .gauges {
 
 .hid,
 .tr.old {
-  color: #A8A29E;
+  color: var(--quiet);
 }
 
 .tr.old .where {
@@ -1782,8 +1835,8 @@ p + .gauges {
 }
 
 .tr.sel {
-  background: #1D62C9;
-  color: #FFF;
+  background: var(--chosen);
+  color: var(--on-chosen);
   font-weight: 700;
 }
 
@@ -1792,12 +1845,12 @@ p + .gauges {
 }
 
 .sel .bar {
-  --color: #FFF;
-  --empty: #FFFFFF55;
+  --color: var(--on-chosen);
+  --empty: var(--dots);
 }
 
 .sel:focus-visible {
-  outline-color: #FFF;
+  outline-color: var(--on-chosen);
 }
 
 .further {
@@ -1805,7 +1858,7 @@ p + .gauges {
   height: 30px;
   outline-offset: -2px;
   padding: 0 14px;
-  color: #6EA8F5;
+  color: var(--link);
 }
 
 .programs p {
@@ -1817,7 +1870,7 @@ p + .gauges {
 
 /* No row stands above it. */
 .programs :has(> .th:last-child) ~ p {
-  color: #F5F5F4;
+  color: var(--text);
 }
 
 /* What the page means, behind "?" */
@@ -1844,7 +1897,7 @@ dt {
 }
 
 dt b {
-  color: #FF9A3D;
+  color: var(--key);
 }
 
 dt i {
@@ -1870,7 +1923,7 @@ dt.cpu path {
 }
 
 dt.high {
-  color: #F97316;
+  color: var(--alert);
 }
 
 .finger {
@@ -1878,7 +1931,7 @@ dt.high {
 }
 
 dd {
-  color: #A8A29E;
+  color: var(--quiet);
   font-size: 13px;
 }
 
@@ -1892,7 +1945,7 @@ dd {
   gap: 12px;
   height: 34px;
   margin-top: auto;
-  background: #222A35;
+  background: var(--foot);
   padding: 0 17px env(safe-area-inset-bottom);
 }
 
@@ -1905,7 +1958,7 @@ dd {
 }
 
 .keys button b {
-  color: #FF9A3D;
+  color: var(--key);
 }
 
 .keys > span {
@@ -1916,7 +1969,7 @@ dd {
 }
 
 .keys .unreachable {
-  color: #F97316;
+  color: var(--alert);
 }
 
 /* The page of a browser that is not paired, and everything else in a box */
@@ -1938,9 +1991,9 @@ dd {
 }
 
 .box {
-  border: 1px solid #FFFFFF1C;
+  border: 1px solid var(--edge);
   border-radius: 14px;
-  background: #161A22;
+  background: var(--tile);
   padding: 20px 18px;
 }
 
@@ -1958,7 +2011,7 @@ dd {
 }
 
 .box :is(p, label) {
-  color: #D6D3D1;
+  color: var(--soft);
   font-size: 15px;
   line-height: 1.5;
 }
@@ -1968,7 +2021,7 @@ dd {
 }
 
 .box .quiet {
-  color: #A8A29E;
+  color: var(--quiet);
   font-size: 13px;
 }
 
@@ -1982,15 +2035,15 @@ dd {
   height: 52px;
   margin-top: 18px;
   border-radius: 10px;
-  background: #2B6CD6;
-  color: #F5F5F4;
+  background: var(--badge);
+  color: var(--on);
   font-size: 16px;
   font-weight: 600;
 }
 
 .go:disabled {
-  background: #2C3340;
-  color: #A8A29E;
+  background: var(--head);
+  color: var(--quiet);
 }
 
 .go ~ .quiet {
@@ -2004,7 +2057,7 @@ form + .quiet {
 .box .warn {
   display: flex;
   gap: 9px;
-  color: #F97316;
+  color: var(--alert);
 }
 
 .warn .sign {
@@ -2024,17 +2077,17 @@ label {
   display: grid;
   height: 60px;
   margin-top: 14px;
-  border: 1.5px solid #6B7280;
+  border: 1.5px solid var(--field);
   border-radius: 10px;
-  background: #0C0E12;
-  color: #F5F5F4;
+  background: var(--page);
+  color: var(--text);
   font: 26px/57px "SF Mono", ui-monospace, "Cascadia Mono", Menlo, Consolas, monospace;
   letter-spacing: .14em;
   white-space: pre;
 }
 
 .code:focus-within {
-  border-color: #6EA8F5;
+  border-color: var(--link);
 }
 
 .code > * {
@@ -2060,7 +2113,7 @@ label {
 }
 
 .rest {
-  color: #A8A29E;
+  color: var(--quiet);
 }
 
 /* Both hints have the same place, so that the button stays where it is. */
@@ -2085,9 +2138,9 @@ label {
 .cmd {
   display: block;
   margin-top: 12px;
-  border: 1px solid #FFFFFF26;
+  border: 1px solid var(--code);
   border-radius: 8px;
-  background: #0C0E12;
+  background: var(--page);
   padding: 12px 14px;
   font-size: 14px;
   line-height: normal;
@@ -2361,7 +2414,7 @@ label {
     display: block;
     width: 100%;
     margin: 12px 12px 4px;
-    border: 1px solid #FFFFFF33;
+    border: 1px solid var(--strong);
     border-radius: 10px;
     padding: 10px 14px 2px;
     font-size: 14px;
@@ -2369,7 +2422,7 @@ label {
   }
 
   .told.unreachable {
-    border-color: #F9731688;
+    border-color: var(--alert-line);
   }
 
   .told .sign {

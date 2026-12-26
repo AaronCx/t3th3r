@@ -1409,7 +1409,11 @@ fn old_numbers_are_gray() {
             cells.iter().all(|cell| !colors.contains(&cell.ink)),
             "{size:?}"
         );
-        assert!(cells.iter().any(|cell| cell.ink == code(EMBER)), "{size:?}");
+        // The letters of an alert and its signs are two roles.
+        let orange = cells.iter().filter(|cell| cell.ink == code(EMBER));
+        let orange: String = orange.map(|cell| &*cell.text).collect();
+        assert!(orange.contains(char::is_alphabetic), "{size:?} {orange}");
+        assert!(orange.contains(['│', '▲']), "{size:?} {orange}");
         let live = shown(Link::Live(&all), size, &LIVE);
         assert!(
             live.cells.iter().any(|cell| cell.ink == code(CPU)),
@@ -1424,6 +1428,31 @@ fn old_numbers_are_gray() {
             own.iter().all(|cell| !colors.contains(&cell.ink)),
             "{size:?}"
         );
+    }
+}
+
+/// The present colors do not show it, but in another theme these letters can be dark and the others not.
+#[test]
+fn a_letter_on_a_color_has_a_role_of_its_own() {
+    let all = lists::running(alert());
+    let state = lists::chosen_at(1, LIVE, &all);
+    let mut grid = draw(Link::Live(&all), &past_of(&all), at(NOW), (120, 40), &state);
+    for (ground, expected) in [(BADGE, ON), (CHOSEN_ROW, ON), (EMBER, ON_BAR)] {
+        let own = grid
+            .area(0, 0, 120, 40)
+            .filter(|cell| cell.ground == ground);
+        let mut inks: Vec<_> = own.map(|cell| cell.ink).collect();
+        inks.dedup();
+        assert_eq!(inks, [expected], "{ground:?}");
+    }
+}
+
+/// They stand below each other.
+#[test]
+fn the_memory_of_a_card_is_not_as_blue_as_the_other_one() {
+    let screen = shown(Link::Live(&alert()), (120, 40), &LIVE);
+    for (text, color) in [("RAM  ██", MEMORY), ("VRAM ██", VRAM)] {
+        assert_eq!(ink_of(&screen, text), code(color));
     }
 }
 
