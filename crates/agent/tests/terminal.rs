@@ -369,6 +369,18 @@ fn until_jobs(shell: &mut Pty, text: &str) {
     });
 }
 
+/// The program can still be writing one when somebody changes the window. The next one wipes it.
+#[test]
+fn a_picture_for_the_old_window_leaves_nothing() {
+    let mut screen = Screen::new(WIDE, true);
+    screen.read(b"\x1b[?2026h\x1b[1;1Hold");
+    screen.resize((45, 24));
+    screen.read(b" rest\x1b[1;44Houtside\x1b[?2026l");
+    assert!(!has("rest")(&screen) && !has("outside")(&screen));
+    screen.read(b"\x1b[?2026h\x1b[0m\x1b[2J\x1b[1;1Hnew\x1b[?2026l");
+    assert_eq!(screen.line(0).trim_end(), "new");
+}
+
 /// After a stop that nobody can catch, something else can stand on the screen.
 #[test]
 fn a_program_that_was_frozen_draws_everything_again() {
