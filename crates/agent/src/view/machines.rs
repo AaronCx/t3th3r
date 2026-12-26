@@ -194,7 +194,7 @@ fn color_of(field: &Field, tone: Tone) -> Color {
         Kind::Cpu => CPU,
         Kind::Gpu => GPU,
         Kind::Ram | Kind::PageFile => MEMORY,
-        Kind::Vram => MEMORY.on(WHITE, 0.78),
+        Kind::Vram => VRAM,
         Kind::Heat => HEAT,
         Kind::Power => POWER,
     }
@@ -428,7 +428,7 @@ fn draw_field(grid: &mut Grid, x: usize, y: usize, field: &Field, tone: Tone, pl
             };
             if let Some((x, on_it)) = place {
                 let (on_it, behind) = field.note.split_at(on_it);
-                let word = ink(PAGE).on(color).reversed();
+                let word = ink(ON_BAR).on(color).reversed();
                 let x = grid.put(bar + x, y, on_it, word.bold().over());
                 grid.put(x, y, behind, ink(color).on(ground).bold().over());
             }

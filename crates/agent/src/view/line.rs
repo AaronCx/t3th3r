@@ -1621,24 +1621,17 @@ mod tests {
     #[test]
     fn each_color_was_chosen_for_one_of_the_page() {
         const PAGE_STYLE: &str = include_str!("../../../../web/src/page.css");
-        for (number, rule) in [
-            (PAGE, "\nhtml {\n  background: #0C0E12;"),
-            (QUIET, "\n.sign {\n  flex: none;\n  color: #A8A29E;"),
-            (GREEN, "\n.sign.online {\n  color: #34C759;"),
-            (EMBER, "\n.sign.look {\n  color: #F97316;"),
-            (EMBER, "\n.m.high,\n.more.high {\n  --color: #F97316;"),
-            (WHITE, "\n.row b {\n  color: var(--color, #F5F5F4);"),
-            (MEMORY, "\n.m {\n  --color: #408DEA;"),
-            (
-                CPU[0],
-                "\n.m.cpu,\n:is(.chart, .cap) .cpu {\n  --color: #70B445;",
-            ),
-            (
-                GPU[0],
-                "\n.m.gpu,\n:is(.chart, .cap) .gpu,\n.more {\n  --color: #C39DEE;",
-            ),
+        for (number, value) in [
+            (PAGE, "\n  --page: #0C0E12;"),
+            (WHITE, "\n  --text: #F5F5F4;"),
+            (QUIET, "\n  --quiet: #A8A29E;"),
+            (GREEN, "\n  --online: #34C759;"),
+            (EMBER, "\n  --alert: #F97316;"),
+            (MEMORY, "\n  --memory: #408DEA;"),
+            (CPU[0], "\n  --cpu: #70B445;"),
+            (GPU[0], "\n  --gpu: #C39DEE;"),
         ] {
-            assert!(PAGE_STYLE.contains(rule), "{number} was for:{rule}");
+            assert!(PAGE_STYLE.contains(value), "{number} was for:{value}");
         }
     }
 

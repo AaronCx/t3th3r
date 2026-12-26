@@ -20,10 +20,10 @@
   {:else if name === 'tower'}
     <rect x="17" y="3" width="30" height="50" rx="4" fill="#3A404C" />
     <rect x="20" y="6" width="24" height="44" rx="2.5" fill="#20252F" />
-    <circle cx="32" cy="17" r="7.5" fill="none" stroke="#C39DEE" stroke-width="2" />
-    <circle cx="32" cy="17" r="2" fill="#C39DEE" />
-    <circle cx="32" cy="36" r="7.5" fill="none" stroke="#408DEA" stroke-width="2" />
-    <circle cx="32" cy="36" r="2" fill="#408DEA" />
+    <circle cx="32" cy="17" r="7.5" fill="none" stroke="var(--gpu)" stroke-width="2" />
+    <circle cx="32" cy="17" r="2" fill="var(--gpu)" />
+    <circle cx="32" cy="36" r="7.5" fill="none" stroke="var(--memory)" stroke-width="2" />
+    <circle cx="32" cy="36" r="2" fill="var(--memory)" />
     <rect x="21" y="53" width="6" height="2" fill="#2A2F39" />
     <rect x="37" y="53" width="6" height="2" fill="#2A2F39" />
   {:else}

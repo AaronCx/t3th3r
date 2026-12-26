@@ -169,7 +169,7 @@ impl Table<'_> {
     ) {
         let is_chosen = ground == CHOSEN_ROW;
         let look = |color: Color| match () {
-            () if is_chosen => ink(WHITE).on(ground).bold().reversed(),
+            () if is_chosen => ink(ON).on(ground).bold().reversed(),
             () if row.is_old => ink(QUIET),
             () => ink(color),
         };
@@ -188,7 +188,7 @@ impl Table<'_> {
         let bars = [(at.cpu - 5, CPU), (at.memory - 9, MEMORY)];
         for ((end, color), percent) in bars.into_iter().zip(row.bars) {
             let color = match () {
-                () if is_chosen => WHITE,
+                () if is_chosen => ON,
                 () if row.is_old => QUIET,
                 () => color,
             };
@@ -198,7 +198,7 @@ impl Table<'_> {
         let (value, unit) = &row.size;
         let unit = spaced(unit);
         let quiet = if is_chosen {
-            ink(WHITE).on(ground).reversed()
+            ink(ON).on(ground).reversed()
         } else {
             ink(QUIET)
         };

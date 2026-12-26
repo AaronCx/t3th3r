@@ -2,7 +2,7 @@
   let { size }: { size: number } = $props();
 </script>
 
-<svg width={size} height={size} viewBox="0 0 20 20" fill="none" stroke="#3B82F6" stroke-width="1.6" aria-hidden="true">
+<svg width={size} height={size} viewBox="0 0 20 20" fill="none" stroke="var(--sign)" stroke-width="1.6" aria-hidden="true">
   <circle cx="10" cy="4.5" r="2.5" />
   <circle cx="4" cy="15" r="2.5" />
   <circle cx="16" cy="15" r="2.5" />
