@@ -143,10 +143,11 @@ fn show(mut terminal: Terminal, answers: &Receiver<Answer>, past: &Mutex<Past>) 
 /// The programs after an answer or a key.
 fn go_on(state: &mut State, link: Link, size: (usize, usize)) {
     state.list = layout::list(link, state).or(state.list.take());
-    if state.is_followed
-        && let (_, Arrows::Choice(room)) = layout::uses(link, size, state)
-    {
-        follow(state, room);
+    match layout::uses(link, size, state).1 {
+        Arrows::Choice(room) if state.is_followed => follow(state, room),
+        // The details are about the first row. Somebody can have scrolled in a window without details.
+        Arrows::Choice(_) => state.scrolled = 0,
+        _ => {}
     }
 }
 
@@ -691,6 +692,36 @@ mod tests {
         // Another order begins with its first row.
         press(&mut state, Key::Letter('s'), link, small);
         assert_eq!(state.scrolled, 0);
+    }
+
+    /// Someone unfolds a phone or makes the window larger. The details are about a row that is visible.
+    #[test]
+    fn a_larger_window_shows_the_row_of_its_details() {
+        let names: Vec<_> = ('a'..='t').map(String::from).collect();
+        let rows: Vec<_> = names.iter().map(|name| (&**name, 9.0)).collect();
+        let all = running(0, &rows);
+        let (link, small, large) = (Link::Live(&all), (80, 24), (120, 40));
+        let mut state = State::default();
+        for _ in 0..6 {
+            press(&mut state, Key::Down, link, small);
+            go_on(&mut state, link, small);
+        }
+        assert_eq!(state.scrolled, 6);
+        go_on(&mut state, link, large);
+        assert_eq!((state.scrolled, state.list.as_ref().unwrap().place), (0, 0));
+        // A chosen row stays, and is visible in each size.
+        for _ in 0..9 {
+            press(&mut state, Key::Down, link, large);
+        }
+        for size in [large, small, large] {
+            go_on(&mut state, link, size);
+        }
+        let place = state.list.as_ref().unwrap().place;
+        assert!(
+            place == 9 && (3..=9).contains(&state.scrolled),
+            "{}",
+            state.scrolled
+        );
     }
 
     #[test]

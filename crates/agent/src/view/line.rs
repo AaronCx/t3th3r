@@ -62,6 +62,9 @@ struct Part {
     is_bold: bool,
     /// Dark letters on orange.
     is_alarm: bool,
+    /// How many places its number can still need. They count when a form is chosen, so that none comes and goes while
+    /// the numbers change.
+    spare: usize,
 }
 
 type Line = Vec<Part>;
@@ -72,6 +75,7 @@ fn part(text: impl Into<String>, color: Option<u8>, is_bold: bool) -> Part {
         color,
         is_bold,
         is_alarm: false,
+        spare: 0,
     }
 }
 
@@ -95,7 +99,7 @@ fn alarm(text: &str) -> Line {
 }
 
 fn length(line: &Line) -> usize {
-    line.iter().map(|part| width(&part.text)).sum()
+    line.iter().map(|part| width(&part.text) + part.spare).sum()
 }
 
 fn join(lines: impl IntoIterator<Item = Line>, between: &Part) -> Line {
@@ -341,6 +345,9 @@ fn number(text: &str, unit: &str, is_high: bool) -> Line {
     };
     let mut line = vec![part(text, color, true)];
     if !unit.is_empty() {
+        // "99.9" and "0.34" are the longest that watts, a cost and a size usually have. Heat has two places.
+        let longest = if unit.starts_with("°C") { 2 } else { 4_usize };
+        line[0].spare = longest.saturating_sub(width(text));
         line.push(colored(format!(" {unit}"), of_unit));
     }
     line
@@ -1166,6 +1173,50 @@ mod tests {
         }
     }
 
+    /// The words and signs of a line, without its numbers and bars.
+    fn words_of(lines: &[String]) -> Vec<String> {
+        let words = lines.iter().flat_map(|line| line.split_whitespace());
+        let words = words.map(|word| {
+            word.trim_matches(|sign: char| "<.,%".contains(sign) || sign.is_ascii_digit())
+        });
+        words
+            .filter(|word| !word.is_empty())
+            .map(String::from)
+            .collect()
+    }
+
+    /// They change each second, and what came and went with them would be hard to read.
+    #[test]
+    fn no_word_comes_or_goes_with_the_watts() {
+        let with = |watts: f64| {
+            let all = [studio(), desk(), laptop()].map(|mut one| {
+                one["power"]["value"] = json!(watts);
+                one
+            });
+            fleet(&all, &[])
+        };
+        let all = [8.5, 13.6, 45.0, 99.9, 286.0].map(with);
+        let mut faults = Vec::new();
+        for room in 24..=220 {
+            for (has_two, machine) in [
+                (false, None),
+                (true, None),
+                (false, Some("Studio")),
+                (true, Some("Desk")),
+            ] {
+                let drawn = all.each_ref().map(|all| said(all, has_two, machine, room));
+                let words = drawn.each_ref().map(|lines| words_of(lines));
+                if let Some(at) = words.iter().position(|other| *other != words[0]) {
+                    faults.push(format!(
+                        "{room} {has_two} {machine:?}\n{:?}\n{:?}",
+                        drawn[0], drawn[at]
+                    ));
+                }
+            }
+        }
+        assert!(faults.is_empty(), "{}\n{}", faults.len(), faults.join("\n"));
+    }
+
     #[test]
     fn one_machine_keeps_its_own_alert_and_counts_the_others() {
         let all = fleet(
@@ -1499,7 +1550,7 @@ mod tests {
                 &calm,
                 false,
                 None,
-                41,
+                43,
                 &["[77]● [!]2[248] of 2 online[]  [!]344[248] W[]  [!]8.6[248] ¢/h[248], all est."]
                     [..],
             ),

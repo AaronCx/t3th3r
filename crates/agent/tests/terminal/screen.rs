@@ -28,6 +28,8 @@ pub struct Screen {
     pub pictures: usize,
     /// Whether it draws some letters as a part of the one before, without a cell of their own. tmux 3.6a does that.
     pub joins: bool,
+    /// Whether what comes can still be for the window from before a change. A whole picture wipes all of that first.
+    is_old: bool,
     row: usize,
     column: Option<usize>,
     /// The last letter, for the marks on it.
@@ -66,6 +68,7 @@ impl Screen {
             is_open: false,
             pictures: 0,
             joins: false,
+            is_old: false,
             row: 0,
             column: None,
             last: None,
@@ -77,6 +80,7 @@ impl Screen {
     pub fn resize(&mut self, size: (usize, usize)) {
         self.size = size;
         self.cells = vec![unknown(); size.0 * size.1];
+        self.is_old = true;
         self.column = None;
         self.last = None;
     }
@@ -131,6 +135,9 @@ impl Screen {
 
     fn write(&mut self, letter: char) {
         assert!(!letter.is_control(), "{letter:?} is a code");
+        if self.is_old {
+            return;
+        }
         let columns = self.size.0;
         let mut size = letter.width().unwrap();
         if let Some(last) = self.last {
@@ -219,6 +226,7 @@ impl Screen {
                     ..self.pen.clone()
                 };
                 self.cells.fill(blank);
+                self.is_old = false;
             }
             _ => {
                 let (numbers, name) = code[1..].split_at(code.len() - 2);

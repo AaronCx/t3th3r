@@ -438,7 +438,7 @@ On the computer with the hub, also over SSH, `t3th3r status --line` prints the s
 | `--width N` | The room for the line, at least 12. Without it the line takes `COLUMNS` minus 4 if that is set for programs. Otherwise it takes the whole width of the terminal on a Mac, and 100 in a pipe and on Windows. |
 | `--tmux` | Writes the colors for tmux. |
 
-- **The line takes the longest text that fits.** With more room it has small bars, RAM and cost. With less these leave first, then the machines, then the sums. An alert, or a machine that is away, always stays: `▲ Studio RAM 93%`, `○ Laptop offline`.
+- **The line takes the longest text that fits,** also while the watts and the cost change. With more room it has small bars, RAM and cost. With less these leave first, then the machines, then the sums. An alert, or a machine that is away, always stays: `▲ Studio RAM 93%`, `○ Laptop offline`.
 - **First comes what matters most:** an alert, such as `▲ Studio is hot, 1 more`. Without one it is who is away or how many machines are online.
 - **The numbers and words are those of [the page](#the-page).** What nobody knows is left out. The RAM of a Mac is always an estimate, also without `est.` in the line.
 - **Without an answer the line says why:** `Hub not running`, `Hub does not answer`, `No hub on this computer` or `Install the hub again`. It waits less than a second for an answer.
