@@ -144,7 +144,7 @@ The first line of each pair begins the pause, and the second ends it. The log th
 
 ### Send no names of programs
 
-A paired agent on a Mac with Apple Silicon or on 64-bit Windows sends [the names of up to ten programs](#programs) with its readings. **Every paired browser sees these names, for all machines. The name of a program can tell something about you.** The `h` key of [the page](#the-programs-on-the-page) only hides them there. On Windows the list has the programs of all accounts of the PC, so also those of other people. If a machine should not send any, create an empty file with the name `agent.no-programs` in its data folder. On a Mac:
+A paired agent on a Mac with Apple Silicon or on 64-bit Windows sends [the names of up to ten programs](#programs) with its readings. **Every paired browser sees these names, for all machines, and so does [`t3th3r watch`](#watch-live) on the computer with the hub. The name of a program can tell something about you.** The `h` key only hides them on that screen. On Windows the list has the programs of all accounts of the PC, so also those of other people. If a machine should not send any, create an empty file with the name `agent.no-programs` in its data folder. On a Mac:
 
 ```sh
 touch ~/Library/"Application Support"/T3TH3R/agent.no-programs
@@ -465,21 +465,26 @@ alias fleet='t3th3r status --line'
 
 - **At the top** are the state of the hub, the first alert, what today has cost and, from 18 rows on, the sums of all machines.
 - **Each machine has** bars for CPU, GPU, RAM and VRAM. A Mac has its swap in place of the VRAM, and a PC without a graphics card its page file. With enough room, heat, power, cost, fan and the time since its start stand beside them.
+- **Graphs show the last 5 minutes** of the CPU and the GPU, where there is room for them, and of the power too if you look at one machine. They are complete from the start, because the hub has kept the readings. Without a reading for over 5 seconds a graph has a gap. The line below a graph says if nothing new has come since a certain time. If there is room, it also names a gap that is too short to see.
+- **Below them are the programs** that use the most, as [on the page](#the-programs-on-the-page): the largest of each machine, not all, and from a Mac only those of one account. From 117 columns on, and if the list has at least 10 lines, the details of one stand beside it, such as its part of all that is in use and the watts of its machine. With fewer lines the list gets shorter, and then it goes away. Its order changes at most every 5 seconds, and not for 5 seconds after an arrow key.
+- **The names of programs are visible in it,** also to somebody who sees your screen. `h` hides them in the whole view until you press it again or end the view. The next start shows them. The line of `status` never has one.
 - **The numbers and words are those of [the page](#the-page).** Orange is something to look at.
 - **Gray numbers are old.** If the hub is silent for 5 seconds, all of them turn gray, and only an alert stays orange. After a minute they are gone, and the view says what to do. When the hub is back, it goes on by itself.
 
 | Key | What it does |
 | --- | --- |
 | `q` | Ends it, like Ctrl+C |
-| `m` | Shows one machine with all that there is room for, such as the parts of its watts. Then the next one, and after the last one all again. |
+| `s` | Sorts the programs by CPU, by memory or by name. By name only while the names are visible. |
+| `m` | Shows one machine with all that there is room for, such as three large graphs, the parts of its watts and only its programs. Then the next one, and after the last one all again. |
+| `h` | Hides the names of the programs, or shows them again |
 | `?` | Explains the signs, colors and words. `?` or Esc closes it. |
-| `↑` `↓` | Scroll the explanation, or a list of machines that has no room |
+| `↑` `↓` | Choose a program if its details stand beside the list. Otherwise they scroll the programs, a long list of machines, or the explanation. |
 
 The last row has only the keys that do something at the moment.
 
-**It fits into each window from 38 columns and 12 rows on.** With less room the machines get smaller, down to one line for each. If even that is too much, those with an alert stay and the arrows scroll the others. 80 columns and 24 rows show three machines with all their bars. On a phone, 45 columns are enough for that.
+**It fits into each window from 38 columns and 12 rows on.** With less room the machines get smaller, down to one line for each. If even that is too much, those with an alert stay and the arrows scroll the others. 80 columns and 24 rows show three machines with all their bars. On a phone, 45 columns are enough for that. The three have their graphs too from 110 columns or from 30 rows on, and on a phone from 41 rows on.
 
-**Not there yet:** the graphs of the last 5 minutes and the programs. Only the page says where a number comes from and how old it is. It also has all the other readings, such as the heat of a second GPU.
+**Only on the page** are where a number comes from and how old it is, the value at one moment of a graph, and all the other readings, such as the heat of a second GPU.
 
 It takes the 16 million colors only from a terminal that sets `COLORTERM`. SSH does not send that, so there it has 256. With [`NO_COLOR`](https://no-color.org) it has only bold and reversed letters. It writes no file. At its end the terminal is as before. `kill -9` leaves it broken: then type `reset`, or open a new window. A script gets an error and the exit code 2, because it needs a terminal. For a script there is [`t3th3r status --line`](#in-the-terminal).
 
@@ -889,7 +894,7 @@ On Windows, run `py -3.12 -B scripts/capture_m1_accuracy.py --gpu-temperature` s
 
 ## What’s next
 
-M1, the agent for one machine, is finished, and work on M2, a hub with one dashboard for several machines, has started. The agent can already run in the background. It prints snapshot format 2 and can send it to a hub. The types of that format are in `crates/proto`. The hub is in `crates/hub`. It can pair machines, store what they send, and give the newest readings, the programs that use the most, alerts, the energy of today, the price of electricity and the history to a paired browser as JSON. Its page shows the newest readings of each machine, their last 5 minutes as a graph, the sums with their cost, the alerts, the programs that use the most, and where each reading comes from and how old it is. A terminal shows the state [in one line](#in-the-terminal), also [in tmux and Claude Code](#in-tmux-and-claude-code), and [all machines live](#watch-live). Next come the graphs of the last 5 minutes and the programs there.
+M1, the agent for one machine, is finished, and work on M2, a hub with one dashboard for several machines, has started. The agent can already run in the background. It prints snapshot format 2 and can send it to a hub. The types of that format are in `crates/proto`. The hub is in `crates/hub`. It can pair machines, store what they send, and give the newest readings, the programs that use the most, alerts, the energy of today, the price of electricity and the history to a paired browser as JSON. Its page shows the newest readings of each machine, their last 5 minutes as a graph, the sums with their cost, the alerts, the programs that use the most, and where each reading comes from and how old it is. A terminal shows the state [in one line](#in-the-terminal), also [in tmux and Claude Code](#in-tmux-and-claude-code), and [all machines live](#watch-live) with the same graphs and programs.
 
 Linux collectors and adapters for oMLX, LM Studio, llama.cpp, Ollama and vLLM follow. Other planned work includes optional local inference routing, vendor API spending and estimates of the electricity cost per million tokens where measured power and throughput are available. The standalone agent has no provider or account integration. Planned subscription readings would use documented Claude Code and Codex interfaces. A versioned API for optional consumers is planned for M5.
 

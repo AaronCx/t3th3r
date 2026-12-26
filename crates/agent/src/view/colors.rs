@@ -18,6 +18,8 @@ pub const PANEL: Color = color(0x0F1218);
 /// Each second row of a list, and its head.
 pub const STRIPE: Color = color(0x1A1F28);
 pub const HEAD: Color = color(0x2C3340);
+/// The row that somebody has chosen.
+pub const CHOSEN_ROW: Color = color(0x1D62C9);
 /// The first and the last row.
 pub const BAR: Color = color(0x222A35);
 pub const BADGE: Color = color(0x2B6CD6);
@@ -31,6 +33,10 @@ pub const LINK: Color = color(0x6EA8F5);
 pub const GREEN: Color = color(0x34C759);
 pub const KEY: Color = color(0xFF9A3D);
 pub const EMBER: Color = color(0xF97316);
+/// The machine of a program.
+pub const CYAN: Color = color(0x7CC7D9);
+/// The column that says the order of a list.
+pub const SORTED: Color = color(0x8FD062);
 
 // The readings.
 pub const CPU: Color = color(0x70B445);
@@ -39,14 +45,18 @@ pub const MEMORY: Color = color(0x408DEA);
 pub const HEAT: Color = color(0xD9629A);
 pub const POWER: Color = color(0xF9D544);
 
+/// How much a graph has of the color of its bar. The rest is the ground.
+pub const OF_GRAPH: f64 = 0.8;
+
 /// For these the nearest of the 256 colors looks wrong, so this one was chosen by eye.
-const CHOSEN: [(Color, u8); 21] = [
+const CHOSEN: [(Color, u8); 24] = [
     (PAGE, 233),
     (TILE, 234),
     (ALERT_TILE, 234),
     (PANEL, 233),
     (STRIPE, 235),
     (HEAD, 237),
+    (CHOSEN_ROW, 26),
     (BAR, 236),
     (BADGE, 26),
     (WHITE, 255),
@@ -57,6 +67,8 @@ const CHOSEN: [(Color, u8); 21] = [
     (GREEN, 77),
     (KEY, 209),
     (EMBER, 208),
+    (CYAN, 116),
+    (SORTED, 114),
     (CPU, 71),
     (GPU, 183),
     (MEMORY, 68),
@@ -76,7 +88,11 @@ impl Color {
 
     /// The number of the most similar one of 240 colors. The first 16 are different in each terminal.
     fn indexed(self) -> u8 {
-        if let Some((_, number)) = CHOSEN.iter().find(|(color, _)| *color == self) {
+        let is_own = |color: Self| {
+            let of_graph = |ground| self == color.on(ground, OF_GRAPH);
+            self == color || [TILE, ALERT_TILE, PANEL].into_iter().any(of_graph)
+        };
+        if let Some((_, number)) = CHOSEN.iter().find(|(color, _)| is_own(*color)) {
             return *number;
         }
         let range = |Self(parts): Self| {
@@ -184,6 +200,9 @@ mod tests {
             (HEAD, "  background: "),
             (BAR, "  background: "),
             (BADGE, "  background: "),
+            (CHOSEN_ROW, "\n.tr.sel {\n  background: "),
+            (CYAN, "\n.where {\n  color: "),
+            (SORTED, "\n.th button.by {\n  color: "),
             (BLUE, "  color: "),
             (LINK, "  color: "),
             (KEY, "  color: "),
@@ -214,6 +233,12 @@ mod tests {
             assert_eq!(own.indexed(), expected, "{own:?}");
         }
         assert_eq!(CPU.on(TILE, 0.6), color(0x4C7637));
+        // A graph has the color of its bar.
+        for (own, expected) in [(CPU, 71), (GPU, 183), (POWER, 221)] {
+            for ground in [TILE, ALERT_TILE, PANEL] {
+                assert_eq!(own.on(ground, OF_GRAPH).indexed(), expected, "{own:?}");
+            }
+        }
     }
 
     #[test]

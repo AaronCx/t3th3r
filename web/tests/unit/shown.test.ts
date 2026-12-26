@@ -5,8 +5,10 @@ import type { components } from '../../src/api.d.ts';
 import { card, type Card } from '../../src/card.ts';
 import { costOf, dollars, monthly, perHour } from '../../src/cost.ts';
 import { details } from '../../src/details.ts';
+import { addEvent, addHistory, asked, begin, graph, lastGap, scale, type Lines } from '../../src/lines.ts';
 import { fullName } from '../../src/names.ts';
 import { DASH, energy, installed, joined, percent, used, watts } from '../../src/numbers.ts';
+import { nextSort, programOf, table, type Table, type View } from '../../src/programs.ts';
 import { alertLines, totals, type Sum } from '../../src/totals.ts';
 import { heatWord, reasonWord } from '../../src/words.ts';
 
@@ -117,6 +119,84 @@ const sumsOf = (all: Devices): (string | null)[] => {
   return [said(power), said(cost), spend === DASH ? null : spend];
 };
 
+/** The line of the CPU of a machine, and when its history is due. All times are milliseconds after the same moment. An
+ * event has its value, the age of the value and its source, and a history has pieces with seconds and a source. */
+function pointsOf(steps: [step: string, now: number, ...more: any[]][]): unknown {
+  const start = 1_800_000_000_000;
+  const mac = answer('devices').devices[0]!;
+  const lines = steps.reduce<Lines | null>((lines, [step, after, ...more]) => {
+    const now = start + after;
+    if (step === 'begin') return begin(lines, now);
+    if (step === 'asked') return asked(lines!);
+    if (step === 'event') {
+      const [value, age_ms = 0, source = 'one'] = more;
+      const cpu_usage = { ...mac.metrics.cpu_usage!, value, age_ms, source };
+      return addEvent(lines!, { ...mac, metrics: { cpu_usage }, gpus: [], main_gpu: null, power: null }, now);
+    }
+    const series = more.map(([source, ...pieces]) => ({
+      metric: 'cpu_usage', gpu: null, sources: [source], unit: 'percent', status: 'measured', pieces,
+    }));
+    const history = { device: mac.id, from_ms: start, to_ms: now, step_ms: 1_000, series, breaks: [] };
+    return addHistory(lines!, history, null);
+  }, null)!;
+  const pieces = lines.cpu.map(({ points }) => points.map(([at, value]) => [Math.round(at - start), value]));
+  return { pieces, again: lines.again === null ? null : lines.again - start };
+}
+
+/** An invented machine with a list. Its name is its id, and each program has its name, its CPU usage and its GB. */
+function withPrograms(name: string, { platform = 'windows', ram, programs, ...own }: any): Devices['devices'][number] {
+  const device = answer('devices').devices[platform === 'macos' ? 0 : 1]!;
+  const bytes = (gb: number): number => Math.round(gb * 2 ** 30);
+  if (ram) ['memory_used', 'memory_total'].forEach((name, index) => { device.metrics[name]!.value = bytes(ram[index]); });
+  if (ram === null) delete device.metrics.memory_total;
+  const rows = (all: [string, number, number][] = []) =>
+    all.map(([name, cpu_percent, gb]) => ({ name, cpu_percent, memory_bytes: bytes(gb) }));
+  return Object.assign(device, { id: name, name, problems: [], ...own }, { programs: programs && {
+    status: 'measured', source: 'one', scope: 'machine', age_ms: 600, window_ms: 5_000, ...programs,
+    by_cpu: rows(programs.by_cpu), by_memory: rows(programs.by_memory),
+  } });
+}
+/** The list of the programs after each answer of the hub, in lines: the order and the tabs, the rows with the percent
+ * of their two bars, the notes and the choice. A step has the seconds since the first one, and what is not as before. */
+function programsOf(steps: { after: number; machines?: [string, any][]; view?: Partial<View>; pick?: string[] }[]): unknown {
+  let [before, all]: [Table | null, Devices] = [null, answer('devices')];
+  const start = all.now_ms;
+  let view: View = { sort: 'cpu', tab: null, isAll: true, isHidden: false, picked: null, isHeld: false };
+  return steps.map(({ after, machines, view: other, pick }) => {
+    const devices = machines?.map(([name, own]) => withPrograms(name, own)) ?? all.devices;
+    all = { ...all, alerts: [], now_ms: start + after * 1_000, devices };
+    view = { ...view, ...other };
+    const cards = devices.map((device) => card(device, all, all.now_ms, true));
+    const picked = pick ? { device: pick[0]!, name: pick[1]!, seen: all.now_ms } : null;
+    before = table(before, all, cards, all.now_ms, true, { ...view, picked });
+    const { sort, tabs, rows, notes, program } = before;
+    return [
+      [sort, ...tabs.map(({ name, count }) => `${name?.text ?? 'All'} ${count ?? ''}`.trim())].join(' | '),
+      ...rows.map(({ label, machine, cpu, size, cpuBar, sizeBar, isChosen, isOld }) => [
+        (isChosen ? '> ' : '') + label, machine.text, cpu, joined(size).trim(), Math.round(cpuBar), Math.round(sizeBar),
+      ].join(' | ') + (isOld ? ' | old' : '')),
+      // The first one about hidden names is about a button of the page.
+      ...notes.filter(({ before }) => !before.startsWith('Names are hidden')).map(({ before, names, after }) =>
+        before + names.map(({ text }) => text).join(', ').replace(/, ([^,]*)$/, ' and $1') + after),
+      program ? `${program.name} | ${program.device} | ${(all.now_ms - program.seen) / 1_000} s` : 'no choice',
+    ];
+  });
+}
+/** The details of a program. `cpu` has the CPU usage of its machine in each second until the list was made. */
+function programDetails({ machine, name, isHidden = false, later = 0, cpu = [], now, seen }: any): unknown {
+  const device = withPrograms('Desk', machine);
+  const all = answer('devices');
+  if (now) all.now_ms = timeOf(now);
+  const end = all.now_ms - (device.programs?.age_ms ?? 0);
+  const points = cpu.map((value: number, index: number) => [end - (cpu.length - 1 - index) * 1_000, value]);
+  const lines: Lines = { ...begin(null, all.now_ms), cpu: [{ key: '', points }] };
+  const choice = { device: 'Desk', name, seen: seen ? timeOf(seen) : 0 };
+  const own = card(device, all, all.now_ms, true);
+  const { label, bars, texts } = programOf(choice, device, own, lines, all, all.now_ms + later, true, isHidden);
+  return [label, ...bars.map(({ label, value, unit, percent, rest }) =>
+    `${`${label} ${value} ${unit}`.trim()} [${Math.round(percent)}+${Math.round(rest)}]`), texts.join(' ')];
+}
+
 const timeOf = ([year, month, day, ...rest]: number[]): number =>
   new Date(year!, month! - 1, day!, ...rest).getTime();
 
@@ -195,6 +275,30 @@ const RULES: Record<string, (from: any) => unknown> = {
     all.alerts = alert === undefined ? [] : [{ kind: 'offline', device: device.id, since_ms: alert && timeOf(alert) }];
     return [footOf(card(device, all, all.now_ms, true).foot), ...alertLines(all, all.now_ms).map(({ since }) => since)];
   },
+  // Each time without data has its kind, how long ago it ended, and how long it was.
+  gap: ({ now, breaks }) => {
+    const now_ms = timeOf(now);
+    const all = breaks.map(([kind, ago, ms]: [string, number, number]) =>
+      ({ kind, from_ms: now_ms - ago - ms, to_ms: now_ms - ago, ms }));
+    const history = { device: '', from_ms: now_ms - 300_000, to_ms: now_ms, step_ms: 1_000, series: [], breaks: all };
+    return lastGap(addHistory(begin(null, now_ms), history, null), now_ms);
+  },
+  // How long ago the newest point was, and the last message of the machine.
+  caption: ({ now, end, seen }) => {
+    const now_ms = timeOf(now);
+    const lines: Lines = { ...begin(null, now_ms), cpu: [{ key: '', points: [[now_ms - end, 1]] }] };
+    return graph(lines, 'usage', { seen: seen === null ? null : now_ms - seen, hasGpu: true }, now_ms).caption;
+  },
+  // What the upper line of a graph with these watts stands for.
+  'highest watts': (watts: number[]) =>
+    scale([{ key: '', points: watts.map((value, index) => [index * 1_000, value]) }]),
+  points: (steps) => pointsOf(steps),
+  programs: (steps) => programsOf(steps),
+  // What `s` does, also while the names are hidden.
+  'next sort': ([sort, isHidden]) => nextSort(sort, isHidden),
+  program: (from) => programDetails(from),
+  // The same, with the time when it was in the list last.
+  'program that left': (from) => programDetails(from),
   // One of the two frozen answers of the hub, as it is.
   answer: (name) => {
     const all = answer(name);

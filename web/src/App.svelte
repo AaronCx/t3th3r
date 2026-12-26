@@ -93,7 +93,9 @@
         lines: own,
         details: details(device, all, now, isKnown, age === 'old'),
         program: machine === null
-          ? programOf(program!, device, cards[index]!, own, all, now, isKnown, settings.hide) : null,
+          ? programOf(
+            program!, device, cards[index]!, own, all, now, isKnown, settings.hide || before.secret.has(device.id),
+          ) : null,
       };
     } catch {
       return null;

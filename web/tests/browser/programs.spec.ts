@@ -26,6 +26,10 @@ const PC = [['model-server', 62.4, 5.2], ['Example Browser', 12.3, 3.1], ['node'
 const MAC = [['Example Browser', 9.4, 4.1], ['python3', 6.1, 2.2], ['node', 2.2, 1.4]] as const;
 const pc = (...all: (readonly [string, number, number])[]) => list(desk(), ...all.map(([...one]) => one));
 const mac = (...all: (readonly [string, number, number])[]) => list(studio(), ...all.map(([...one]) => one));
+/** A machine without a list, for this reason. */
+const without = (reason: string) => (device: Device) => {
+  device.programs = { status: 'unavailable', reason, source: 'windows_process_list', by_cpu: [], by_memory: [] };
+};
 /** One list of each kind, and a machine that is away. */
 const three = () => fleet(mac(...MAC), pc(...PC), laptop());
 /** The next event, some seconds later. Its number of cores shows that the page has it. */
@@ -249,9 +253,6 @@ test('one machine with a list and two without', async ({ page, hub }) => {
 });
 
 test('every reason has its words', async ({ page, hub }) => {
-  const without = (reason: string) => (device: Device) => {
-    device.programs = { status: 'unavailable', reason, source: 'windows_process_list', by_cpu: [], by_memory: [] };
-  };
   await show(page, hub, fleet(desk('A', without('no_window')), desk('B', without('read_failed')),
     desk('C', without('<b>new_reason')), list(desk('D')), desk('E', without('switched_off')), laptop('F'), attic('G'),
     desk('H', (device) => { device.programs = null; }), desk('I', without('switched_off'))));
@@ -443,6 +444,17 @@ test('the machine of the chosen program goes away', async ({ page, hub }) => {
   }
   await expect(title(page)).toHaveText('model-server');
   await expect(row(page, 'model-server')).toHaveAttribute('aria-selected', 'true');
+});
+
+test('names that were switched off stay hidden when their machine goes away', async ({ page, hub }) => {
+  await showWithClock(page, hub, three());
+  await row(page, 'python3').click();
+  await expect(title(page)).toHaveText('python3');
+  for (const one of [studio('Studio', without('switched_off')), laptop('Studio')]) {
+    await next(page, hub, fleet(one, pc(...PC), laptop()));
+    await expect(title(page)).toHaveText('hidden');
+    expect(await page.content()).not.toContain('python3');
+  }
 });
 
 test('a machine that goes takes its tab with it', async ({ page, hub }) => {

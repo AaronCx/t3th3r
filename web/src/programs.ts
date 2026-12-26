@@ -84,6 +84,8 @@ export interface Table {
   isPicked: boolean;
   /** The machine, if the details are about all of it. */
   machine: string | null;
+  /** The machines that have switched off the names of their programs, and have sent no list since then. */
+  secret: Set<string>;
 }
 
 const ORDER_MS = 5_000;
@@ -272,11 +274,15 @@ export function table(
   const further = tab === null && count >= MANY && rows.length > ROWS
     ? (all.length > ROWS ? all : rows).length - ROWS : 0;
   const tabs = lists.filter(({ id, hasList }) => hasList || id === tab);
-  // Somebody can have switched the names off a moment ago, with rows of that machine still here.
-  const isSecret = (id: string): boolean =>
-    isHidden || devices.some((device) => device.id === id && device.programs?.reason === 'switched_off');
+  // Its rows and the choice can still be here, also when it goes away or the hub starts again and says nothing of that.
+  const secret = new Set(before?.secret);
+  for (const { id, programs } of devices) {
+    if (programs?.reason === 'switched_off') secret.add(id);
+    else if (programs?.status === 'measured') secret.delete(id);
+  }
+  const isSecret = (id: string): boolean => isHidden || secret.has(id);
   return {
-    sort, tab, since, further, program, isPicked, machine,
+    sort, tab, since, further, program, isPicked, machine, secret,
     tabs: tabs.length < 2 && tab === null ? [] : [
       { id: null, name: null, count: isKnown ? all.length : null },
       ...tabs.map(({ id, name, rows }) => ({ id, name, count: rows && rows.length })),

@@ -50,27 +50,27 @@ What `watch` shows of invented machines, without the colors.
 | T3TH3R   ◐ Reconnecting   ▲ 1 alert  Memory tight on Studio   $0.78 est. today |
 | ONLINE   CPU CORES  GPU       MEMORY  POWER        COST           ENERGY TODAY |
 | 3 of 3   28         28 cores  112 GB  358 W est.   8.9 ¢/h est.   3.1 kWh est. |
-|╭─ ▲ Studio ─ Example Chip, 48 GB ─────────────────── Up 10 d 19 h ─ ● online ─╮|
-|│ CPU  ██████████████░░░░░░░░░░░░░░░░░░░░   41%            Heat  68 °C normal  │|
-|│ GPU  ████████████████████████▌░░░░░░░░░   72%            Power 58.0 W        │|
-|│ RAM  █pressure high█████████████████▋░░  44.7 of 48 GB   Cost  1.4 ¢/h est.  │|
-|│ Swap                                      6.2 GB         Fan   1,450 rpm     │|
+|╭─ ▲ Studio ─ Example Chip, 48 GB ─────────────────── 1.4 ¢/h est. ─ ● online ─╮|
+|│ CPU  ████▌░░░░░░  41%  RAM  ██████████▎  44.7 of 48 GB   Heat  68 °C normal  │|
+|│ GPU  ███████▉░░░  72%  Swap               6.2 GB         Power 58.0 W        │|
 |╰──────────────────────────────────────────────────────────────────────────────╯|
-|╭─ Desk ─ 8 CPU cores, 32 GB ────────────────────────── Up 2 d 1 h ─ ● online ─╮|
-|│ CPU  ███████████▌░░░░░░░░░░░░░░░░░░░░░░   34%            Heat  64 °C         │|
-|│ GPU  ████████████████████████████████▋░   96%            Power 286 W est.    │|
-|│ RAM  ████████████████████▋░░░░░░░░░░░░░  19.4 of 32 GB   Cost  7.2 ¢/h est.  │|
-|│ VRAM ███████████████████████████▎░░░░░░  12.8 of 16 GB   GPU fan 1,620 rpm   │|
+|╭─ Desk ─ 8 CPU cores, 32 GB ──────────────────────── 7.2 ¢/h est. ─ ● online ─╮|
+|│ CPU  ███▊░░░░░░░  34%  RAM  ██████▋░░░░  19.4 of 32 GB   Heat  64 °C         │|
+|│ GPU  ██████████▌  96%  VRAM ████████▊░░  12.8 of 16 GB   Power 286 W est.    │|
 |╰──────────────────────────────────────────────────────────────────────────────╯|
-|╭─ Laptop ─ Example Chip, 16 GB ──────────────────── Up 9 h 36 min ─ ● online ─╮|
-|│ CPU  █████▊░░░░░░░░░░░░░░░░░░░░░░░░░░░░   17%            Heat  46 °C normal  │|
-|│ GPU  ███░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░    9%            Power 13.6 W        │|
-|│ RAM  ████████████████████▍░░░░░░░░░░░░░   9.6 of 16 GB   Cost  0.34 ¢/h est. │|
-|│ Swap                                        0 GB                             │|
+|╭─ Laptop ─ Example Chip, 16 GB ──────────────────── 0.34 ¢/h est. ─ ● online ─╮|
+|│ CPU  █▉░░░░░░░░░  17%  RAM  ██████▋░░░░   9.6 of 16 GB   Heat  46 °C normal  │|
+|│ GPU  █░░░░░░░░░░   9%  Swap                 0 GB         Power 13.6 W        │|
 |╰──────────────────────────────────────────────────────────────────────────────╯|
-|                                                                                |
-|                                                                                |
-| q Quit    m Machine    ? Explain                                               |
+|╭─ Programs ─ All 23  Studio 8  Desk 7  Laptop 8 ─────── the largest, not all ─╮|
+|│ Program                  Machine               ▼ CPU                  Memory │|
+|│ model-server             Desk     ███▏           23%  ████            9.7 GB │|
+|│ model-server             Studio   ██▊            21%  ██████▋        24.6 GB │|
+|│ python3                  Studio   █▏              9%  ▎               1.1 GB │|
+|│ Example Browser          Laptop   █▏              8%  ██▋             3.2 GB │|
+|│ Example Browser          Studio   ▋               5%  █▏              4.1 GB │|
+|╰─ On Studio and Laptop only the programs of one account. ───────── 1–5 of 23 ─╯|
+| q Quit    s Sort    m Machine    h Hide names    ? Explain    ↑↓ More          |
 
 # The hub is gone, 80 x 14
 | T3TH3R   ▲ Hub not running                                                     |
@@ -138,34 +138,136 @@ What `watch` shows of invented machines, without the colors.
 |                                                                                |
 | q Quit    ? Explain                                                            |
 
+# Names are hidden, 80 x 24
+| T3TH3R   ● Live 14:14   ▲ 1 alert  Memory tight on Studio     $0.78 est. today |
+| ONLINE   CPU CORES  GPU       MEMORY  POWER        COST           ENERGY TODAY |
+| 3 of 3   28         28 cores  112 GB  358 W est.   8.9 ¢/h est.   3.1 kWh est. |
+|╭─ ▲ Studio ─ Example Chip, 48 GB ─────────────────── 1.4 ¢/h est. ─ ● online ─╮|
+|│ CPU  ████▌░░░░░░  41%  RAM  ██████████▎  44.7 of 48 GB   Heat  68 °C normal  │|
+|│ GPU  ███████▉░░░  72%  Swap               6.2 GB         Power 58.0 W        │|
+|╰──────────────────────────────────────────────────────────────────────────────╯|
+|╭─ Desk ─ 8 CPU cores, 32 GB ──────────────────────── 7.2 ¢/h est. ─ ● online ─╮|
+|│ CPU  ███▊░░░░░░░  34%  RAM  ██████▋░░░░  19.4 of 32 GB   Heat  64 °C         │|
+|│ GPU  ██████████▌  96%  VRAM ████████▊░░  12.8 of 16 GB   Power 286 W est.    │|
+|╰──────────────────────────────────────────────────────────────────────────────╯|
+|╭─ Laptop ─ Example Chip, 16 GB ──────────────────── 0.34 ¢/h est. ─ ● online ─╮|
+|│ CPU  █▉░░░░░░░░░  17%  RAM  ██████▋░░░░   9.6 of 16 GB   Heat  46 °C normal  │|
+|│ GPU  █░░░░░░░░░░   9%  Swap                 0 GB         Power 13.6 W        │|
+|╰──────────────────────────────────────────────────────────────────────────────╯|
+|╭─ Programs ─ All 23  Studio 8  Desk 7  Laptop 8 ─────── the largest, not all ─╮|
+|│ Program                  Machine                 CPU                ▼ Memory │|
+|│ hidden                   Studio   ██▊            21%  ██████▋        24.6 GB │|
+|│ hidden                   Desk     ███▏           23%  ████            9.7 GB │|
+|│ hidden                   Studio   ▋               5%  █▏              4.1 GB │|
+|│ hidden                   Studio   ▏              <1%  ▉               3.3 GB │|
+|│ hidden                   Laptop   █▏              8%  ██▋             3.2 GB │|
+|╰─ On Studio and Laptop only the programs of one account. ───────── 1–5 of 23 ─╯|
+| q Quit    s Sort    m Machine    h Show names    ? Explain    ↑↓ More          |
+
+# Names are hidden, 120 x 36
+| Fleet Monitor   T3TH3R  ● Live 14:14   ▲ 1 alert  Memory tight on Studio since 14:09                  $0.78 est. today |
+| ONLINE      CPU CORES  GPU                   MEMORY         POWER                  COST               ENERGY TODAY     |
+| 3 of 3      28         28 cores              112 GB         358 W est.             8.9 ¢/h est.       3.1 kWh est.     |
+|                        and 1 graphics card   RAM and VRAM   PCs: CPU and GPU only  $64 a month est.                    |
+|                                                                                                                        |
+|╭─ ▲ Studio ─ Example Chip, 12 CPU cores, 20 GPU cores, 48 GB ─────────────────────────────── Up 10 d 19 h ─ ● online ─╮|
+|│ CPU  █████████████▏░░░░░░░░░░░░░░░░░░   41%                             ▁▁▁▁▁            Heat  68 °C normal          │|
+|│ GPU  ███████████████████████░░░░░░░░░   72%                 CPU  ▃▂▃▂▂▃▃█████▇▆▆▆▆▆▆▆▆▆  Power 58.0 W                │|
+|│ RAM  █pressure high███████████████▊░░  44.7 of 48 GB est.               ▅▅▅▅▆▃▃▃▃▃▃▃▃▃▃  Cost  1.4 ¢/h est.          │|
+|│ Swap                                    6.2 GB              GPU  ▁▁▁▁▁▁▁███████████████  Fan   1,450 rpm             │|
+|╰──────────────────────────────────────────────────────────────────────── last 5 minutes ──────────────────────────────╯|
+|╭─ Desk ─ 8 CPU cores, 1 graphics card with 16 GB, 32 GB ────────────────────────────────────── Up 2 d 1 h ─ ● online ─╮|
+|│ CPU  ██████████▉░░░░░░░░░░░░░░░░░░░░░   34%                                              Heat  64 °C graphics card   │|
+|│ GPU  ██████████████████████████████▊░   96%                 CPU  ▂▂  ▁▂▂▁▄▆▅▅▅▅▅▅▅▅▅▅▅▅  Power 286 W est.            │|
+|│ RAM  ███████████████████▍░░░░░░░░░░░░  19.4 of 32 GB                     ▂▆▆▆▆▆▆▆▆▇▆▇▇▇  Cost  7.2 ¢/h est.          │|
+|│ VRAM █████████████████████████▋░░░░░░  12.8 of 16 GB        GPU  ▁▁  ▁▁▁▁██████████████  GPU fan 1,620 rpm           │|
+|╰──────────────────────────────────────────────────────────────────────── last 5 minutes ──────────────────────────────╯|
+|╭─ Laptop ─ Example Chip, 8 CPU cores, 8 GPU cores, 16 GB ────────────────────────────────── Up 9 h 36 min ─ ● online ─╮|
+|│ CPU  █████▌░░░░░░░░░░░░░░░░░░░░░░░░░░   17%                                              Heat  46 °C normal          │|
+|│ GPU  ██▉░░░░░░░░░░░░░░░░░░░░░░░░░░░░░    9%                 CPU  ▁▂▁▂▁▂▁▁▁▁▁▂▁▃▇▇▆▃▃▃▃▃  Power 13.6 W                │|
+|│ RAM  ███████████████████▎░░░░░░░░░░░░   9.6 of 16 GB est.                                Cost  0.34 ¢/h est.         │|
+|│ Swap                                      0 GB              GPU  ▁▁▁▁▁▁▁▁▁▁▁▁▁▂▃▃▃▁▁▂▁▂                              │|
+|╰──────────────────────────────────────────────────────────────────────── last 5 minutes ──────────────────────────────╯|
+|╭─ Programs ─ All 23  Studio 8  Desk 7  Laptop 8 ─────── the largest, not all ─╮╭─ hidden ─────────────────────────────╮|
+|│ Program                  Machine                 CPU                ▼ Memory ││ Studio                               │|
+|│ ▶ hidden                 Studio   ██▊            21%  ██████▋        24.6 GB ││ CPU  ███▎▒▒░░░░░░░░░      21% of 40% │|
+|│ hidden                   Desk     ███▏           23%  ████            9.7 GB ││ RAM  ███████▋░░░░░░░         24.6 GB │|
+|│ hidden                   Studio   ▋               5%  █▏              4.1 GB ││ Dark part of the CPU: everything     │|
+|│ hidden                   Studio   ▏              <1%  ▉               3.3 GB ││ else in use.                         │|
+|│ hidden                   Laptop   █▏              8%  ██▋             3.2 GB ││ Average of 5 s, read 3 s ago.        │|
+|│ hidden                   Desk     ▋               4%  █               2.6 GB ││ Memory includes what is compressed   │|
+|│ hidden                   Studio   ▏              <1%  ▊               2.6 GB ││ or on the disk.                      │|
+|│ hidden                   Desk     ▍               2%  ▉               2.2 GB ││ The GPU is not measured per program. │|
+|│ hidden                   Studio   ▏              <1%  ▋               2.2 GB ││                                      │|
+|╰─ On Studio and Laptop only the programs of one account. ───────── 1–9 of 23 ─╯╰──────────────────────────────────────╯|
+| q Quit    s Sort    m Machine    h Show names    ? Explain    ↑↓ Program                                               |
+
+# A program has left, 120 x 36
+| Fleet Monitor   T3TH3R  ● Live 14:14   ▲ 1 alert  Memory tight on Studio since 14:09                  $0.78 est. today |
+| ONLINE      CPU CORES  GPU                   MEMORY         POWER                  COST               ENERGY TODAY     |
+| 3 of 3      28         28 cores              112 GB         358 W est.             8.9 ¢/h est.       3.1 kWh est.     |
+|                        and 1 graphics card   RAM and VRAM   PCs: CPU and GPU only  $64 a month est.                    |
+|                                                                                                                        |
+|╭─ ▲ Studio ─ Example Chip, 12 CPU cores, 20 GPU cores, 48 GB ─────────────────────────────── Up 10 d 19 h ─ ● online ─╮|
+|│ CPU  █████████████▏░░░░░░░░░░░░░░░░░░   41%                                  ▁▁▁▁        Heat  68 °C normal          │|
+|│ GPU  ███████████████████████░░░░░░░░░   72%                 CPU      ▃▃▃▂▂▃▃▇█████▆▆▆▆▆  Power 58.0 W                │|
+|│ RAM  █pressure high███████████████▊░░  44.7 of 48 GB est.                    ▅▅▅▅▄▃▃▃▂▃  Cost  1.4 ¢/h est.          │|
+|│ Swap                                    6.2 GB              GPU      ▁▁▁▁▁▁▁███████████  Fan   1,450 rpm             │|
+|╰──────────────────────────────────────────────────────────────────────── last 5 minutes ──────────────────────────────╯|
+|╭─ Desk ─ 8 CPU cores, 1 graphics card with 16 GB, 32 GB ────────────────────────────────────── Up 2 d 1 h ─ ● online ─╮|
+|│ CPU  ██████████▉░░░░░░░░░░░░░░░░░░░░░   34%                                              Heat  64 °C graphics card   │|
+|│ GPU  ██████████████████████████████▊░   96%                 CPU      ▂▂▂ ▂▂▂▂▂▅▅▅▅▅▅▅▅▅  Power 286 W est.            │|
+|│ RAM  ███████████████████▍░░░░░░░░░░░░  19.4 of 32 GB                          ▆▆▇▆▆▆▆▆▆  Cost  7.2 ¢/h est.          │|
+|│ VRAM █████████████████████████▋░░░░░░  12.8 of 16 GB        GPU      ▁▁▁ ▁▁▁▁▄█████████  GPU fan 1,620 rpm           │|
+|╰──────────────────────────────────────────────────────────────────────── last 5 minutes ──────────────────────────────╯|
+|╭─ Laptop ─ Example Chip, 8 CPU cores, 8 GPU cores, 16 GB ────────────────────────────────── Up 9 h 36 min ─ ● online ─╮|
+|│ CPU  █████▌░░░░░░░░░░░░░░░░░░░░░░░░░░   17%                                              Heat  46 °C normal          │|
+|│ GPU  ██▉░░░░░░░░░░░░░░░░░░░░░░░░░░░░░    9%                 CPU      ▁▂▁▁▂▁▁▁▂▁▁▁▁▂▆▇▆▅  Power 13.6 W                │|
+|│ RAM  ███████████████████▎░░░░░░░░░░░░   9.6 of 16 GB est.                                Cost  0.34 ¢/h est.         │|
+|│ Swap                                      0 GB              GPU      ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▃▃▃▃                              │|
+|╰──────────────────────────────────────────────────────────────────────── last 5 minutes ──────────────────────────────╯|
+|╭─ Programs ─ All 22  Studio 8  Desk 7  Laptop 7 ─────── the largest, not all ─╮╭─ Example Browser ────────────────────╮|
+|│ Program                  Machine               ▼ CPU                  Memory ││ Laptop                               │|
+|│ model-server             Desk     ███▏           23%  ████            9.7 GB ││ CPU  ░░░░░░░░░░░░░░░               — │|
+|│ model-server             Studio   ██▊            21%  ██████▋        24.6 GB ││ RAM  ░░░░░░░░░░░░░░░               — │|
+|│ python3                  Studio   █▏              9%  ▎               1.1 GB ││ Not in the list since 14:14.         │|
+|│ Example Browser          Studio   ▋               5%  █▏              4.1 GB ││ It can still run, because the list   │|
+|│ Example Game             Desk     ▋               4%  █               2.6 GB ││ has only the largest ones.           │|
+|│ Example Browser          Desk     ▍               2%  ▉               2.2 GB ││                                      │|
+|│ Example Editor           Studio   ▎               2%  ▌               1.9 GB ││                                      │|
+|│ Windows services         Desk     ▏               1%  ▍               0.9 GB ││                                      │|
+|│ Example Mail             Laptop   ▎               1%  ▋               0.8 GB ││                                      │|
+|╰─ On Studio and Laptop only the programs of one account. ───────── 1–9 of 22 ─╯╰──────────────────────────────────────╯|
+| q Quit    s Sort    m Machine    h Hide names    ? Explain    ↑↓ Program                                               |
+
 # Explained, 120 x 30
 | Fleet Monitor   T3TH3R  ● Live 14:14   ▲ 1 alert  Memory tight on Studio since 14:09                  $0.78 est. today |
 |╭─ Explain ────────────────────────────────────────────────────────────────────────────────────────────────────────────╮|
 |│ Keys                                                       Words                                                     │|
 |│ q  Quit. Ctrl+C does the same                              CPU, GPU         The processor, and the chip for graphics │|
-|│ m  All machines, or one of them                                             and AI: how busy they are.               │|
-|│ ?  Open and close this                                     RAM, VRAM        The memory of the computer, and the      │|
-|│                                                                             separate memory of a graphics card. The  │|
-|│ Signs and colors                                                            RAM of a Mac is always an estimate.      │|
-|│ ● online     Sends readings                                Swap, page file  What a Mac or Windows has moved from the │|
-|│ ◐ waiting    No reading since the hub started                               RAM to the disk.                         │|
-|│ ◐ stale      Silent for over 5 s                           Heat             In °C. For a Mac also how hot it is, as  │|
-|│ ○ offline    Silent for over a minute                                       macOS says it: normal, warm, hot or very │|
-|│ ║ paused     Its agent is paused                                            hot.                                     │|
-|│ — not known  The hub does not answer                       Memory pressure  How short of memory a Mac is, as macOS   │|
-|│ ▲ orange     Something to look at. Orange frame: an alert                   says it: normal, raised or high.         │|
-|│ gray         An old number: its machine or the hub is      W, kWh           Watts are what is used now, and kWh add  │|
-|│              silent                                                         up: 100 W for 10 hours are 1 kWh.        │|
-|│ — dash       No value, and never a 0                       Sums             Watts and their cost are those of the    │|
-|│ est.         The real one can differ                                        machines that are online and measure     │|
-|│ ███░░ bar    Bright: this value. Dots: the rest                             them.                                    │|
-|│                                                            Alert            A desktop is silent, or a Mac is hot or  │|
-|│                                                                             short of memory. It ends when that is    │|
+|│ s  Sort by CPU, memory, name                                                and AI: how busy they are.               │|
+|│ m  All machines, or one of them                            RAM, VRAM        The memory of the computer, and the      │|
+|│ h  Hide or show names of programs                                           separate memory of a graphics card. The  │|
+|│ ?  Open and close this                                                      RAM of a Mac is always an estimate.      │|
+|│ ↑↓ See more programs                                       Swap, page file  What a Mac or Windows has moved from the │|
+|│                                                                             RAM to the disk.                         │|
+|│ Signs and colors                                           Heat             In °C. For a Mac also how hot it is, as  │|
+|│ ● online     Sends readings                                                 macOS says it: normal, warm, hot or very │|
+|│ ◐ waiting    No reading since the hub started                               hot.                                     │|
+|│ ◐ stale      Silent for over 5 s                           Memory pressure  How short of memory a Mac is, as macOS   │|
+|│ ○ offline    Silent for over a minute                                       says it: normal, raised or high.         │|
+|│ ║ paused     Its agent is paused                           W, kWh           Watts are what is used now, and kWh add  │|
+|│ — not known  The hub does not answer                                        up: 100 W for 10 hours are 1 kWh.        │|
+|│ ▲ orange     Something to look at. Orange frame: an alert  Sums             Watts and their cost are those of the    │|
+|│ gray         An old number: its machine or the hub is                       machines that are online and measure     │|
+|│              silent                                                         them.                                    │|
+|│ — dash       No value, and never a 0                       Programs         The largest, not all. On a Mac only      │|
+|│ est.         The real one can differ                                        those of one account.                    │|
+|│ ███░░ bar    Bright: this value. Dots: the rest            Alert            A desktop is silent, or a Mac is hot or  │|
+|│ ▃▃  ▃ gap    No reading for over 5 s                                        short of memory. It ends when that is    │|
 |│                                                                             over.                                    │|
 |│                                                            More             The page has more: where each number     │|
 |│                                                                             comes from and how old it is.            │|
-|│                                                                                                                      │|
-|│                                                                                                                      │|
 |│                                                                                                                      │|
 |╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯|
 | q Quit    ? Close                                                                                                      |
@@ -175,25 +277,25 @@ What `watch` shows of invented machines, without the colors.
 |╭─ Explain ────────────────────────────────────────────────────────────────────╮|
 |│ Keys                                   Words                                 │|
 |│ q  Quit. Ctrl+C does the same          CPU, GPU                              │|
-|│ m  All machines, or one of them          The processor, and the chip for     │|
-|│ ?  Open and close this                   graphics and AI: how busy they are. │|
-|│                                        RAM, VRAM                             │|
-|│ Signs and colors                         The memory of the computer, and the │|
-|│ ● online     Sends readings              separate memory of a graphics card. │|
-|│ ◐ waiting    No reading since the hub    The RAM of a Mac is always an       │|
-|│              started                     estimate.                           │|
-|│ ◐ stale      Silent for over 5 s       Swap, page file                       │|
-|│ ○ offline    Silent for over a minute    What a Mac or Windows has moved     │|
-|│ ║ paused     Its agent is paused         from the RAM to the disk.           │|
-|│ — not known  The hub does not answer   Heat                                  │|
-|│ ▲ orange     Something to look at.       In °C. For a Mac also how hot it    │|
-|│              Orange frame: an alert      is, as macOS says it: normal, warm, │|
-|│ gray         An old number: its          hot or very hot.                    │|
-|│              machine or the hub is     Memory pressure                       │|
-|│              silent                      How short of memory a Mac is, as    │|
-|│ — dash       No value, and never a 0     macOS says it: normal, raised or    │|
-|│ est.         The real one can differ     high.                               │|
-|╰───────────────────────────────────────────────────────────── 1–20 of 36, ↑↓ ─╯|
+|│ s  Sort by CPU, memory, name             The processor, and the chip for     │|
+|│ m  All machines, or one of them          graphics and AI: how busy they are. │|
+|│ h  Hide or show names of programs      RAM, VRAM                             │|
+|│ ?  Open and close this                   The memory of the computer, and the │|
+|│ ↑↓ See more programs                     separate memory of a graphics card. │|
+|│                                          The RAM of a Mac is always an       │|
+|│ Signs and colors                         estimate.                           │|
+|│ ● online     Sends readings            Swap, page file                       │|
+|│ ◐ waiting    No reading since the hub    What a Mac or Windows has moved     │|
+|│              started                     from the RAM to the disk.           │|
+|│ ◐ stale      Silent for over 5 s       Heat                                  │|
+|│ ○ offline    Silent for over a minute    In °C. For a Mac also how hot it    │|
+|│ ║ paused     Its agent is paused         is, as macOS says it: normal, warm, │|
+|│ — not known  The hub does not answer     hot or very hot.                    │|
+|│ ▲ orange     Something to look at.     Memory pressure                       │|
+|│              Orange frame: an alert      How short of memory a Mac is, as    │|
+|│ gray         An old number: its          macOS says it: normal, raised or    │|
+|│              machine or the hub is       high.                               │|
+|╰───────────────────────────────────────────────────────────── 1–20 of 39, ↑↓ ─╯|
 | q Quit    ? Close    ↑↓ More                                                   |
 
 # Explained, further down, 45 x 24
@@ -205,6 +307,9 @@ What `watch` shows of invented machines, without the colors.
 |│   Watts and their cost are those of the   │|
 |│   machines that are online and measure    │|
 |│   them.                                   │|
+|│ Programs                                  │|
+|│   The largest, not all. On a Mac only     │|
+|│   those of one account.                   │|
 |│ Alert                                     │|
 |│   A desktop is silent, or a Mac is hot or │|
 |│   short of memory. It ends when that is   │|
@@ -216,8 +321,5 @@ What `watch` shows of invented machines, without the colors.
 |│ Signs and colors                          │|
 |│ ● online     Sends readings               │|
 |│ ◐ waiting    No reading since the hub     │|
-|│              started                      │|
-|│ ◐ stale      Silent for over 5 s          │|
-|│ ○ offline    Silent for over a minute     │|
-|╰───────────────────────── 21–39 of 53, ↑↓ ─╯|
+|╰───────────────────────── 21–39 of 60, ↑↓ ─╯|
 | q Quit    ? Close    ↑↓ More                |

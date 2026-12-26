@@ -569,6 +569,98 @@ fn the_live_view_follows_the_hub() {
     assert_eq!((view.end(), view.rest()), (0, String::new()));
 }
 
+/// What the hub knew before somebody opened the view.
+#[cfg(target_os = "macos")]
+#[test]
+fn the_live_view_begins_with_the_history_of_the_hub() {
+    let home = Home::new("watch history");
+    let _hub = home.start("first", LOCAL);
+    let port = home.port(1);
+    let token = home.token(port, 1, "Desk (2)");
+    // Ten readings each until 8 s ago, and a pause of 30 s in the middle. The next reading is one second later.
+    let mut body: Value = serde_json::from_str(EXAMPLE).unwrap();
+    let boot = body["live"]["boot_ms"].as_u64().unwrap();
+    let awake = body["live"]["awake_ms"].as_u64().unwrap();
+    let bucket = |index: u64| {
+        let ago = 8 + (27 - index) * 10 + if index < 14 { 30 } else { 0 };
+        let cpu = json!({"metric": "cpu_usage", "source": "mach_cpu", "unit": "percent",
+            "status": "measured", "n": 10, "sum": 900.0, "min": 90.0, "max": 90.0});
+        json!({
+            "first_seq": index * 10 + 1, "last_seq": index * 10 + 10, "n": 10,
+            "first_boot_ms": boot - (ago + 9) * 1_000, "last_boot_ms": boot - ago * 1_000,
+            "first_awake_ms": awake - (ago + 9) * 1_000, "last_awake_ms": awake - ago * 1_000,
+            "max_step_ms": 1_000, "max_wake_step_ms": 0,
+            "paused_ms": if index == 14 { 30_000 } else { 0 }, "series": [cpu],
+        })
+    };
+    body["buckets"] = (0..28).map(bucket).collect();
+    body["live"]["seq"] = json!(300);
+    // An old clock would have a sentence of its own there.
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    body["sent_at_unix_ms"] = json!(now.unwrap().as_millis() as u64);
+    let sent = ask(port, "POST /v1/ingest", &token, &body.to_string());
+    assert_eq!(sent, stored());
+
+    let mut command = home.command_of("watch", &[]);
+    command.env("TERM", "xterm-256color").env_remove("NO_COLOR");
+    let mut view = pty::Pty::start(command, (80, 24));
+    view.until("with its graph", |screen| {
+        let text = screen.text();
+        let is_graph = |line: &str| line.contains("CPU     ") && line.contains("██████");
+        text.lines().any(is_graph) && text.contains(": paused, no data for 31 s. ─ ")
+    });
+    view.press("q");
+    assert_eq!((view.end(), view.rest()), (0, String::new()));
+}
+
+/// A machine sends its programs, and the view shows them until somebody hides their names.
+#[cfg(target_os = "macos")]
+#[test]
+fn the_live_view_shows_the_programs_of_a_machine() {
+    let home = Home::new("watch programs");
+    let _hub = home.start("first", LOCAL);
+    let port = home.port(1);
+    let token = home.token(port, 1, "Desk (2)");
+    let row = |name: &str, cpu: f64, gb: u64| json!({"name": name, "cpu_percent": cpu, "memory_bytes": gb << 30});
+    let (large, small) = (
+        row("model-server", 21.4, 24),
+        row("Example\u{202e} Editor", 0.2, 2),
+    );
+    let mut body: Value = serde_json::from_str(EXAMPLE).unwrap();
+    body["live"]["programs"] = json!({
+        "status": "measured", "source": "macos_libproc", "scope": "account",
+        "window_start_unix_ms": 1, "observed_at_unix_ms": 5_001,
+        "by_cpu": [large, small], "by_memory": [large, small],
+    });
+    // With a reading it is only stale after 5 seconds, and its list stays for a minute.
+    body["live"]["metrics"]["cpu_usage"] = json!({"status": "measured", "unit": "percent",
+        "source": "mach_cpu", "value": 40.0, "observed_at_unix_ms": 1_700_050_270_000_u64});
+    let sent = ask(port, "POST /v1/ingest", &token, &body.to_string());
+    assert_eq!(sent, stored());
+
+    let mut command = home.command_of("watch", &[]);
+    command.env("TERM", "xterm-256color").env_remove("NO_COLOR");
+    let mut view = pty::Pty::start(command, (120, 40));
+    // The hub has taken the letter for the other direction out of the name.
+    let shown = [
+        "│ ▶ model-server ",
+        " 21% ",
+        " 24.0 GB ",
+        "│ Example Editor ",
+        " <1% ",
+    ];
+    view.until("with its programs", |screen| {
+        shown.iter().all(|text| screen.text().contains(text))
+    });
+    view.press("h");
+    view.until("without a name", |screen| {
+        let text = screen.text();
+        text.contains("│ ▶ hidden ") && !text.contains("model-server") && !text.contains("Editor")
+    });
+    view.press("q");
+    assert_eq!((view.end(), view.rest()), (0, String::new()));
+}
+
 /// Uses the code of a browser. Gives its name and its token.
 fn show(port: u16, code: &str) -> (String, String) {
     let origin = format!("POST /t3th3r/v1/pair/viewer HTTP/1.1\r\nOrigin: http://127.0.0.1:{port}");
