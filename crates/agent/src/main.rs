@@ -28,6 +28,7 @@ const USAGE: &str = "Usage: t3th3r agent --once --json [--programs]
        t3th3r hub revoke NAME
        t3th3r hub price [DOLLARS [--from YYYY-MM-DD]]
        t3th3r status --line [2] [--machine NAME] [--width N] [--tmux]
+       t3th3r watch
        t3th3r schema";
 #[cfg(windows)]
 const MARK_USAGE: &str =
@@ -380,6 +381,15 @@ fn main() -> ExitCode {
             {
                 drop(options);
                 eprintln!("{NOT_HERE}");
+                return ExitCode::from(2);
+            }
+        }
+        [mode] if mode == "watch" => {
+            #[cfg(target_os = "macos")]
+            return view::watch::run();
+            #[cfg(not(target_os = "macos"))]
+            {
+                eprintln!("This command works only on a Mac so far.");
                 return ExitCode::from(2);
             }
         }

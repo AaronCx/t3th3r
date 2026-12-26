@@ -12,7 +12,7 @@ fn fixed(value: f64, places: i32) -> String {
 }
 
 /// Without decimals, and with a comma before each three digits.
-fn whole(value: f64) -> String {
+pub fn whole(value: f64) -> String {
     let digits = format!("{:.0}", value.round());
     let mut text = String::new();
     for (index, digit) in digits.char_indices() {
@@ -42,23 +42,72 @@ pub fn percent(value: f64) -> String {
     }
 }
 
+const GB: f64 = (1_u64 << 30) as f64;
+/// So many GB would be "1,000 GB".
+const LARGE: f64 = 999.5;
+
+pub fn size(bytes: f64) -> (String, &'static str) {
+    match bytes / GB {
+        gb if gb < LARGE => (short(gb), "GB"),
+        gb => (short(gb / 1_024.0), "TB"),
+    }
+}
+
+/// All the memory that is built in. Whole from 4 GB on, because a system keeps a little of it for itself: 15.99 GB
+/// are "16 GB".
+pub fn installed(bytes: f64) -> String {
+    match bytes / GB {
+        gb if (4.0..LARGE).contains(&gb) => format!("{} GB", whole(gb)),
+        _ => {
+            let (value, unit) = size(bytes);
+            format!("{value} {unit}")
+        }
+    }
+}
+
 /// A part of the memory, and all of it: "14.9" and "of 16 GB".
 pub fn memory(bytes: f64, total: f64) -> (String, String) {
-    const GB: f64 = (1_u64 << 30) as f64;
-    let (part, total) = (bytes / GB, total / GB);
-    // Whole from 4 GB on, because a system keeps a little of it for itself: 15.99 GB are "16 GB".
-    let all = if total < 4.0 { total } else { total.round() };
+    let (part, all) = (bytes / GB, total / GB);
+    let shown = if all < 4.0 { all } else { all.round() };
     // Without this, 31.2 of 31.2 GB would be "31.2 of 31 GB".
-    let part = if part <= total { part.min(all) } else { part };
-    match total {
-        ..4.0 => (short(part), format!("of {} GB", short(all))),
-        ..999.5 => (short(part), format!("of {} GB", whole(all))),
-        // Not "1,000 GB".
-        _ => (
-            short(part / 1_024.0),
-            format!("of {} TB", short(total / 1_024.0)),
-        ),
+    let part = if part <= all { part.min(shown) } else { part };
+    let part = if all < LARGE { part } else { part / 1_024.0 };
+    (short(part), format!("of {}", installed(total)))
+}
+
+/// Watt-hours or kilowatt-hours.
+pub fn energy(watt_hours: f64) -> (String, &'static str) {
+    match watt_hours {
+        0.0 => ("0".into(), "Wh"),
+        ..0.5 => ("<1".into(), "Wh"),
+        ..99.5 => (whole(watt_hours), "Wh"),
+        _ => {
+            // `toLocaleString` rounds the digits that it would show, and not the exact number like `toFixed`.
+            let tenths = (watt_hours / 100.0).round();
+            let text = format!("{}.{}", whole((tenths / 10.0).floor()), tenths % 10.0);
+            (text, "kWh")
+        }
     }
+}
+
+/// How long a machine runs.
+pub fn duration(seconds: f64) -> String {
+    match (seconds / 60.0) as u64 {
+        0 => "0 min".into(),
+        minutes => old(minutes * 60_000),
+    }
+}
+
+/// "1 GPU" or "2 GPUs".
+pub fn count(number: f64, one: &str) -> String {
+    let end = if number == 1.0 { "" } else { "s" };
+    format!("{} {one}{end}", whole(number))
+}
+
+/// Those that say something, in one line.
+pub fn list<'a>(parts: impl IntoIterator<Item = &'a str>) -> String {
+    let parts = parts.into_iter().filter(|part| !part.is_empty());
+    parts.collect::<Vec<_>>().join(", ")
 }
 
 /// The thermal state of a Mac.
@@ -69,6 +118,55 @@ pub fn heat(level: f64) -> String {
         2.0 => "hot".into(),
         3.0 => "very hot".into(),
         _ => format!("level {level}"),
+    }
+}
+
+/// How short of memory a Mac is. Nothing for a normal one.
+pub fn pressure(level: f64) -> String {
+    match level {
+        0.0 => String::new(),
+        1.0 => "pressure raised".into(),
+        2.0 => "pressure high".into(),
+        _ => format!("pressure level {level}"),
+    }
+}
+
+/// Why there is no value. Without a reason the machine does not send it at all.
+pub fn reason(word: Option<&str>) -> String {
+    match word {
+        None => "not measured".into(),
+        Some("no_window") => "in a moment".into(),
+        Some("not_present") => "none here".into(),
+        Some("no_driver") => "no driver".into(),
+        Some("access_denied") => "not allowed".into(),
+        Some("out_of_range") => "wrong value".into(),
+        Some("read_failed") => "read failed".into(),
+        Some("system_default") => "not set, so macOS decides".into(),
+        Some(word) => visible(word),
+    }
+}
+
+/// What the watts contain, with one or several GPUs.
+pub fn scope(word: &str, has_many: bool) -> String {
+    let gpu = if has_many { "GPUs" } else { "GPU" };
+    match word {
+        "machine" => "whole machine".into(),
+        "chip" => "chip only".into(),
+        "processor_and_gpus" => format!("CPU and {gpu}"),
+        "processor" => "CPU only".into(),
+        "gpus" => format!("{gpu} only"),
+        _ => visible(word),
+    }
+}
+
+pub const UNFIT: &str =
+    "Its agent does not fit this hub. Install the same build on both, the hub first.";
+
+pub fn problem(word: &str) -> String {
+    match word {
+        "unsupported_version" => UNFIT.into(),
+        "wrong_clock" => "Clock wrong by over a minute. The readings are right.".into(),
+        _ => visible(word),
     }
 }
 
@@ -101,6 +199,15 @@ pub fn dollars(cents: f64) -> String {
     }
     let cents = cents.round();
     format!("${}.{:02}", whole((cents / 100.0).floor()), cents % 100.0)
+}
+
+/// What 30 days cost if nothing changes. `cents` is the cost of an hour.
+pub fn a_month(cents: f64) -> String {
+    match cents * 720.0 {
+        0.0 => "$0".into(),
+        cents if cents.round() < 1_000.0 => dollars(cents),
+        cents => format!("${}", whole(cents / 100.0)),
+    }
 }
 
 /// An age, without "ago".
@@ -151,6 +258,17 @@ pub fn clock(ms: u64, now_ms: u64) -> Option<String> {
     Some(format!("{weekday} {time}"))
 }
 
+/// The time in the zone of the computer that runs a test: year, month, day, hour and minute.
+#[cfg(all(test, target_os = "macos"))]
+pub fn time_here([year, month, day, hour, minute]: [i32; 5]) -> u64 {
+    // SAFETY: zeros are a valid `tm`.
+    let mut time = unsafe { std::mem::zeroed::<libc::tm>() };
+    (time.tm_year, time.tm_mon, time.tm_mday) = (year - 1_900, month - 1, day);
+    (time.tm_hour, time.tm_min, time.tm_isdst) = (hour, minute, -1);
+    // SAFETY: it points to a value that lives until the end of the call.
+    u64::try_from(unsafe { libc::mktime(&mut time) }).unwrap() * 1_000
+}
+
 #[cfg(target_os = "macos")]
 const WEEKDAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 #[cfg(target_os = "macos")]
@@ -167,11 +285,16 @@ pub fn visible(raw: &str) -> String {
             if !line.ends_with(' ') {
                 line.push(' ');
             }
-        } else if clean_name(letter.encode_utf8(&mut [0; 4])).is_some() {
+        } else if is_visible(letter) {
             line.push(letter);
         }
     }
     line
+}
+
+/// Whether it is no space, no hidden letter and no part of a code for the terminal.
+pub fn is_visible(letter: char) -> bool {
+    letter.is_ascii_graphic() || clean_name(letter.encode_utf8(&mut [0; 4])).is_some()
 }
 
 /// The name of a machine.

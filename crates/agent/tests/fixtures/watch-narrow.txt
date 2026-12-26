@@ -1,0 +1,319 @@
+What `watch` shows of invented machines, without the colors.
+
+# Three machines, 45 x 42
+| T3TH3R   ● Live 14:14      $0.78 est. today |
+| ▲ 1 alert  Memory tight on Studio           |
+| POWER        COST           ENERGY TODAY    |
+| 358 W est.   8.9 ¢/h est.   3.1 kWh est.    |
+|                                             |
+|╭─ ▲ Studio ────── 1.4 ¢/h est. ─ ● online ─╮|
+|│ CPU  ████████▎░░░░░░░░░░░   41%           │|
+|│ GPU  ██████████████▍░░░░░   72%           │|
+|│ RAM  █pressure high████▋░  44.7 of 48 GB  │|
+|│ Swap                        6.2 GB        │|
+|│ Heat 68 °C normal  Power 58.0 W           │|
+|╰───────────────────────────────────────────╯|
+|╭─ Desk ────────── 7.2 ¢/h est. ─ ● online ─╮|
+|│ CPU  ██████▊░░░░░░░░░░░░░   34%           │|
+|│ GPU  ███████████████████▎   96%           │|
+|│ RAM  ████████████▏░░░░░░░  19.4 of 32 GB  │|
+|│ VRAM ████████████████░░░░  12.8 of 16 GB  │|
+|│ Heat 64 °C  Power 286 W est.              │|
+|╰───────────────────────────────────────────╯|
+|╭─ Laptop ─────── 0.34 ¢/h est. ─ ● online ─╮|
+|│ CPU  ███▍░░░░░░░░░░░░░░░░   17%           │|
+|│ GPU  █▊░░░░░░░░░░░░░░░░░░    9%           │|
+|│ RAM  ████████████░░░░░░░░   9.6 of 16 GB  │|
+|│ Swap                          0 GB        │|
+|│ Heat 46 °C normal  Power 13.6 W           │|
+|╰───────────────────────────────────────────╯|
+|                                             |
+|                                             |
+|                                             |
+|                                             |
+|                                             |
+|                                             |
+|                                             |
+|                                             |
+|                                             |
+|                                             |
+|                                             |
+|                                             |
+|                                             |
+|                                             |
+|                                             |
+| q Quit    m Machine    ? Explain            |
+
+# One of three, 45 x 24
+| T3TH3R   ● Live 14:14      $0.78 est. today |
+| ▲ 1 alert  Memory tight on Studio           |
+| POWER          COST            ENERGY TODAY |
+| 358 W est.     8.9 ¢/h est.    3.1 kWh est. |
+|╭─ Desk ──────────── Up 2 d 1 h ─ ● online ─╮|
+|│ CPU  ██████▊░░░░░░░░░░░░░   34%           │|
+|│ GPU  ███████████████████▎   96%           │|
+|│ RAM  ████████████▏░░░░░░░  19.4 of 32 GB  │|
+|│ VRAM ████████████████░░░░  12.8 of 16 GB  │|
+|│ Heat    64 °C graphics card               │|
+|│ Power   286 W est. CPU and GPU            │|
+|│ Cost    7.2 ¢/h est.                      │|
+|│ GPU fan 1,620 rpm                         │|
+|│                                           │|
+|│ Graphics card    221 W measured           │|
+|│ Processor       65.0 W estimate           │|
+|│ Page file       0.3 GB measured           │|
+|╰───────────────────────────────────────────╯|
+|                                             |
+|                                             |
+|                                             |
+|                                             |
+|                                             |
+| q Quit    m Machine    ? Explain            |
+
+# Three, 45 x 24
+| T3TH3R   ● Live 14:14      $0.78 est. today |
+| ▲ 1 alert  Memory tight on Studio           |
+| POWER          COST            ENERGY TODAY |
+| 358 W est.     8.9 ¢/h est.    3.1 kWh est. |
+|╭─ Machines ────────────────────────────────╮|
+|│ ▲ Studio      68 °C  58.0 W  1.4 ¢/h est. │|
+|│   CPU  ███████▍░░░░░░░░░░   41%           │|
+|│   GPU  █████████████░░░░░   72%           │|
+|│   RAM  █pressure high██▊░  44.7 of 48 GB  │|
+|│   Swap                      6.2 GB        │|
+|│ ● Desk    64 °C  286 W est.  7.2 ¢/h est. │|
+|│   CPU  ██████▏░░░░░░░░░░░   34%           │|
+|│   GPU  █████████████████▎   96%           │|
+|│   RAM  ██████████▉░░░░░░░  19.4 of 32 GB  │|
+|│   VRAM ██████████████▍░░░  12.8 of 16 GB  │|
+|│ ● Laptop     46 °C  13.6 W  0.34 ¢/h est. │|
+|│   CPU  ███░░░░░░░░░░░░░░░   17%           │|
+|│   GPU  █▋░░░░░░░░░░░░░░░░    9%           │|
+|│   RAM  ██████████▊░░░░░░░   9.6 of 16 GB  │|
+|│   Swap                        0 GB        │|
+|╰───────────────────────────────────────────╯|
+|                                             |
+|                                             |
+| q Quit    m Machine    ? Explain            |
+
+# One is hot, 45 x 30
+| T3TH3R   ● Live 14:14      $0.78 est. today |
+| ▲ 1 alert  Studio is hot since 14:12        |
+| POWER          COST            ENERGY TODAY |
+| 358 W est.     8.9 ¢/h est.    3.1 kWh est. |
+|╭─ ▲ Studio ────── 1.4 ¢/h est. ─ ● online ─╮|
+|│ CPU  █████████████████▋░░   88%           │|
+|│ GPU  ██████████████▍░░░░░   72%           │|
+|│ RAM  █████████████░░░░░░░  31.2 of 48 GB  │|
+|│ Swap                        6.2 GB        │|
+|│ Heat 97 °C hot  Power 58.0 W              │|
+|╰───────────────────────────────────────────╯|
+|╭─ Desk ────────── 7.2 ¢/h est. ─ ● online ─╮|
+|│ CPU  ██████▊░░░░░░░░░░░░░   34%           │|
+|│ GPU  ███████████████████▎   96%           │|
+|│ RAM  ████████████▏░░░░░░░  19.4 of 32 GB  │|
+|│ VRAM ████████████████░░░░  12.8 of 16 GB  │|
+|│ Heat 64 °C  Power 286 W est.              │|
+|╰───────────────────────────────────────────╯|
+|╭─ Laptop ─────── 0.34 ¢/h est. ─ ● online ─╮|
+|│ CPU  ███▍░░░░░░░░░░░░░░░░   17%           │|
+|│ GPU  █▊░░░░░░░░░░░░░░░░░░    9%           │|
+|│ RAM  ████████████░░░░░░░░   9.6 of 16 GB  │|
+|│ Swap                          0 GB        │|
+|│ Heat 46 °C normal  Power 13.6 W           │|
+|╰───────────────────────────────────────────╯|
+|                                             |
+|                                             |
+|                                             |
+|                                             |
+| q Quit    m Machine    ? Explain            |
+
+# One is offline, 45 x 24
+| T3TH3R   ● Live 14:14      $0.78 est. today |
+| 2 of 3 online, 0 alerts                     |
+| POWER          COST            ENERGY TODAY |
+| 344 W est.     8.6 ¢/h est.    3.1 kWh est. |
+|╭─ Machines ────────────────────────────────╮|
+|│ ● Studio      68 °C  58.0 W  1.4 ¢/h est. │|
+|│   CPU  ███████▍░░░░░░░░░░   41%           │|
+|│   GPU  █████████████░░░░░   72%           │|
+|│   RAM  ███████████▊░░░░░░  31.2 of 48 GB  │|
+|│   Swap                      6.2 GB        │|
+|│ ● Desk    64 °C  286 W est.  7.2 ¢/h est. │|
+|│   CPU  ██████▏░░░░░░░░░░░   34%           │|
+|│   GPU  █████████████████▎   96%           │|
+|│   RAM  ██████████▉░░░░░░░  19.4 of 32 GB  │|
+|│   VRAM ██████████████▍░░░  12.8 of 16 GB  │|
+|│ ○ Laptop offline          Last seen 14:10 │|
+|│   CPU  ░░░░░░░░░░░░░░░░░░     —           │|
+|│   GPU  ░░░░░░░░░░░░░░░░░░     —           │|
+|│   RAM  ░░░░░░░░░░░░░░░░░░     — of 16 GB  │|
+|│   Laptops may sleep, no alert             │|
+|╰───────────────────────────────────────────╯|
+|                                             |
+|                                             |
+| q Quit    m Machine    ? Explain            |
+
+# What can be missing, 45 x 34
+| T3TH3R   ● Live 14:14                       |
+| 2 of 4 online, 0 alerts                     |
+| POWER          COST            ENERGY TODAY |
+| 58.0 W est.    — no price      3.1 kWh est. |
+|╭─ Studio ─────────────────────── ● online ─╮|
+|│ CPU  ████████▎░░░░░░░░░░░   41%           │|
+|│ GPU  ██████████████▍░░░░░   72%           │|
+|│ RAM  █████████████░░░░░░░  31.2 of 48 GB  │|
+|│ Swap                        6.2 GB        │|
+|│ Heat 68 °C normal  Power 58.0 W           │|
+|╰───────────────────────────────────────────╯|
+|╭─ DESKTOP-EXAMPLE ────────────── ● online ─╮|
+|│ CPU  ████▋░░░░░░░░░░░░░░░   23%           │|
+|│ GPU  no GPU in here        none           │|
+|│ RAM  █████████████░░░░░░░   5.2 of 8 GB   │|
+|│ Page file                   3.1 GB        │|
+|│ Heat — no sensor  Power — not measured    │|
+|╰───────────────────────────────────────────╯|
+|╭─ Laptop ────────────────────── ◐ waiting ─╮|
+|│ CPU  ░░░░░░░░░░░░░░░░░░░░     —           │|
+|│ GPU  ░░░░░░░░░░░░░░░░░░░░     —           │|
+|│ RAM  ░░░░░░░░░░░░░░░░░░░░     — of 16 GB  │|
+|│ Swap                          —           │|
+|│ Last seen 14:13                           │|
+|╰───────────────────────────────────────────╯|
+|╭─ Attic ───────────────── ▲ update needed ─╮|
+|│ CPU  ░░░░░░░░░░░░░░░░░░░░     —           │|
+|│ GPU  ░░░░░░░░░░░░░░░░░░░░     —           │|
+|│ RAM  ░░░░░░░░░░░░░░░░░░░░     — of 48 GB  │|
+|│ Swap                          —           │|
+|│ Its agent does not fit this hub.          │|
+|╰───────────────────────────────────────────╯|
+|                                             |
+| q Quit    m Machine    ? Explain            |
+
+# What can be missing, 45 x 19
+| T3TH3R   ● Live 14:14                       |
+| 2 of 4 online, 0 alerts                     |
+| POWER          COST            ENERGY TODAY |
+| 58.0 W est.    — no price      3.1 kWh est. |
+|╭─ Machines ────────────────────────────────╮|
+|│ ● Studio                    68 °C  58.0 W │|
+|│   CPU  ███▎░░░░  41%  GPU  █████▊░░  72%  │|
+|│   RAM  █████▎░░  64%  Swap 6.2 GB         │|
+|│ ● DESKTOP-EXAMPLE                         │|
+|│   CPU  █▉░░░░░░  23%  GPU  no GPU…  none  │|
+|│   RAM  █████▎░░  64%  Page file 3.1 GB    │|
+|│ ◐ Laptop waiting          Last seen 14:13 │|
+|│                                           │|
+|│                                           │|
+|│ ▲ Attic update needed                     │|
+|│   Does not fit this hub. Install the same │|
+|│   build on both, the hub first.           │|
+|╰───────────────────────────────────────────╯|
+| q Quit    m Machine    ? Explain            |
+
+# Six, 45 x 24
+| T3TH3R   ● Live 14:14      $0.78 est. today |
+| ▲ 3 alerts  Garage is offline, 2 more       |
+| POWER          COST            ENERGY TODAY |
+| 358 W est.     8.9 ¢/h est.    3.1 kWh est. |
+|╭─ Machines ──────────── power of PCs est. ─╮|
+|│               CPU   GPU   RAM  °C   Power │|
+|│ ▲ Studio    ▄ 41% ▆ 72% █ 93%  68  58.0 W │|
+|│ ● Desk      ▃ 34% █ 96% ▅ 60%  64   286 W │|
+|│ ● Laptop    ▂ 17% ▁  9% ▅ 59%  46  13.6 W │|
+|│ ▲ Garage  offline  Last seen 14:11        │|
+|│ ▲ Rack      ▃ 34% █ 96% ▅ 60%  stale 22 s │|
+|│ ║ Attic   paused  Paused since 14:02      │|
+|╰───────────────────────────────────────────╯|
+|                                             |
+|                                             |
+|                                             |
+|                                             |
+|                                             |
+|                                             |
+|                                             |
+|                                             |
+|                                             |
+|                                             |
+| q Quit    m Machine    ? Explain            |
+
+# Names, 45 x 19
+| T3TH3R   ● Live 14:14      $0.78 est. today |
+| ▲ 1 alert  Memory tight on Studio Upst… (2) |
+| POWER          COST            ENERGY TODAY |
+| 358 W est.     8.9 ¢/h est.    3.1 kWh est. |
+|╭─ Machines ────────────────────────────────╮|
+|│ ▲ Studi… (2)  68 °C  58.0 W  1.4 ¢/h est. │|
+|│   CPU  ███▎░░░░  41%  GPU  █████▊░░  72%  │|
+|│   RAM  ███████▌  93%  Swap 6.2 GB         │|
+|│ ● [31m#[fg=red]#(…      64 °C  286 W est. │|
+|│   CPU  ██▊░░░░░  34%  GPU  ███████▋  96%  │|
+|│   RAM  ████▉░░░  60%  VRAM ██████▍░  79%  │|
+|│ ● 書斎のノ…  46 °C  13.6 W  0.34 ¢/h est. │|
+|│   CPU  █▍░░░░░░  17%  GPU  ▊░░░░░░░   9%  │|
+|│   RAM  ████▊░░░  59%  Swap 0 GB           │|
+|│ ○ Studio Upst… (3) offline                │|
+|│   Last seen 14:12                         │|
+|│   Laptops may sleep, no alert             │|
+|╰───────────────────────────────────────────╯|
+| q Quit    m Machine    ? Explain            |
+
+# Three, 40 x 30
+| T3TH3R  ● Live 14:14  $0.78 est. today |
+| ▲ 1 alert  Memory tight on Studio      |
+| POWER       COST          ENERGY TODAY |
+| 358 W est.  8.9 ¢/h est.  3.1 kWh est. |
+|╭─ ▲ Studio ─ 1.4 ¢/h est. ─ ● online ─╮|
+|│ CPU  ██████▏░░░░░░░░   41%           │|
+|│ GPU  ██████████▊░░░░   72%           │|
+|│ RAM  █pressure high░  44.7 of 48 GB  │|
+|│ Swap                   6.2 GB        │|
+|│ Heat 68 °C normal  Power 58.0 W      │|
+|╰──────────────────────────────────────╯|
+|╭─ Desk ───── 7.2 ¢/h est. ─ ● online ─╮|
+|│ CPU  █████▏░░░░░░░░░   34%           │|
+|│ GPU  ██████████████▍   96%           │|
+|│ RAM  █████████▏░░░░░  19.4 of 32 GB  │|
+|│ VRAM ████████████░░░  12.8 of 16 GB  │|
+|│ Heat 64 °C  Power 286 W est.         │|
+|╰──────────────────────────────────────╯|
+|╭─ Laptop ── 0.34 ¢/h est. ─ ● online ─╮|
+|│ CPU  ██▌░░░░░░░░░░░░   17%           │|
+|│ GPU  █▍░░░░░░░░░░░░░    9%           │|
+|│ RAM  █████████░░░░░░   9.6 of 16 GB  │|
+|│ Swap                     0 GB        │|
+|│ Heat 46 °C normal  Power 13.6 W      │|
+|╰──────────────────────────────────────╯|
+|                                        |
+|                                        |
+|                                        |
+|                                        |
+| q Quit    m Machine    ? Explain       |
+
+# Twelve, 38 x 12
+| T3TH3R  ● Live 14:14      $0.78 est. |
+| ▲ 1 alert  Rack 11 is offline        |
+|╭─ Machines ─────────────────────────╮|
+|│                CPU  GPU  RAM     W │|
+|│ ● Rack 1       41%  72%  64%  58.0 │|
+|│ ● Rack 2       41%  72%  64%  58.0 │|
+|│ ● Rack 3       17%   9%  59%  13.6 │|
+|│ ● Rack 4       41%  72%  64%  58.0 │|
+|│ ● Rack 5       41%  72%  64%  58.0 │|
+|│ ▲ Rack 11  offline                 │|
+|╰─────────────────────── 6 more, ↑↓ ─╯|
+| q Quit m Machine ? Explain ↑↓ More   |
+
+# Large numbers, 38 x 12
+| T3TH3R  ● Live 14:14      $0.78 est. |
+| 1 of 1 online, 0 alerts              |
+|╭─ Desk ── 38.4 ¢/h est. ─ ● online ─╮|
+|│ CPU  █████████████  100%           │|
+|│ GPU  █████████████  100%           │|
+|│ RAM  ████████████▊   1.0 of 1.0 TB │|
+|│ VRAM ██████▊░░░░░░   100 of 192 GB │|
+|│ Heat 101 °C  Power 1,535 W est.    │|
+|╰────────────────────────────────────╯|
+|                                      |
+|                                      |
+| q Quit    ? Explain                  |

@@ -466,6 +466,7 @@
   {"rule": "readings", "in": {"machine":1,"change":{"/main_gpu":"0000:00:02.0"}}, "out": ["0%", "93%!", "16.0 of 32 GB", "50%", "186 W est.", null, "3.7 ¢/h"]},
   {"rule": "readings", "in": {"machine":1,"change":{"/main_gpu":null}}, "out": [null, "93%!", "16.0 of 32 GB", "50%", "186 W est.", null, "3.7 ¢/h"]},
   {"rule": "readings", "in": {"machine":1,"change":{"/power":null}}, "out": ["98%", "93%!", "16.0 of 32 GB", "50%", null, "65 °C", null]},
+  {"rule": "readings", "in": {"machine":0,"change":{"/state":"offline"}}, "out": [null, null, null, null, null, null, null]},
   {"rule": "answer", "in": "devices", "out": {
     "machines": [["Example Mac","online","online"],["Example PC","online","online"],["Example Laptop","offline","offline"],["Example Desktop","paused","paused"]],
     "readings": [
@@ -487,5 +488,441 @@
     ],
     "alerts": ["Rack does not answer"],
     "sums": [null,null,null]
-  }}
+  }},
+  {"rule": "energy", "in": 0, "out": "0 Wh"},
+  {"rule": "energy", "in": 0.4, "out": "<1 Wh"},
+  {"rule": "energy", "in": 0.5, "out": "1 Wh"},
+  {"rule": "energy", "in": 99.4, "out": "99 Wh"},
+  {"rule": "energy", "in": 99.5, "out": "0.1 kWh"},
+  {"rule": "energy", "in": 250, "out": "0.3 kWh"},
+  {"rule": "energy", "in": 450, "out": "0.5 kWh"},
+  {"rule": "energy", "in": 1450, "out": "1.5 kWh"},
+  {"rule": "energy", "in": 3120, "out": "3.1 kWh"},
+  {"rule": "energy", "in": 12345, "out": "12.3 kWh"},
+  {"rule": "energy", "in": 1234567, "out": "1,234.6 kWh"},
+  {"rule": "month", "in": {"watts":0,"cents":25}, "out": "$0"},
+  {"rule": "month", "in": {"watts":0.02,"cents":20}, "out": "<$0.01"},
+  {"rule": "month", "in": {"watts":20,"cents":20}, "out": "$2.88"},
+  {"rule": "month", "in": {"watts":69,"cents":20}, "out": "$9.94"},
+  {"rule": "month", "in": {"watts":69.4,"cents":20}, "out": "$9.99"},
+  {"rule": "month", "in": {"watts":70,"cents":20}, "out": "$10"},
+  {"rule": "month", "in": {"watts":358,"cents":25}, "out": "$64"},
+  {"rule": "month", "in": {"watts":8000,"cents":20}, "out": "$1,152"},
+  {"rule": "installed", "in": 3221225472, "out": "3.0 GB"},
+  {"rule": "installed", "in": 34359734272, "out": "32 GB"},
+  {"rule": "installed", "in": 4284229877, "out": "4.0 GB"},
+  {"rule": "installed", "in": 51539607552, "out": "48 GB"},
+  {"rule": "installed", "in": 1072668082176, "out": "999 GB"},
+  {"rule": "installed", "in": 1099511627776, "out": "1.0 TB"},
+  {"rule": "installed", "in": 1649267441664, "out": "1.5 TB"},
+  {"rule": "reason", "in": null, "out": "not measured"},
+  {"rule": "reason", "in": "no_window", "out": "in a moment"},
+  {"rule": "reason", "in": "not_present", "out": "none here"},
+  {"rule": "reason", "in": "no_driver", "out": "no driver"},
+  {"rule": "reason", "in": "access_denied", "out": "not allowed"},
+  {"rule": "reason", "in": "incomplete", "out": "incomplete"},
+  {"rule": "reason", "in": "out_of_range", "out": "wrong value"},
+  {"rule": "reason", "in": "read_failed", "out": "read failed"},
+  {"rule": "reason", "in": "system_default", "out": "not set, so macOS decides"},
+  {"rule": "reason", "in": "new_reason", "out": "new_reason"},
+  {"rule": "card", "in": {"answer":"devices","machine":0,"change":{}}, "out": {
+    "hardware": "Example Chip, 12 CPU cores, 20 GPU cores, 48 GB",
+    "numbers": ["CPU 12% [12]", "GPU 100% [100]", "Heat 51 °C, hot!", "RAM 30.0 of 48 GB est. [63], pressure raised", "Swap 0 GB", "Power 18.5 W, whole machine"],
+    "cost": "0.37 ¢/h est.", "foot": ["Up 1 d 1 h"], "parts": [],
+    "problem": ""
+  }},
+  {"rule": "card", "in": {"answer":"devices","machine":1,"change":{}}, "out": {
+    "hardware": "8 CPU cores, 1 graphics card with 8 GB, 32 GB",
+    "numbers": ["CPU 93% [93]!", "GPU 98% [99]", "Heat 65 °C, graphics card", "RAM 16.0 of 32 GB [50]", "VRAM 5.0 of 8 GB [63]", "Power 186 W est., CPU and GPU"],
+    "cost": "3.7 ¢/h est.", "foot": ["GPU fan 1,200 rpm", "Up 2 h 0 min"], "parts": ["Graphics card 120 W, measured", "Processor 65.4 W, estimate", "Page file 0 GB, measured"],
+    "problem": "Clock wrong by over a minute. The readings are right."
+  }},
+  {"rule": "card", "in": {"answer":"devices","machine":2,"change":{}}, "out": {
+    "hardware": "Example Chip, 12 CPU cores, 20 GPU cores, 48 GB",
+    "numbers": ["CPU — [0]", "GPU — [0]", "Heat —", "RAM — of 48 GB [0]", "Swap —", "Power —"],
+    "cost": "", "foot": [], "parts": [],
+    "problem": ""
+  }},
+  {"rule": "card", "in": {"answer":"devices","machine":3,"change":{}}, "out": {
+    "hardware": "Example Chip, 12 CPU cores, 20 GPU cores, 48 GB",
+    "numbers": ["CPU — [0]", "GPU — [0]", "Heat —", "RAM — of 48 GB [0]", "Swap —", "Power —"],
+    "cost": "", "foot": [], "parts": [],
+    "problem": ""
+  }},
+  {"rule": "card", "in": {"answer":"devices-hard","machine":0,"change":{}}, "out": {
+    "hardware": "8 CPU cores, no GPU, 32 GB",
+    "numbers": ["CPU 33% [33]", "GPU none, no GPU in here", "Heat —, no sensor", "RAM 16.0 of 32 GB [50]", "Page file 0 GB", "Power —, not measured"],
+    "cost": "", "foot": ["Up 2 h 0 min"], "parts": ["Processor —, not measured here", "Page file 0 GB, measured"],
+    "problem": ""
+  }},
+  {"rule": "card", "in": {"answer":"devices-hard","machine":1,"change":{}}, "out": {
+    "hardware": "",
+    "numbers": ["CPU — [0]", "GPU — [0]", "Heat —", "RAM — [0]", "Page file —", "Power —"],
+    "cost": "", "foot": [], "parts": [],
+    "problem": ""
+  }},
+  {"rule": "card", "in": {"answer":"devices-hard","machine":2,"change":{}}, "out": {
+    "hardware": "Example Chip, 12 CPU cores, 20 GPU cores, 48 GB",
+    "numbers": ["CPU — [0]", "GPU — [0]", "Heat —", "RAM — of 48 GB [0]", "Swap —", "Power —"],
+    "cost": "", "foot": [], "parts": [],
+    "problem": "Its agent does not fit this hub. Install the same build on both, the hub first."
+  }},
+  {"rule": "card", "in": {"answer":"devices-hard","machine":3,"change":{}}, "out": {
+    "hardware": "8 CPU cores, 1 graphics card with 8 GB, 32 GB",
+    "numbers": ["CPU 33% [33]", "GPU 98% [99]", "Heat 65 °C, graphics card", "RAM 16.0 of 32 GB [50]", "VRAM 5.0 of 8 GB [63]", "Power 186 W est., CPU and GPU"],
+    "cost": "", "foot": ["GPU fan 1,200 rpm", "Up 2 h 0 min"], "parts": ["Graphics card 120 W, measured", "Processor 65.4 W, estimate", "Page file 0 GB, measured"],
+    "problem": ""
+  }},
+  {"rule": "card", "in": {"answer":"devices","machine":0,"change":{
+    "/devices/0/metrics/memory_pressure":{"value":2,"high":true},
+    "/devices/0/metrics/memory_used":{"value":47996259532},"/devices/0/metrics/swap_used":{"value":6657199309},
+    "/devices/0/metrics/system_fan_speed":{"status":"measured","value":1450}}}, "out": {
+    "hardware": "Example Chip, 12 CPU cores, 20 GPU cores, 48 GB",
+    "numbers": ["CPU 12% [12]", "GPU 100% [100]", "Heat 51 °C, hot!", "RAM 44.7 of 48 GB est. [93], pressure high!", "Swap 6.2 GB", "Power 18.5 W, whole machine"],
+    "cost": "0.37 ¢/h est.", "foot": ["Up 1 d 1 h"], "parts": [],
+    "problem": ""
+  }},
+  {"rule": "card", "in": {"answer":"devices","machine":0,"change":{
+    "/devices/0/metrics/thermal_state":{"value":0,"high":false},"/devices/0/metrics/memory_pressure":{"value":0},
+    "/devices/0/metrics/uptime":{"value":34585}}}, "out": {
+    "hardware": "Example Chip, 12 CPU cores, 20 GPU cores, 48 GB",
+    "numbers": ["CPU 12% [12]", "GPU 100% [100]", "Heat 51 °C, normal", "RAM 30.0 of 48 GB est. [63]", "Swap 0 GB", "Power 18.5 W, whole machine"],
+    "cost": "0.37 ¢/h est.", "foot": ["Up 9 h 36 min"], "parts": [],
+    "problem": ""
+  }},
+  {"rule": "card", "in": {"answer":"devices","machine":0,"change":{"/devices/0/metrics/die_temperature":null,
+    "/devices/0/metrics/memory_used":null,"/devices/0/metrics/swap_used":null,"/devices/0/metrics/uptime":null,
+    "/devices/0/metrics/system_fan_speed":null,"/devices/0/metrics/cpu_usage":null}}, "out": {
+    "hardware": "Example Chip, 12 CPU cores, 20 GPU cores, 48 GB",
+    "numbers": ["CPU —, not measured", "GPU 100% [100]", "Heat hot!", "RAM — of 48 GB [0], not measured", "Swap —, not measured", "Power 18.5 W, whole machine"],
+    "cost": "0.37 ¢/h est.", "foot": [], "parts": [],
+    "problem": ""
+  }},
+  {"rule": "card", "in": {"answer":"devices","machine":0,"change":{"/devices/0/metrics/die_temperature":null,
+    "/devices/0/metrics/thermal_state":null,"/devices/0/metrics/memory_total":null,
+    "/devices/0/metrics/memory_pressure":{"value":7},"/price":null,"/devices/0/metrics/cpu_physical_cores":null}}, "out": {
+    "hardware": "Example Chip, 20 GPU cores",
+    "numbers": ["CPU 12% [12]", "GPU 100% [100]", "Heat —, no sensor", "RAM 30.0 GB est., pressure level 7", "Swap 0 GB", "Power 18.5 W, whole machine"],
+    "cost": "", "foot": ["Up 1 d 1 h"], "parts": [],
+    "problem": ""
+  }},
+  {"rule": "card", "in": {"answer":"devices","machine":0,"change":{"/devices/0/facts/cpu_name":null,
+    "/devices/0/power":{"value":9.25,"status":"estimated","scope":"chip"},"/devices/0/metrics/system_power":null,
+    "/alerts":[]}}, "out": {
+    "hardware": "12 CPU cores, 20 GPU cores, 48 GB",
+    "numbers": ["CPU 12% [12]", "GPU 100% [100]", "Heat 51 °C, hot!", "RAM 30.0 of 48 GB est. [63], pressure raised", "Swap 0 GB", "Power 9.3 W est., chip only"],
+    "cost": "0.18 ¢/h est.", "foot": ["Up 1 d 1 h"], "parts": [],
+    "problem": ""
+  }},
+  {"rule": "card", "in": {"answer":"devices","machine":0,"change":{"/devices/0/power":null,"/devices/0/main_gpu":null,
+    "/devices/0/gpus":[]}}, "out": {
+    "hardware": "Example Chip, 12 CPU cores, 48 GB",
+    "numbers": ["CPU 12% [12]", "GPU —, not measured", "Heat 51 °C, hot!", "RAM 30.0 of 48 GB est. [63], pressure raised", "Swap 0 GB", "Power —, not measured"],
+    "cost": "", "foot": ["Up 1 d 1 h"], "parts": [],
+    "problem": ""
+  }},
+  {"rule": "card", "in": {"answer":"devices","machine":1,"change":{"/devices/1/problems":[],
+    "/devices/1/gpus/1/metrics/fan_speed":{"value":0},"/devices/1/gpus/1/metrics/vram_used":{"value":8053063680},
+    "/devices/1/metrics/page_file_used":{"value":322122547}}}, "out": {
+    "hardware": "8 CPU cores, 1 graphics card with 8 GB, 32 GB",
+    "numbers": ["CPU 93% [93]!", "GPU 98% [99]", "Heat 65 °C, graphics card", "RAM 16.0 of 32 GB [50]", "VRAM 7.5 of 8 GB [94]", "Power 186 W est., CPU and GPU"],
+    "cost": "3.7 ¢/h est.", "foot": ["GPU fan 0 rpm", "Up 2 h 0 min"], "parts": ["Graphics card 120 W, measured", "Processor 65.4 W, estimate", "Page file 0.3 GB, measured"],
+    "problem": ""
+  }},
+  {"rule": "card", "in": {"answer":"devices","machine":1,"change":{
+    "/devices/1/gpus/1/metrics/vram_total":{"value":1073741824},
+    "/devices/1/gpus/1/metrics/vram_used":{"value":536870912}}}, "out": {
+    "hardware": "8 CPU cores, 2 GPUs, 32 GB",
+    "numbers": ["CPU 93% [93]!", "GPU 98% [99]", "Heat 65 °C, GPU", "RAM 16.0 of 32 GB [50]", "VRAM 0.5 of 1.0 GB [50]", "Power 186 W est., CPU and GPU"],
+    "cost": "3.7 ¢/h est.", "foot": ["GPU fan 1,200 rpm", "Up 2 h 0 min"], "parts": ["GPU 120 W, measured", "Processor 65.4 W, estimate", "Page file 0 GB, measured"],
+    "problem": "Clock wrong by over a minute. The readings are right."
+  }},
+  {"rule": "card", "in": {"answer":"devices","machine":1,"change":{"/devices/1/gpus/1/metrics/vram_total":null,
+    "/devices/1/gpus/1/metrics/temperature":null,"/devices/1/gpus/1/metrics/fan_speed":null}}, "out": {
+    "hardware": "8 CPU cores, 2 GPUs, 32 GB",
+    "numbers": ["CPU 93% [93]!", "GPU 98% [99]", "Heat —, no sensor", "RAM 16.0 of 32 GB [50]", "Page file 0 GB", "Power 186 W est., CPU and GPU"],
+    "cost": "3.7 ¢/h est.", "foot": ["Up 2 h 0 min"], "parts": ["GPU 120 W, measured", "Processor 65.4 W, estimate", "Page file 0 GB, measured"],
+    "problem": "Clock wrong by over a minute. The readings are right."
+  }},
+  {"rule": "card", "in": {"answer":"devices","machine":1,"change":{
+    "/devices/1/gpus/0/metrics/vram_total":{"value":17179869184},
+    "/devices/1/gpus/0/metrics/board_power":{"status":"measured","value":99.96,"unit":"watts","source":"windows_nvml","age_ms":800},
+    "/devices/1/gpus/0/name":{"value":"Example GPU","source":"windows_d3dkmt"}}}, "out": {
+    "hardware": "8 CPU cores, 2 graphics cards, the largest with 16 GB, 32 GB",
+    "numbers": ["CPU 93% [93]!", "GPU 98% [99]", "Heat 65 °C, graphics card", "RAM 16.0 of 32 GB [50]", "VRAM 5.0 of 8 GB [63]", "Power 186 W est., CPU and GPUs"],
+    "cost": "3.7 ¢/h est.", "foot": ["GPU fan 1,200 rpm", "Up 2 h 0 min"], "parts": ["Example GPU (2) 120 W, measured", "Example GPU (1) 100 W, measured", "Processor 65.4 W, estimate", "Page file 0 GB, measured"],
+    "problem": "Clock wrong by over a minute. The readings are right."
+  }},
+  {"rule": "card", "in": {"answer":"devices","machine":1,"change":{"/devices/1/gpus":[],"/devices/1/main_gpu":null,
+    "/devices/1/power":{"value":65.43,"scope":"processor"}}}, "out": {
+    "hardware": "8 CPU cores, 32 GB",
+    "numbers": ["CPU 93% [93]!", "GPU —, not measured", "Heat —, no sensor", "RAM 16.0 of 32 GB [50]", "Page file 0 GB", "Power 65.4 W est., CPU only"],
+    "cost": "1.3 ¢/h est.", "foot": ["Up 2 h 0 min"], "parts": ["Processor 65.4 W, estimate", "Page file 0 GB, measured"],
+    "problem": "Clock wrong by over a minute. The readings are right."
+  }},
+  {"rule": "card", "in": {"answer":"devices","machine":1,"change":{"/devices/1/gpus":[],"/devices/1/main_gpu":null,
+    "/devices/1/metrics/gpu_count":null,"/devices/1/metrics/page_file_used":null}}, "out": {
+    "hardware": "8 CPU cores, 32 GB",
+    "numbers": ["CPU 93% [93]!", "GPU —, not measured", "Heat —, no sensor", "RAM 16.0 of 32 GB [50]", "Page file —, not measured", "Power 186 W est., CPU and GPU"],
+    "cost": "3.7 ¢/h est.", "foot": ["Up 2 h 0 min"], "parts": ["Processor 65.4 W, estimate"],
+    "problem": "Clock wrong by over a minute. The readings are right."
+  }},
+  {"rule": "card", "in": {"answer":"devices","machine":1,"change":{"/devices/1/metrics/processor_power":null,
+    "/devices/1/power":{"value":120.13,"status":"measured","scope":"gpus"},
+    "/devices/1/metrics/cpu_physical_cores":{"value":1}}}, "out": {
+    "hardware": "1 CPU core, 1 graphics card with 8 GB, 32 GB",
+    "numbers": ["CPU 93% [93]!", "GPU 98% [99]", "Heat 65 °C, graphics card", "RAM 16.0 of 32 GB [50]", "VRAM 5.0 of 8 GB [63]", "Power 120 W, GPU only"],
+    "cost": "2.4 ¢/h est.", "foot": ["GPU fan 1,200 rpm", "Up 2 h 0 min"], "parts": ["Graphics card 120 W, measured", "Page file 0 GB, measured"],
+    "problem": "Clock wrong by over a minute. The readings are right."
+  }},
+  {"rule": "card", "in": {"answer":"devices","machine":1,"change":{"/devices/1/power":{"scope":"new_part"},
+    "/devices/1/problems":["new_problem"]}}, "out": {
+    "hardware": "8 CPU cores, 1 graphics card with 8 GB, 32 GB",
+    "numbers": ["CPU 93% [93]!", "GPU 98% [99]", "Heat 65 °C, graphics card", "RAM 16.0 of 32 GB [50]", "VRAM 5.0 of 8 GB [63]", "Power 186 W est., new_part"],
+    "cost": "3.7 ¢/h est.", "foot": ["GPU fan 1,200 rpm", "Up 2 h 0 min"], "parts": ["Graphics card 120 W, measured", "Processor 65.4 W, estimate", "Page file 0 GB, measured"],
+    "problem": "new_problem"
+  }},
+  {"rule": "card", "in": {"answer":"devices","machine":1,"change":{
+    "/devices/1/metrics/cpu_usage":{"status":"unavailable","value":null,"reason":"no_window","high":null},
+    "/devices/1/gpus/1/metrics/temperature":{"status":"unavailable","value":null,"reason":"no_window","high":null},
+    "/devices/1/gpus/1/metrics/board_power":{"status":"unavailable","value":null,"reason":"no_window","high":null},
+    "/devices/1/gpus/1/metrics/fan_speed":{"status":"unavailable","value":null,"reason":"no_window","high":null}}}, "out": {
+    "hardware": "8 CPU cores, 1 graphics card with 8 GB, 32 GB",
+    "numbers": ["CPU —, in a moment", "GPU 98% [99]", "Heat —, in a moment", "RAM 16.0 of 32 GB [50]", "VRAM 5.0 of 8 GB [63]", "Power 186 W est., CPU and GPU"],
+    "cost": "3.7 ¢/h est.", "foot": ["GPU fan —", "Up 2 h 0 min"], "parts": ["Graphics card —, in a moment", "Processor 65.4 W, estimate", "Page file 0 GB, measured"],
+    "problem": "Clock wrong by over a minute. The readings are right."
+  }},
+  {"rule": "card", "in": {"answer":"devices","machine":1,"change":{
+    "/devices/1/metrics/cpu_usage":{"status":"unavailable","value":null,"reason":"not_present","high":null},
+    "/devices/1/gpus/1/metrics/temperature":{"status":"unavailable","value":null,"reason":"not_present","high":null},
+    "/devices/1/gpus/1/metrics/board_power":{"status":"unavailable","value":null,"reason":"not_present","high":null},
+    "/devices/1/gpus/1/metrics/fan_speed":{"status":"unavailable","value":null,"reason":"not_present","high":null}}}, "out": {
+    "hardware": "8 CPU cores, 1 graphics card with 8 GB, 32 GB",
+    "numbers": ["CPU —, none here", "GPU 98% [99]", "Heat —, no sensor", "RAM 16.0 of 32 GB [50]", "VRAM 5.0 of 8 GB [63]", "Power 186 W est., CPU and GPU"],
+    "cost": "3.7 ¢/h est.", "foot": ["Up 2 h 0 min"], "parts": ["Graphics card —, not measured here", "Processor 65.4 W, estimate", "Page file 0 GB, measured"],
+    "problem": "Clock wrong by over a minute. The readings are right."
+  }},
+  {"rule": "card", "in": {"answer":"devices","machine":1,"change":{"/devices/1/metrics/uptime":{"value":59},
+    "/devices/1/metrics/memory_total":{"value":1099511627776},"/devices/1/metrics/memory_used":{"value":1075361939456}}}, "out": {
+    "hardware": "8 CPU cores, 1 graphics card with 8 GB, 1.0 TB",
+    "numbers": ["CPU 93% [93]!", "GPU 98% [99]", "Heat 65 °C, graphics card", "RAM 1.0 of 1.0 TB [98]", "VRAM 5.0 of 8 GB [63]", "Power 186 W est., CPU and GPU"],
+    "cost": "3.7 ¢/h est.", "foot": ["GPU fan 1,200 rpm", "Up 0 min"], "parts": ["Graphics card 120 W, measured", "Processor 65.4 W, estimate", "Page file 0 GB, measured"],
+    "problem": "Clock wrong by over a minute. The readings are right."
+  }},
+  {"rule": "card", "in": {"answer":"devices","machine":1,"change":{"/devices/1/metrics/uptime":{"value":3599}}}, "out": {
+    "hardware": "8 CPU cores, 1 graphics card with 8 GB, 32 GB",
+    "numbers": ["CPU 93% [93]!", "GPU 98% [99]", "Heat 65 °C, graphics card", "RAM 16.0 of 32 GB [50]", "VRAM 5.0 of 8 GB [63]", "Power 186 W est., CPU and GPU"],
+    "cost": "3.7 ¢/h est.", "foot": ["GPU fan 1,200 rpm", "Up 59 min"], "parts": ["Graphics card 120 W, measured", "Processor 65.4 W, estimate", "Page file 0 GB, measured"],
+    "problem": "Clock wrong by over a minute. The readings are right."
+  }},
+  {"rule": "card", "in": {"answer":"devices","machine":1,"change":{"/devices/1/metrics/uptime":{"value":2694240}}}, "out": {
+    "hardware": "8 CPU cores, 1 graphics card with 8 GB, 32 GB",
+    "numbers": ["CPU 93% [93]!", "GPU 98% [99]", "Heat 65 °C, graphics card", "RAM 16.0 of 32 GB [50]", "VRAM 5.0 of 8 GB [63]", "Power 186 W est., CPU and GPU"],
+    "cost": "3.7 ¢/h est.", "foot": ["GPU fan 1,200 rpm", "Up 31 d 4 h"], "parts": ["Graphics card 120 W, measured", "Processor 65.4 W, estimate", "Page file 0 GB, measured"],
+    "problem": "Clock wrong by over a minute. The readings are right."
+  }},
+  {"rule": "card", "in": {"answer":"devices","machine":1,"change":{"/devices/1/platform":"linux",
+    "/devices/1/facts/form_factor":null}}, "out": {
+    "hardware": "8 CPU cores, 1 graphics card with 8 GB, 32 GB",
+    "numbers": ["CPU 93% [93]!", "GPU 98% [99]", "Heat 65 °C, graphics card", "RAM 16.0 of 32 GB [50]", "VRAM 5.0 of 8 GB [63]", "Power 186 W est., CPU and GPU"],
+    "cost": "3.7 ¢/h est.", "foot": ["GPU fan 1,200 rpm", "Up 2 h 0 min"], "parts": ["Graphics card 120 W, measured", "Processor 65.4 W, estimate", "Page file 0 GB, measured"],
+    "problem": "Clock wrong by over a minute. The readings are right."
+  }},
+  {"rule": "card", "in": {"answer":"devices","machine":1,"change":{
+    "/devices/1/metrics/memory_used":{"status":"unavailable","value":null,"high":null,"reason":"read_failed"},
+    "/devices/1/gpus/1/metrics/busiest_engine_usage":{"status":"unavailable","value":null,"high":null,"reason":"read_failed"},
+    "/devices/1/gpus/1/metrics/vram_used":{"status":"unavailable","value":null,"high":null,"reason":"read_failed"},
+    "/devices/1/power":null}}, "out": {
+    "hardware": "8 CPU cores, 1 graphics card with 8 GB, 32 GB",
+    "numbers": ["CPU 93% [93]!", "GPU —, read failed", "Heat 65 °C, graphics card", "RAM — of 32 GB [0], read failed", "VRAM — of 8 GB [0], read failed", "Power —, not measured"],
+    "cost": "", "foot": ["GPU fan 1,200 rpm", "Up 2 h 0 min"], "parts": ["Graphics card 120 W, measured", "Processor 65.4 W, estimate", "Page file 0 GB, measured"],
+    "problem": "Clock wrong by over a minute. The readings are right."
+  }},
+  {"rule": "card", "in": {"answer":"devices","machine":0,"change":{
+    "/devices/0/metrics/swap_used":{"status":"unavailable","value":null,"high":null,"reason":"read_failed"},
+    "/devices/0/metrics/die_temperature":{"status":"unavailable","value":null,"high":null,"reason":"read_failed"},
+    "/devices/0/metrics/thermal_state":{"value":9,"high":null}}}, "out": {
+    "hardware": "Example Chip, 12 CPU cores, 20 GPU cores, 48 GB",
+    "numbers": ["CPU 12% [12]", "GPU 100% [100]", "Heat level 9", "RAM 30.0 of 48 GB est. [63], pressure raised", "Swap —, read failed", "Power 18.5 W, whole machine"],
+    "cost": "0.37 ¢/h est.", "foot": ["Up 1 d 1 h"], "parts": [],
+    "problem": ""
+  }},
+  {"rule": "card", "in": {"answer":"devices","machine":0,"change":{
+    "/devices/0/metrics/cpu_usage":{"status":"estimated"},"/devices/0/metrics/die_temperature":{"status":"estimated"},
+    "/devices/0/gpus/0/metrics/active_residency":{"status":"estimated"}}}, "out": {
+    "hardware": "Example Chip, 12 CPU cores, 20 GPU cores, 48 GB",
+    "numbers": ["CPU 12% est. [12]", "GPU 100% est. [100]", "Heat 51 °C est., hot!", "RAM 30.0 of 48 GB est. [63], pressure raised", "Swap 0 GB", "Power 18.5 W, whole machine"],
+    "cost": "0.37 ¢/h est.", "foot": ["Up 1 d 1 h"], "parts": [],
+    "problem": ""
+  }},
+  {"rule": "card", "in": {"answer":"devices","machine":1,"change":{"/devices/1/state":"paused"}}, "out": {
+    "hardware": "8 CPU cores, 1 graphics card with 8 GB, 32 GB",
+    "numbers": ["CPU — [0]", "GPU — [0]", "Heat —", "RAM — of 32 GB [0]", "VRAM — of 8 GB [0]", "Power —"],
+    "cost": "", "foot": [], "parts": [],
+    "problem": "Clock wrong by over a minute. The readings are right."
+  }},
+  {"rule": "totals", "in": {"answer":"devices","change":{}}, "out": [
+    "2 of 4 | 1 paused, 1 offline |",
+    "20 |  |",
+    "20 cores | and 2 other GPUs |",
+    "88 GB | RAM and VRAM |",
+    "204 W est. | PCs: CPU and GPU only |",
+    "4.1 ¢/h est. | $29 a month est. |",
+    "0.5 kWh est. | partly measured | partly measured"
+  ]},
+  {"rule": "totals", "in": {"answer":"devices-hard","change":{}}, "out": [
+    "1 of 4 | 2 stale, 1 offline |",
+    "8 |  |",
+    "0 GPUs |  |",
+    "32 GB | RAM |",
+    "— | not measured |",
+    "— | no price for today | no price",
+    "<1 Wh | 1 of 4 machines, partly measured | 1 of 4 machines, partly measured"
+  ]},
+  {"rule": "totals", "in": {"answer":"devices","change":{"/totals/apple_gpu_cores":null}}, "out": [
+    "2 of 4 | 1 paused, 1 offline |",
+    "20 |  |",
+    "2 GPUs | 1 of 2 machines | 1 of 2 machines",
+    "88 GB | RAM and VRAM |",
+    "204 W est. | PCs: CPU and GPU only |",
+    "4.1 ¢/h est. | $29 a month est. |",
+    "0.5 kWh est. | partly measured | partly measured"
+  ]},
+  {"rule": "totals", "in": {"answer":"devices","change":{"/totals/apple_gpu_cores":null,"/totals/other_gpus":{"value":1},"/devices/1/metrics/gpu_count":{"value":1},"/devices/1/gpus":[]}}, "out": [
+    "2 of 4 | 1 paused, 1 offline |",
+    "20 |  |",
+    "1 GPU | 1 of 2 machines | 1 of 2 machines",
+    "88 GB | RAM and VRAM |",
+    "204 W est. | PCs: CPU and GPU only |",
+    "4.1 ¢/h est. | $29 a month est. |",
+    "0.5 kWh est. | partly measured | partly measured"
+  ]},
+  {"rule": "totals", "in": {"answer":"devices","change":{"/totals/other_gpus":null,"/totals/vram":null,"/devices/1/gpus":[]}}, "out": [
+    "2 of 4 | 1 paused, 1 offline |",
+    "20 |  |",
+    "20 cores | 1 of 2 machines | 1 of 2 machines",
+    "80 GB | RAM |",
+    "204 W est. | PCs: CPU and GPU only |",
+    "4.1 ¢/h est. | $29 a month est. |",
+    "0.5 kWh est. | partly measured | partly measured"
+  ]},
+  {"rule": "totals", "in": {"answer":"devices","change":{"/totals/other_gpus":{"value":1},"/devices/1/gpus/0/metrics/vram_total":{"value":17179869184}}}, "out": [
+    "2 of 4 | 1 paused, 1 offline |",
+    "20 |  |",
+    "20 cores | and 1 other GPU |",
+    "88 GB | RAM and VRAM |",
+    "204 W est. | PCs: CPU and GPU only |",
+    "4.1 ¢/h est. | $29 a month est. |",
+    "0.5 kWh est. | partly measured | partly measured"
+  ]},
+  {"rule": "totals", "in": {"answer":"devices","change":{"/totals/power":{"value":18.5,"status":"measured","machines":1},"/totals/cpu_cores":{"value":1200,"machines":1},"/totals/memory":{"value":1649267441664,"machines":1}}}, "out": [
+    "2 of 4 | 1 paused, 1 offline |",
+    "1,200 | 1 of 2 machines | 1 of 2 machines",
+    "20 cores | and 2 other GPUs |",
+    "1.5 TB | RAM and VRAM, 1 of 2 machines | 1 of 2 machines",
+    "18.5 W | 1 of 2 machines, PCs: CPU and GPU only | 1 of 2 machines",
+    "0.37 ¢/h est. | $2.66 a month est., 1 of 2 machines | 1 of 2 machines",
+    "0.5 kWh est. | partly measured | partly measured"
+  ]},
+  {"rule": "totals", "in": {"answer":"devices","change":{"/totals/power":null,"/totals/cpu_cores":null,"/totals/memory":null,"/totals/energy_today":null,"/totals/other_gpus":null}}, "out": [
+    "2 of 4 | 1 paused, 1 offline |",
+    "— |  |",
+    "20 cores | 1 of 2 machines | 1 of 2 machines",
+    "— |  |",
+    "— | not measured |",
+    "— | not measured |",
+    "— |  |"
+  ]},
+  {"rule": "totals", "in": {"answer":"devices","change":{"/price":null}}, "out": [
+    "2 of 4 | 1 paused, 1 offline |",
+    "20 |  |",
+    "20 cores | and 2 other GPUs |",
+    "88 GB | RAM and VRAM |",
+    "204 W est. | PCs: CPU and GPU only |",
+    "— | no price for today | no price",
+    "0.5 kWh est. | partly measured | partly measured"
+  ]},
+  {"rule": "totals", "in": {"answer":"devices","change":{"/price":{"cents_per_kwh":25},"/totals/power":{"value":358},"/totals/energy_today":{"value":3120,"machines":3}}}, "out": [
+    "2 of 4 | 1 paused, 1 offline |",
+    "20 |  |",
+    "20 cores | and 2 other GPUs |",
+    "88 GB | RAM and VRAM |",
+    "358 W est. | PCs: CPU and GPU only |",
+    "8.9 ¢/h est. | $64 a month est. |",
+    "3.1 kWh est. | 3 of 4 machines, partly measured | 3 of 4 machines, partly measured"
+  ]},
+  {"rule": "totals", "in": {"answer":"devices","change":{"/devices/1/power":{"scope":"gpus"}}}, "out": [
+    "2 of 4 | 1 paused, 1 offline |",
+    "20 |  |",
+    "20 cores | and 2 other GPUs |",
+    "88 GB | RAM and VRAM |",
+    "204 W est. | partly measured |",
+    "4.1 ¢/h est. | $29 a month est. |",
+    "0.5 kWh est. | partly measured | partly measured"
+  ]},
+  {"rule": "totals", "in": {"answer":"devices","change":{"/devices/1/power":null}}, "out": [
+    "2 of 4 | 1 paused, 1 offline |",
+    "20 |  |",
+    "20 cores | and 2 other GPUs |",
+    "88 GB | RAM and VRAM |",
+    "204 W est. |  |",
+    "4.1 ¢/h est. | $29 a month est. |",
+    "0.5 kWh est. | partly measured | partly measured"
+  ]},
+  {"rule": "totals", "in": {"answer":"devices","change":{"/devices/1/energy_today":null,"/devices/2/energy_today":null,"/devices/3/energy_today":null}}, "out": [
+    "2 of 4 | 1 paused, 1 offline |",
+    "20 |  |",
+    "20 cores | and 2 other GPUs |",
+    "88 GB | RAM and VRAM |",
+    "204 W est. | PCs: CPU and GPU only |",
+    "4.1 ¢/h est. | $29 a month est. |",
+    "0.5 kWh est. |  |"
+  ]},
+  {"rule": "totals", "in": {"answer":"devices","change":{"/devices":[],"/totals/power":null,"/machines":{"online":0,"offline":0,"paused":0}}}, "out": [
+    "0 of 0 |  |",
+    "20 |  |",
+    "20 cores | and 2 other GPUs |",
+    "88 GB | RAM and VRAM |",
+    "— |  |",
+    "— |  |",
+    "0.5 kWh est. |  |"
+  ]},
+  {"rule": "totals", "in": {"answer":"devices","change":{"/machines":{"online":3,"stale":1,"offline":2,"paused":1},"/devices/1/gpus/0/metrics/vram_total":null}}, "out": [
+    "3 of 4 | 1 stale, 1 paused, 2 offline |",
+    "20 | 2 of 3 machines | 2 of 3 machines",
+    "20 cores | and 2 other GPUs, 2 of 3 machines | 2 of 3 machines",
+    "88 GB | RAM and VRAM, 2 of 3 machines, VRAM partly measured | 2 of 3 machines, VRAM partly measured",
+    "204 W est. | 2 of 3 machines, PCs: CPU and GPU only | 2 of 3 machines",
+    "4.1 ¢/h est. | $29 a month est., 2 of 3 machines | 2 of 3 machines",
+    "0.5 kWh est. | partly measured | partly measured"
+  ]},
+  {"rule": "totals", "in": {"answer":"devices","change":{"/devices/0/energy_today/covered_ms":90000000,"/devices/1/energy_today/covered_ms":90000000,"/devices/2/energy_today/covered_ms":90000000,"/devices/3/energy_today/covered_ms":90000000}}, "out": [
+    "2 of 4 | 1 paused, 1 offline |",
+    "20 |  |",
+    "20 cores | and 2 other GPUs |",
+    "88 GB | RAM and VRAM |",
+    "204 W est. | PCs: CPU and GPU only |",
+    "4.1 ¢/h est. | $29 a month est. |",
+    "0.5 kWh est. | partly measured | partly measured"
+  ]},
+  {"rule": "totals", "in": {"answer":"devices","change":{"/devices/0/energy_today/covered_ms":90000000,"/devices/1/energy_today/covered_ms":90000000,"/devices/2/energy_today/covered_ms":90000000,"/devices/3/energy_today/covered_ms":90000000,"/devices/0/energy_today/scope":"machine","/devices/1/energy_today/scope":"machine","/devices/2/energy_today/scope":"machine","/devices/3/energy_today/scope":"machine"}}, "out": [
+    "2 of 4 | 1 paused, 1 offline |",
+    "20 |  |",
+    "20 cores | and 2 other GPUs |",
+    "88 GB | RAM and VRAM |",
+    "204 W est. | PCs: CPU and GPU only |",
+    "4.1 ¢/h est. | $29 a month est. |",
+    "0.5 kWh est. |  |"
+  ]},
+  {"rule": "foot", "in": {"state":"offline","seen":[2026,12,23,14,10],"now":[2026,12,23,14,15],"form":"laptop"}, "out": [["Last seen 14:10", "Laptops may sleep, no alert"]]},
+  {"rule": "foot", "in": {"state":"offline","seen":[2026,12,23,14,10],"now":[2026,12,23,14,15],"form":"desktop"}, "out": [["Last seen 14:10", "may sleep, no alert"]]},
+  {"rule": "foot", "in": {"state":"offline","seen":[2026,12,23,14,10],"now":[2026,12,23,14,15],"form":null}, "out": [["Last seen 14:10"]]},
+  {"rule": "foot", "in": {"state":"offline","seen":null,"now":[2026,12,23,14,15],"form":"laptop"}, "out": [["never seen", "Laptops may sleep, no alert"]]},
+  {"rule": "foot", "in": {"state":"offline","seen":[2026,12,23,14,10],"now":[2026,12,23,14,15],"form":"desktop","alert":[2026,12,23,14,10]}, "out": [["Last seen 14:10", "silent since 14:10!"], "since 14:10"]},
+  {"rule": "foot", "in": {"state":"offline","seen":[2026,12,23,14,10],"now":[2026,12,23,14,15],"form":"desktop","alert":null}, "out": [["Last seen 14:10", "silent, beginning not known!"], "beginning not known"]},
+  {"rule": "foot", "in": {"state":"offline","seen":[2026,12,20,14,10],"now":[2026,12,23,14,15],"form":"desktop","alert":[2026,12,20,14,11]}, "out": [["Last seen Sun 14:10", "silent since Sun 14:11!"], "since Sun 14:11"]},
+  {"rule": "foot", "in": {"state":"paused","seen":[2026,12,23,14,2],"now":[2026,12,23,14,15],"form":"laptop"}, "out": [["Paused since 14:02", "No alert in a pause"]]},
+  {"rule": "foot", "in": {"state":"paused","seen":null,"now":[2026,12,23,14,15],"form":"desktop"}, "out": [["Paused", "No alert in a pause"]]},
+  {"rule": "foot", "in": {"state":"paused","seen":[2026,12,23,14,10],"now":[2026,12,23,14,15],"form":"desktop","alert":[2026,12,23,14,3]}, "out": [["Paused since 14:10", "No alert in a pause"], "since 14:03"]},
+  {"rule": "foot", "in": {"state":"stale","seen":[2026,12,23,14,10],"now":[2026,12,23,14,15],"form":"laptop","readings":false}, "out": [["Last seen 14:10"]]}
 ]

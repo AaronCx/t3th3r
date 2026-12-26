@@ -1,0 +1,580 @@
+//! `watch` and `status --line` in a terminal of their own, with a home folder of their own and an invented hub.
+#![cfg(target_os = "macos")]
+
+#[path = "terminal/pty.rs"]
+mod pty;
+#[path = "terminal/screen.rs"]
+mod screen;
+
+use pty::Pty;
+use screen::{Screen, UNKNOWN};
+use std::fs::{self, File};
+use std::io::{BufRead, BufReader, Write};
+use std::net::{TcpListener, TcpStream};
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
+use std::thread::{self, sleep};
+use std::time::{Duration, Instant};
+
+/// Example Mac, Example PC, Example Laptop and Example Desktop.
+const DEVICES: &str = include_str!("../../hub/tests/fixtures/devices.json");
+const WIDE: (usize, usize) = (80, 24);
+
+/// Goes away at the end, also after a failure.
+struct Home(PathBuf);
+
+impl Home {
+    fn new(test: &str) -> Self {
+        let name = format!("t3th3r terminal {test} {}", std::process::id());
+        let home = Self(std::env::temp_dir().join(name));
+        fs::create_dir_all(home.data()).unwrap();
+        home
+    }
+
+    fn data(&self) -> PathBuf {
+        self.0.join("Library/Application Support/T3TH3R")
+    }
+
+    /// Nothing comes from the terminal in which the tests run.
+    fn set(&self, mut command: Command) -> Command {
+        command.env_clear().env("HOME", &self.0);
+        command
+            .env("TERM", "xterm-256color")
+            .env("LANG", "en_US.UTF-8");
+        command
+    }
+
+    fn command(&self, words: &[&str]) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_t3th3r"));
+        command.args(words);
+        self.set(command)
+    }
+
+    /// Runs a script with the program as `$0`.
+    fn shell(&self, script: &str) -> Command {
+        let mut command = Command::new("/bin/bash");
+        command.args([
+            "--norc",
+            "--noprofile",
+            "-c",
+            script,
+            env!("CARGO_BIN_EXE_t3th3r"),
+        ]);
+        self.set(command)
+    }
+
+    fn watch(&self, size: (usize, usize)) -> Pty {
+        Pty::start(self.command(&["watch"]), size)
+    }
+}
+
+impl Drop for Home {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Says always the same. It has the lock and the file of a real hub.
+struct FakeHub {
+    hangs: Arc<AtomicBool>,
+    questions: Arc<AtomicUsize>,
+    _lock: File,
+}
+
+impl FakeHub {
+    fn start(home: &Home) -> Self {
+        let lock = File::create(home.data().join("hub.lock")).unwrap();
+        lock.lock().unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let token = "a".repeat(64);
+        let text = format!("{address}\n127.0.0.1\n{token}\n");
+        fs::write(home.data().join("hub.viewer"), text).unwrap();
+        let hub = Self {
+            hangs: Arc::default(),
+            questions: Arc::default(),
+            _lock: lock,
+        };
+        let (hangs, questions) = (hub.hangs.clone(), hub.questions.clone());
+        // Its connections end with the program that asks.
+        thread::spawn(move || {
+            for stream in listener.incoming() {
+                let (hangs, questions) = (hangs.clone(), questions.clone());
+                thread::spawn(move || serve(stream.unwrap(), &hangs, &questions));
+            }
+        });
+        hub
+    }
+}
+
+fn serve(stream: TcpStream, hangs: &AtomicBool, questions: &AtomicUsize) {
+    let mut stream = BufReader::new(stream);
+    let mut line = String::new();
+    loop {
+        line.clear();
+        if !stream.read_line(&mut line).is_ok_and(|size| size > 0) {
+            return;
+        }
+        // The last line of a question is empty.
+        if line != "\r\n" {
+            continue;
+        }
+        questions.fetch_add(1, SeqCst);
+        while hangs.load(SeqCst) {
+            sleep(Duration::from_millis(20));
+        }
+        let size = DEVICES.len();
+        let answer = format!("HTTP/1.1 200 OK\r\ncontent-length: {size}\r\n\r\n{DEVICES}");
+        if stream.get_mut().write_all(answer.as_bytes()).is_err() {
+            return;
+        }
+    }
+}
+
+/// Waits long enough also for a slow computer.
+fn eventually(what: &str, mut is_so: impl FnMut() -> bool) {
+    let start = Instant::now();
+    while !is_so() {
+        assert!(start.elapsed() < Duration::from_secs(60), "never {what}");
+        sleep(Duration::from_millis(50));
+    }
+}
+
+fn is_live(screen: &Screen) -> bool {
+    let text = screen.text();
+    screen.is_second && text.contains("● Live") && text.contains("Example Mac")
+}
+
+fn has(name: &str) -> impl Fn(&Screen) -> bool {
+    move |screen| screen.text().contains(name)
+}
+
+/// Ends the program, and nothing of it stays in the terminal.
+fn assert_end(view: &mut Pty, code: i32) {
+    assert_eq!(view.end(), code);
+    assert_eq!(view.rest(), "");
+    view.assert_modes();
+}
+
+#[test]
+fn the_view_shows_the_fleet_follows_the_window_and_ends() {
+    let home = Home::new("view");
+    let hub = FakeHub::start(&home);
+    let mut view = home.watch(WIDE);
+    view.until("live", is_live);
+    assert!(view.screen.is_second && !view.screen.has_cursor);
+    assert!(has("Example PC")(&view.screen));
+    // Nothing of the old size stays.
+    for size in [(45, 24), (120, 40), (38, 12), WIDE] {
+        view.resize(size);
+        view.until("in the new size", |screen| {
+            is_live(screen) && !has(UNKNOWN)(screen)
+        });
+    }
+    view.press("m");
+    view.until("one machine", |screen| {
+        let names = [
+            "Example Mac",
+            "Example PC",
+            "Example Laptop",
+            "Example Desktop",
+        ];
+        names.iter().filter(|name| has(name)(screen)).count() == 1
+    });
+    view.press("mmmm");
+    view.until("all again", |screen| {
+        has("Example PC")(screen) && is_live(screen)
+    });
+    view.press("?");
+    view.until("explained", has(" Explain ─"));
+    view.press("\u{1b}");
+    view.until("closed", is_live);
+    // One question each second, and a picture in which nothing is new is not written.
+    let (start, before) = (Instant::now(), hub.questions.load(SeqCst));
+    let pictures = view.screen.pictures;
+    view.until("later", |_| hub.questions.load(SeqCst) >= before + 5);
+    // The first question can have been late.
+    assert!(start.elapsed() > Duration::from_secs(3));
+    assert!(view.screen.pictures < pictures + 5);
+    view.press("q");
+    assert_end(&mut view, 0);
+}
+
+#[test]
+fn each_end_gives_the_terminal_back() {
+    let home = Home::new("ends");
+    let _hub = FakeHub::start(&home);
+    let end = |code, end: &dyn Fn(&mut Pty)| {
+        let mut view = home.watch(WIDE);
+        view.until("live", is_live);
+        end(&mut view);
+        assert_end(&mut view, code);
+    };
+    end(0, &|view| view.press("\u{3}"));
+    for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
+        end(128 + signal, &|view| view.signal(signal));
+    }
+    // The window is closed, or ssh has lost its connection.
+    let mut view = home.watch(WIDE);
+    view.until("live", is_live);
+    view.close();
+    let code = view.end();
+    assert!([1, 128 + libc::SIGHUP].contains(&code), "{code}");
+}
+
+/// A shell with jobs, as somebody has it. While somebody types a line, it has modes of its own, and those are not the
+/// ones that have to come back.
+#[test]
+fn a_pause_gives_the_shell_its_terminal() {
+    let home = Home::new("pause");
+    let _hub = FakeHub::start(&home);
+    let mut command = Command::new("/bin/bash");
+    command.args(["--norc", "--noprofile", "-i"]);
+    let mut command = home.set(command);
+    command.env("PS1", "ready> ");
+    let mut shell = Pty::start(command, WIDE);
+    let start = format!("'{}' watch\n", env!("CARGO_BIN_EXE_t3th3r"));
+    // Also a program that waits for the terminal can end.
+    shell.press(&start);
+    shell.until("live", is_live);
+    shell.press("\u{1a}");
+    shell.until_text("Stopped");
+    shell.press("bg\n");
+    until_jobs(&mut shell, "(tty output)");
+    shell.press("kill %1\n");
+    until_jobs(&mut shell, "Exit 143");
+    shell.rest();
+    // The same after a stop that it did not notice. The shell then writes on the second screen.
+    shell.press(&start);
+    shell.until("live", is_live);
+    shell.bytes.clear();
+    shell.screen.is_second = false;
+    shell.signal_front(libc::SIGSTOP);
+    shell.until_text("Stopped");
+    shell.press("kill %1\n");
+    until_jobs(&mut shell, "Exit 143");
+    shell.rest();
+    shell.press(&start);
+    shell.until("live", is_live);
+    for is_key in [true, false] {
+        shell.bytes.clear();
+        match is_key {
+            true => shell.press("\u{1a}"),
+            false => shell.signal_front(libc::SIGTSTP),
+        }
+        shell.until_text("Stopped");
+        shell.rest();
+        // In the background the program leaves the terminal alone.
+        shell.press("bg\n");
+        until_jobs(&mut shell, "(tty output)");
+        shell.rest();
+        shell.press("fg\n");
+        shell.until("live again", is_live);
+    }
+    shell.bytes.clear();
+    shell.press("q");
+    shell.until_text("ready> ");
+    shell.press("exit 7\n");
+    assert_eq!(shell.end(), 7);
+    shell.rest();
+    shell.assert_modes();
+}
+
+/// Asks the shell about its programs until it says this.
+fn until_jobs(shell: &mut Pty, text: &str) {
+    let prompts = |shell: &Pty| shell.text().matches("ready> ").count();
+    eventually(text, || {
+        let before = prompts(shell);
+        shell.press("jobs -l\n");
+        eventually("a prompt", || {
+            shell.read();
+            prompts(shell) > before
+        });
+        shell.text().contains(text)
+    });
+}
+
+/// After a stop that nobody can catch, something else can stand on the screen.
+#[test]
+fn a_program_that_was_frozen_draws_everything_again() {
+    let home = Home::new("frozen");
+    let _hub = FakeHub::start(&home);
+    let mut view = home.watch(WIDE);
+    view.until("live", is_live);
+    view.freeze();
+    view.read();
+    view.screen.resize(WIDE);
+    view.signal(libc::SIGCONT);
+    view.until("live again", |screen| {
+        is_live(screen) && !has(UNKNOWN)(screen)
+    });
+    view.press("q");
+    assert_end(&mut view, 0);
+}
+
+/// Each answer wakes the view. Without that it would come with the next second.
+#[test]
+fn an_answer_is_shown_at_once() {
+    let home = Home::new("at once");
+    let hub = FakeHub::start(&home);
+    // A slow computer needs more time, but not each time.
+    eventually("at once", || {
+        hub.hangs.store(true, SeqCst);
+        let mut view = home.watch(WIDE);
+        view.until("connecting", has("Connecting"));
+        let start = Instant::now();
+        hub.hangs.store(false, SeqCst);
+        view.until("live", is_live);
+        let is_fast = start.elapsed() < Duration::from_millis(500);
+        view.press("q");
+        assert_end(&mut view, 0);
+        is_fast
+    });
+}
+
+/// Over ssh, the three bytes of an arrow can come in two pieces.
+#[test]
+fn an_arrow_in_two_pieces_scrolls_and_closes_nothing() {
+    let home = Home::new("pieces");
+    let _hub = FakeHub::start(&home);
+    eventually("in time", || {
+        let mut view = home.watch(WIDE);
+        view.until("live", is_live);
+        view.press("?");
+        view.until("explained", has(" 1–20 of "));
+        let start = Instant::now();
+        view.press("\u{1b}");
+        // `sleep` can take much longer.
+        while start.elapsed() < Duration::from_millis(10) {
+            thread::yield_now();
+        }
+        view.press("[B");
+        // If this computer was too slow, the first piece was the key Esc.
+        let is_in_time = start.elapsed() < Duration::from_millis(40);
+        if is_in_time {
+            view.until("further down", |screen| {
+                has(" Explain ─")(screen) && !has(" 1–20 of ")(screen)
+            });
+        }
+        view.press("q");
+        assert_end(&mut view, 0);
+        is_in_time
+    });
+}
+
+/// A picture for each of them would hold up the key that comes after them, also Ctrl-C.
+#[test]
+fn many_keys_at_once_make_only_one_picture() {
+    let home = Home::new("many");
+    let _hub = FakeHub::start(&home);
+    let mut view = home.watch((200, 50));
+    view.until("live", is_live);
+    let start = Instant::now();
+    view.press(&("x".repeat(10_000) + "?"));
+    view.until("explained", has(" Explain ─"));
+    let time = start.elapsed();
+    // With all the pictures it was more than half a minute.
+    assert!(time < Duration::from_secs(10), "{time:?}");
+    view.press("q");
+    assert_end(&mut view, 0);
+}
+
+/// A key in it would end the program, and the shell would run the lines behind it.
+#[test]
+fn a_pasted_text_is_no_key() {
+    let home = Home::new("paste");
+    let _hub = FakeHub::start(&home);
+    let mut view = home.watch(WIDE);
+    view.until("live", is_live);
+    assert!(view.text().contains("\u{1b}[?2004h"));
+    view.press("\u{1b}[200~q\nrm example\n\u{3}\u{1b}[20");
+    sleep(Duration::from_millis(100));
+    view.press("1~?");
+    view.until("explained", has(" Explain ─"));
+    // The end of this one never comes, and the answers of the hub in the meantime do not keep it open.
+    for is_open in [false, true, false] {
+        view.press("\u{1b}[200~q");
+        sleep(Duration::from_secs(2));
+        view.press("?");
+        view.until("a key again", |screen| has(" Explain ─")(screen) == is_open);
+    }
+    view.press("q");
+    assert_end(&mut view, 0);
+}
+
+#[test]
+fn a_hub_that_hangs_holds_nobody_up() {
+    let home = Home::new("hangs");
+    // Without a hub.
+    let mut view = home.watch(WIDE);
+    view.until("without a hub", has("▲ "));
+    let hub = FakeHub::start(&home);
+    view.until("live", is_live);
+    hub.hangs.store(true, SeqCst);
+    // The old names stay.
+    view.until("old", |screen| {
+        has("◐ Reconnecting")(screen) && has("Example Mac")(screen)
+    });
+    view.press("?");
+    view.until("explained", has(" Explain ─"));
+    view.press("?q");
+    assert_end(&mut view, 0);
+    // From the start.
+    let mut view = home.watch(WIDE);
+    view.until("no answer", has("▲ Hub unreachable"));
+    hub.hangs.store(false, SeqCst);
+    view.until("live", is_live);
+    // While a question is open, which takes less than a second.
+    hub.hangs.store(true, SeqCst);
+    view.press("q");
+    assert_end(&mut view, 0);
+}
+
+/// A phone without a network takes nothing more. What is new then waits, and does not pile up.
+#[test]
+fn a_slow_line_gets_only_the_newest_picture() {
+    let home = Home::new("slow");
+    let hub = FakeHub::start(&home);
+    // The shell stays, because the last program of a terminal would wait for a reader.
+    let end = home.0.join("end");
+    let script = format!("\"$0\" watch; echo $? > '{}'; read", end.display());
+    let mut view = Pty::start(home.shell(&script), WIDE);
+    view.until("live", is_live);
+    // Larger than all sizes before, so that nothing of them stands outside.
+    let last = (130, 45);
+    view.screen.resize(last);
+    let before = view.bytes.len();
+    let sizes = [(120, 40), (60, 30), (100, 30)];
+    for size in sizes.iter().cycle().take(40) {
+        view.set_size(*size);
+        sleep(Duration::from_millis(20));
+    }
+    let asked = hub.questions.load(SeqCst);
+    eventually("asks", || hub.questions.load(SeqCst) >= asked + 2);
+    view.set_size(last);
+    view.until("the newest", |screen| {
+        is_live(screen) && !has(UNKNOWN)(screen)
+    });
+    // One whole picture has less than 15 bytes for each cell.
+    let new = view.bytes.len() - before;
+    assert!(new < 3 * 130 * 45 * 15, "{new} bytes");
+    // Nobody reads, and the program ends.
+    for size in sizes {
+        view.set_size(size);
+        sleep(Duration::from_millis(20));
+    }
+    view.press("q");
+    eventually("ends", || {
+        fs::read_to_string(&end).is_ok_and(|text| text == "0\n")
+    });
+    view.press("\n");
+    assert_eq!(view.end(), 0);
+    assert_eq!(view.rest(), "\r\n");
+    view.assert_modes();
+}
+
+#[test]
+fn without_a_terminal_it_says_what_to_do() {
+    const NO_TERMINAL: &str =
+        "\"watch\" needs a terminal. For one line of text use: t3th3r status --line\n";
+    let home = Home::new("no terminal");
+    let mut command = home.command(&["watch"]);
+    let output = command.stdin(Stdio::null()).output().unwrap();
+    let text = String::from_utf8(output.stderr).unwrap();
+    assert_eq!((output.status.code(), &*text), (Some(2), NO_TERMINAL));
+    assert!(output.stdout.is_empty());
+    // In a real one, but one side is something else, or it knows no codes.
+    let no_terminal = NO_TERMINAL.replace('\n', "\r\n");
+    for script in [
+        r#""$0" watch | cat; exit ${PIPESTATUS[0]}"#,
+        r#""$0" watch < /dev/null; exit $?"#,
+        r#"TERM=dumb "$0" watch; exit $?"#,
+        r#"TERM= "$0" watch; exit $?"#,
+        r#"unset TERM; "$0" watch; exit $?"#,
+    ] {
+        let mut shell = Pty::start(home.shell(script), WIDE);
+        assert_eq!(shell.end(), 2, "{script}");
+        assert_eq!(shell.text(), no_terminal, "{script}");
+        shell.assert_modes();
+    }
+    // Never on the first screen, where it would stay.
+    let mut command = home.command(&["watch"]);
+    command.env("HOME", "relative");
+    let mut view = Pty::start(command, WIDE);
+    assert_eq!(view.end(), 1);
+    assert!(view.text().ends_with("\r\n") && !view.text().contains('\u{1b}'));
+}
+
+#[test]
+fn a_terminal_gets_only_the_colors_that_it_has() {
+    let home = Home::new("colors");
+    let _hub = FakeHub::start(&home);
+    let ground = "48;2;12;14;18";
+    for (variables, expected) in [
+        (&[][..], "48;5;233"),
+        (&[("COLORTERM", "truecolor")], ground),
+        (&[("COLORTERM", "24bit")], ground),
+        (&[("COLORTERM", "yes")], "48;5;233"),
+        (&[("COLORTERM", "truecolor"), ("NO_COLOR", "")], ground),
+        (&[("COLORTERM", "truecolor"), ("NO_COLOR", "1")], ""),
+    ] {
+        let mut command = home.command(&["watch"]);
+        command.envs(variables.iter().copied());
+        let mut view = Pty::start(command, WIDE);
+        view.until("live", is_live);
+        let is_form = |code: &str| view.text().contains(code);
+        assert!(is_form(expected), "{variables:?}");
+        assert_eq!(is_form("8;2;"), expected == ground, "{variables:?}");
+        assert_eq!(is_form("8;5;"), expected == "48;5;233", "{variables:?}");
+        view.press("q");
+        assert_end(&mut view, 0);
+    }
+}
+
+/// Typed by hand, the line has the room of the window.
+#[test]
+fn a_status_line_is_as_wide_as_the_terminal() {
+    let home = Home::new("line");
+    let _hub = FakeHub::start(&home);
+    let line = |script: &str, columns| {
+        let mut text = String::new();
+        // The command waits for less than a second, and a slow computer can need longer for an answer.
+        eventually("an answer", || {
+            let mut shell = Pty::start(home.shell(script), (columns, 24));
+            assert_eq!(shell.end(), 0);
+            text = shell.text();
+            !text.contains("does not answer")
+        });
+        // Without its codes.
+        let parts = text.trim_end().split('\u{1b}').map(|part| {
+            let is_code = part.starts_with('[');
+            if is_code {
+                part.split_once('m').unwrap().1
+            } else {
+                part
+            }
+        });
+        parts.collect::<String>()
+    };
+    let wide = |room: u16| line(&format!("\"$0\" status --line --width {room} | cat"), 80);
+    assert_ne!(wide(60), wide(100));
+    assert_ne!(wide(160), wide(100));
+    let own = r#""$0" status --line; exit $?"#;
+    for columns in [60, 160] {
+        assert_eq!(line(own, columns.into()), wide(columns), "{columns}");
+    }
+    // What somebody says comes first, and a pipe has no width.
+    assert_eq!(
+        line(r#""$0" status --line --width 60; exit $?"#, 160),
+        wide(60)
+    );
+    assert_eq!(
+        line(r#"COLUMNS=64 "$0" status --line; exit $?"#, 160),
+        wide(60)
+    );
+    assert_eq!(line(r#""$0" status --line | cat"#, 160), wide(100));
+    // A terminal that does not know its size.
+    assert_eq!(line(own, 0), wide(100));
+}

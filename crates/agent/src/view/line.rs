@@ -3,6 +3,7 @@
 
 use super::ask::Problem;
 use super::cells::{cut, width};
+use super::machines::name_of;
 use super::shown::{self, Alert, Fleet, Machine, Reading, Sign, State, Sums};
 use super::words;
 use std::cmp::Reverse;
@@ -41,11 +42,12 @@ pub struct Options {
 }
 
 impl Options {
-    /// `columns` is the width of the terminal, as far as somebody has said it. Claude Code needs four of them for
-    /// itself.
-    fn room(&self, columns: Option<&str>) -> usize {
+    /// `columns` is what a program says about its terminal in `COLUMNS`. Claude Code needs four of them for itself.
+    /// `terminal` is the width of the terminal that gets the line, and it can have all of it.
+    fn room(&self, columns: Option<&str>, terminal: Option<usize>) -> usize {
         let columns = columns.and_then(|text| text.parse::<NonZeroU16>().ok());
         let own = columns.map(|columns| i64::from(columns.get()) - 4);
+        let own = own.or(terminal.and_then(|columns| columns.try_into().ok()));
         let room = self.width.or(own).unwrap_or(100).max(LEAST);
         room.try_into().unwrap_or(usize::MAX)
     }
@@ -132,9 +134,10 @@ pub fn text(
     answer: Result<Devices, Problem>,
     options: &Options,
     columns: Option<&str>,
+    terminal: Option<usize>,
     has_colors: bool,
 ) -> String {
-    let lines = lines(answer, options, options.room(columns));
+    let lines = lines(answer, options, options.room(columns, terminal));
     let lines = lines.iter().map(|line| match options.is_tmux {
         true => for_tmux(line, has_colors),
         false => for_terminal(line, has_colors),
@@ -295,7 +298,7 @@ fn short_word(word: &str) -> String {
     cut(word, 13)
 }
 
-fn shape(sign: Sign) -> &'static str {
+pub fn shape(sign: Sign) -> &'static str {
     match sign {
         Sign::Online => "●",
         Sign::Stale => "◐",
@@ -532,10 +535,10 @@ fn of_all(fleet: &Fleet, room: usize) -> Line {
     first(lists.into_iter().chain([gpus(fleet, room)]), room)
 }
 
-/// The shortest form of all: "GPU" only once, and as many machines as fit.
+/// The shortest form of all: "GPU" only once, and as many machines as fit. Their names get shorter before one leaves.
 fn gpus(fleet: &Fleet, room: usize) -> Line {
     let all = &fleet.machines;
-    let with = |count: usize| {
+    let with = |(count, room): (usize, usize)| {
         let machines = all[..count].iter().map(|one| {
             let text = match one.readings.gpu {
                 _ if !one.is_online() => one.state.text(),
@@ -543,7 +546,8 @@ fn gpus(fleet: &Fleet, room: usize) -> Line {
                 None => "—".into(),
             };
             let ink = one.has_alert.then_some(EMBER);
-            vec![part(cut(&one.name, NAME) + " ", ink, false), bold(text)]
+            let name = name_of(one, all, room);
+            vec![part(name + " ", ink, false), bold(text)]
         });
         let rest = match all.len() - count {
             0 => Line::new(),
@@ -556,10 +560,10 @@ fn gpus(fleet: &Fleet, room: usize) -> Line {
         1 => "1 machine".into(),
         number => format!("{number} machines"),
     };
-    first(
-        (1..=all.len()).rev().map(with).chain([vec![quiet(number)]]),
-        room,
-    )
+    let forms = (1..=all.len())
+        .rev()
+        .flat_map(|count| [(count, NAME), (count, 9)]);
+    first(forms.map(with).chain([vec![quiet(number)]]), room)
 }
 
 /// All of it in one line: what matters most, the machines, the sums. Without room for the machines there is more
@@ -1313,7 +1317,30 @@ mod tests {
         assert_eq!(second(24), "GPU  Studio 72%  4 more");
         assert_eq!(second(20), "5 machines");
         let one = fleet(&[named(studio(), "Example Workstation")], &[]);
-        assert_eq!(said(&one, true, None, 23)[1], "1 machine");
+        assert_eq!(said(&one, true, None, 23)[1], "GPU  Example… 72%");
+        assert_eq!(said(&one, true, None, 16)[1], "1 machine");
+    }
+
+    #[test]
+    fn long_names_get_shorter_before_a_machine_leaves() {
+        let all = [
+            named(studio(), "Example Workstation"),
+            named(desk(), "Upstairs Computer"),
+            laptop(),
+        ];
+        let second = |room| said(&fleet(&all, &[]), true, None, room).remove(1);
+        assert_eq!(
+            second(58),
+            "GPU  Example Worksta… 72%  Upstairs Comput… 96%  Laptop 9%"
+        );
+        assert_eq!(second(45), "GPU  Example… 72%  Upstairs… 96%  Laptop 9%");
+        // Two that begin alike show their ends.
+        let all = [
+            named(studio(), "Example Studio"),
+            named(laptop(), "Example Laptop"),
+        ];
+        let second = |room| said(&fleet(&all, &[]), true, None, room).remove(1);
+        assert_eq!(second(32), "GPU  …e Studio 72%  …e Laptop 9%");
     }
 
     #[test]
@@ -1354,7 +1381,7 @@ mod tests {
                 width,
                 ..Options::default()
             };
-            options.room(columns)
+            options.room(columns, None)
         };
         for (columns, expected) in [
             (None, 100),
@@ -1378,6 +1405,19 @@ mod tests {
         ] {
             assert_eq!(room(Some(width), Some("80")), expected);
         }
+        // Whoever sets a variable or an option means it.
+        for (width, columns, expected) in [
+            (None, None, 45),
+            (None, Some("0"), 45),
+            (None, Some("80"), 76),
+            (Some(60), None, 60),
+        ] {
+            let options = Options {
+                width,
+                ..Options::default()
+            };
+            assert_eq!(options.room(columns, Some(45)), expected);
+        }
     }
 
     #[test]
@@ -1392,7 +1432,7 @@ mod tests {
                 is_tmux,
                 ..Options::default()
             };
-            text(Ok(all.clone()), &options, Some("200"), has_colors)
+            text(Ok(all.clone()), &options, Some("200"), None, has_colors)
         };
         assert_eq!(
             with(false, true),
@@ -1417,7 +1457,7 @@ mod tests {
             has_two: true,
             ..Options::default()
         };
-        let two = text(Ok(all), &two, None, true);
+        let two = text(Ok(all), &two, None, None, true);
         let two: Vec<_> = two.split('\n').collect();
         assert_eq!(two.len(), 2);
         assert!(
@@ -1426,7 +1466,13 @@ mod tests {
         );
         let orange = "\u{1b}[0;1;38;5;208m▲ Hub not running\u{1b}[0m";
         assert_eq!(
-            text(Err(Problem::NotRunning), &Options::default(), None, true),
+            text(
+                Err(Problem::NotRunning),
+                &Options::default(),
+                None,
+                None,
+                true
+            ),
             orange
         );
     }
