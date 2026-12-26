@@ -1,0 +1,223 @@
+What `watch` shows of invented machines, without the colors.
+
+# Start, 80 x 12
+| T3TH3R   — Connecting                                                          |
+|╭─ Connecting ─────────────────────────────────────────────────────────────────╮|
+|│ Waiting for the first readings of the hub.                                   │|
+|╰──────────────────────────────────────────────────────────────────────────────╯|
+|                                                                                |
+|                                                                                |
+|                                                                                |
+|                                                                                |
+|                                                                                |
+|                                                                                |
+|                                                                                |
+| q Quit    ? Explain                                                            |
+
+# No machine, 80 x 12
+| T3TH3R   ● Live 14:14                                                          |
+|╭─ No machine yet ─────────────────────────────────────────────────────────────╮|
+|│ 1. On the computer with the hub, run this command. It prints a code.         │|
+|│ t3th3r hub pair                                                              │|
+|│ 2. On the machine that you want to see here, run the line that it prints,    │|
+|│ for example:                                                                 │|
+|│ t3th3r agent pair http://100.64.0.1:7433 WDJB-MJHT                           │|
+|│ The machine then appears here by itself.                                     │|
+|╰──────────────────────────────────────────────────────────────────────────────╯|
+|                                                                                |
+|                                                                                |
+| q Quit    ? Explain                                                            |
+
+# No machine, 45 x 16
+| T3TH3R   ● Live 14:14                       |
+|                                             |
+|╭─ No machine yet ──────────────────────────╮|
+|│ 1. On the computer with the hub, run this │|
+|│ command. It prints a code.                │|
+|│ t3th3r hub pair                           │|
+|│ 2. On the machine that you want to see    │|
+|│ here, run the line that it prints, for    │|
+|│ example:                                  │|
+|│ t3th3r agent pair http://100.64.0.1:7433  │|
+|│ WDJB-MJHT                                 │|
+|│ The machine then appears here by itself.  │|
+|╰───────────────────────────────────────────╯|
+|                                             |
+|                                             |
+| q Quit    ? Explain                         |
+
+# The last answer is some seconds old, 80 x 24
+| T3TH3R   ◐ Reconnecting   ▲ 1 alert  Memory tight on Studio   $0.78 est. today |
+| ONLINE   CPU CORES  GPU       MEMORY  POWER        COST           ENERGY TODAY |
+| 3 of 3   28         28 cores  112 GB  358 W est.   8.9 ¢/h est.   3.1 kWh est. |
+|╭─ ▲ Studio ─ Example Chip, 48 GB ─────────────────── Up 10 d 19 h ─ ● online ─╮|
+|│ CPU  ██████████████░░░░░░░░░░░░░░░░░░░░   41%            Heat  68 °C normal  │|
+|│ GPU  ████████████████████████▌░░░░░░░░░   72%            Power 58.0 W        │|
+|│ RAM  █pressure high█████████████████▋░░  44.7 of 48 GB   Cost  1.4 ¢/h est.  │|
+|│ Swap                                      6.2 GB         Fan   1,450 rpm     │|
+|╰──────────────────────────────────────────────────────────────────────────────╯|
+|╭─ Desk ─ 8 CPU cores, 32 GB ────────────────────────── Up 2 d 1 h ─ ● online ─╮|
+|│ CPU  ███████████▌░░░░░░░░░░░░░░░░░░░░░░   34%            Heat  64 °C         │|
+|│ GPU  ████████████████████████████████▋░   96%            Power 286 W est.    │|
+|│ RAM  ████████████████████▋░░░░░░░░░░░░░  19.4 of 32 GB   Cost  7.2 ¢/h est.  │|
+|│ VRAM ███████████████████████████▎░░░░░░  12.8 of 16 GB   GPU fan 1,620 rpm   │|
+|╰──────────────────────────────────────────────────────────────────────────────╯|
+|╭─ Laptop ─ Example Chip, 16 GB ──────────────────── Up 9 h 36 min ─ ● online ─╮|
+|│ CPU  █████▊░░░░░░░░░░░░░░░░░░░░░░░░░░░░   17%            Heat  46 °C normal  │|
+|│ GPU  ███░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░    9%            Power 13.6 W        │|
+|│ RAM  ████████████████████▍░░░░░░░░░░░░░   9.6 of 16 GB   Cost  0.34 ¢/h est. │|
+|│ Swap                                        0 GB                             │|
+|╰──────────────────────────────────────────────────────────────────────────────╯|
+|                                                                                |
+|                                                                                |
+| q Quit    m Machine    ? Explain                                               |
+
+# The hub is gone, 80 x 14
+| T3TH3R   ▲ Hub not running                                                     |
+|╭─ Hub not running ────────────────────────────────────────────────────────────╮|
+|│ No answer from the hub since 14:14.                                          │|
+|│ To start it in the background, run this on this computer:                    │|
+|│ t3th3r hub install                                                           │|
+|│ This view then goes on by itself.                                            │|
+|╰──────────────────────────────────────────────────────────────────────────────╯|
+|╭─ Machines ───────────────────────────────────────────────────────────────────╮|
+|│ — Studio  not known  Last seen 14:14                                         │|
+|│ — Desk    not known  Last seen 14:14                                         │|
+|│ — Laptop  not known  Last seen 14:14                                         │|
+|╰──────────────────────────────────────────────────────────────────────────────╯|
+|                                                                                |
+| q Quit    ? Explain                                                            |
+
+# There was never one, 45 x 12
+| T3TH3R   ▲ Hub not running                  |
+|                                             |
+|╭─ Hub not running ─────────────────────────╮|
+|│ No answer from the hub yet.               │|
+|│ To start it in the background, run this   │|
+|│ on this computer:                         │|
+|│ t3th3r hub install                        │|
+|│ This view then goes on by itself.         │|
+|╰───────────────────────────────────────────╯|
+|                                             |
+|                                             |
+| q Quit    ? Explain                         |
+
+# It hangs, 45 x 16
+| T3TH3R   ▲ Hub unreachable                  |
+|                                             |
+|╭─ Hub unreachable ─────────────────────────╮|
+|│ No answer from the hub since 14:14.       │|
+|│ It runs, but it does not answer. This     │|
+|│ view tries again each second.             │|
+|╰───────────────────────────────────────────╯|
+|╭─ Machines ────────────────────────────────╮|
+|│ — Studio  not known  Last seen 14:14      │|
+|│ — Desk    not known  Last seen 14:14      │|
+|│ — Laptop  not known  Last seen 14:14      │|
+|╰───────────────────────────────────────────╯|
+|                                             |
+|                                             |
+|                                             |
+| q Quit    ? Explain                         |
+
+# Another version, 80 x 16
+| T3TH3R   ▲ Install the hub again                                               |
+|╭─ Install the hub again ──────────────────────────────────────────────────────╮|
+|│ This command does not fit the hub that runs. Run this on this computer:      │|
+|│ t3th3r hub install                                                           │|
+|│ This view then goes on by itself.                                            │|
+|╰──────────────────────────────────────────────────────────────────────────────╯|
+|╭─ Machines ───────────────────────────────────────────────────────────────────╮|
+|│ — Studio  not known  Last seen 14:14                                         │|
+|│ — Desk    not known  Last seen 14:14                                         │|
+|│ — Laptop  not known  Last seen 14:14                                         │|
+|╰──────────────────────────────────────────────────────────────────────────────╯|
+|                                                                                |
+|                                                                                |
+|                                                                                |
+|                                                                                |
+| q Quit    ? Explain                                                            |
+
+# Explained, 120 x 30
+| Fleet Monitor   T3TH3R  ● Live 14:14   ▲ 1 alert  Memory tight on Studio since 14:09                  $0.78 est. today |
+|╭─ Explain ────────────────────────────────────────────────────────────────────────────────────────────────────────────╮|
+|│ Keys                                                       Words                                                     │|
+|│ q  Quit. Ctrl+C does the same                              CPU, GPU         The processor, and the chip for graphics │|
+|│ m  All machines, or one of them                                             and AI: how busy they are.               │|
+|│ ?  Open and close this                                     RAM, VRAM        The memory of the computer, and the      │|
+|│                                                                             separate memory of a graphics card. The  │|
+|│ Signs and colors                                                            RAM of a Mac is always an estimate.      │|
+|│ ● online     Sends readings                                Swap, page file  What a Mac or Windows has moved from the │|
+|│ ◐ waiting    No reading since the hub started                               RAM to the disk.                         │|
+|│ ◐ stale      Silent for over 5 s                           Heat             In °C. For a Mac also how hot it is, as  │|
+|│ ○ offline    Silent for over a minute                                       macOS says it: normal, warm, hot or very │|
+|│ ║ paused     Its agent is paused                                            hot.                                     │|
+|│ — not known  The hub does not answer                       Memory pressure  How short of memory a Mac is, as macOS   │|
+|│ ▲ orange     Something to look at. Orange frame: an alert                   says it: normal, raised or high.         │|
+|│ gray         An old number: its machine or the hub is      W, kWh           Watts are what is used now, and kWh add  │|
+|│              silent                                                         up: 100 W for 10 hours are 1 kWh.        │|
+|│ — dash       No value, and never a 0                       Sums             Watts and their cost are those of the    │|
+|│ est.         The real one can differ                                        machines that are online and measure     │|
+|│ ███░░ bar    Bright: this value. Dots: the rest                             them.                                    │|
+|│                                                            Alert            A desktop is silent, or a Mac is hot or  │|
+|│                                                                             short of memory. It ends when that is    │|
+|│                                                                             over.                                    │|
+|│                                                            More             The page has more: where each number     │|
+|│                                                                             comes from and how old it is.            │|
+|│                                                                                                                      │|
+|│                                                                                                                      │|
+|│                                                                                                                      │|
+|╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯|
+| q Quit    ? Close                                                                                                      |
+
+# Explained, 80 x 24
+| T3TH3R   ● Live 14:14   ▲ 1 alert  Memory tight on Studio     $0.78 est. today |
+|╭─ Explain ────────────────────────────────────────────────────────────────────╮|
+|│ Keys                                   Words                                 │|
+|│ q  Quit. Ctrl+C does the same          CPU, GPU                              │|
+|│ m  All machines, or one of them          The processor, and the chip for     │|
+|│ ?  Open and close this                   graphics and AI: how busy they are. │|
+|│                                        RAM, VRAM                             │|
+|│ Signs and colors                         The memory of the computer, and the │|
+|│ ● online     Sends readings              separate memory of a graphics card. │|
+|│ ◐ waiting    No reading since the hub    The RAM of a Mac is always an       │|
+|│              started                     estimate.                           │|
+|│ ◐ stale      Silent for over 5 s       Swap, page file                       │|
+|│ ○ offline    Silent for over a minute    What a Mac or Windows has moved     │|
+|│ ║ paused     Its agent is paused         from the RAM to the disk.           │|
+|│ — not known  The hub does not answer   Heat                                  │|
+|│ ▲ orange     Something to look at.       In °C. For a Mac also how hot it    │|
+|│              Orange frame: an alert      is, as macOS says it: normal, warm, │|
+|│ gray         An old number: its          hot or very hot.                    │|
+|│              machine or the hub is     Memory pressure                       │|
+|│              silent                      How short of memory a Mac is, as    │|
+|│ — dash       No value, and never a 0     macOS says it: normal, raised or    │|
+|│ est.         The real one can differ     high.                               │|
+|╰───────────────────────────────────────────────────────────── 1–20 of 36, ↑↓ ─╯|
+| q Quit    ? Close    ↑↓ More                                                   |
+
+# Explained, further down, 45 x 24
+| T3TH3R   ● Live 14:14      $0.78 est. today |
+| 1 of 1 online, 0 alerts                     |
+|╭─ Explain ─────────────────────────────────╮|
+|│   up: 100 W for 10 hours are 1 kWh.       │|
+|│ Sums                                      │|
+|│   Watts and their cost are those of the   │|
+|│   machines that are online and measure    │|
+|│   them.                                   │|
+|│ Alert                                     │|
+|│   A desktop is silent, or a Mac is hot or │|
+|│   short of memory. It ends when that is   │|
+|│   over.                                   │|
+|│ More                                      │|
+|│   The page has more: where each number    │|
+|│   comes from and how old it is.           │|
+|│                                           │|
+|│ Signs and colors                          │|
+|│ ● online     Sends readings               │|
+|│ ◐ waiting    No reading since the hub     │|
+|│              started                      │|
+|│ ◐ stale      Silent for over 5 s          │|
+|│ ○ offline    Silent for over a minute     │|
+|╰───────────────────────── 21–39 of 53, ↑↓ ─╯|
+| q Quit    ? Close    ↑↓ More                |

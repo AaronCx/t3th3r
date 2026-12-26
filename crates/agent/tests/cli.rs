@@ -504,6 +504,8 @@ fn rejected_arguments_emit_only_usage() {
         &["status", "--line", "--machine", "--tmux"],
         &["status", "--line", "--synthetic-sensitive-input"],
         &["--line"],
+        &["watch", "--line"],
+        &["watch", "synthetic-sensitive-input"],
         #[cfg(not(windows))]
         &["agent", "--once", "--json", "--on-mark"],
     ];
@@ -542,6 +544,18 @@ fn there_is_no_background_agent_and_no_hub_on_linux() {
             "This command works only on macOS and Windows so far."
         );
     }
+}
+
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn the_live_view_is_only_for_a_mac_so_far() {
+    let output = run(&["watch"]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty());
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr).trim(),
+        "This command works only on a Mac so far."
+    );
 }
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]

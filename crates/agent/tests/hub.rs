@@ -2,6 +2,15 @@
 //! Every hub here listens only on 127.0.0.1, with a port that the system chooses.
 #![cfg(any(target_os = "macos", target_os = "windows"))]
 
+#[cfg(target_os = "macos")]
+#[allow(dead_code)]
+#[path = "terminal/pty.rs"]
+mod pty;
+#[cfg(target_os = "macos")]
+#[allow(dead_code)]
+#[path = "terminal/screen.rs"]
+mod screen;
+
 use serde_json::{Value, json};
 use std::fs::{self, File};
 use std::io::{Read, Write};
@@ -530,6 +539,34 @@ fn a_terminal_shows_the_fleet_in_one_line() {
     home.port(2);
     shows("○ 0 of 1 online │ Desk (2) waiting");
     assert_eq!(home.log().len(), 5);
+}
+
+/// It goes on by itself, whatever the hub does.
+#[cfg(target_os = "macos")]
+#[test]
+fn the_live_view_follows_the_hub() {
+    let home = Home::new("watch");
+    let mut command = home.command_of("watch", &[]);
+    command.env("TERM", "xterm-256color").env_remove("NO_COLOR");
+    let mut view = pty::Pty::start(command, (80, 24));
+    let has = |text: &'static str| move |screen: &screen::Screen| screen.text().contains(text);
+    view.until("without a hub", has("▲ Hub not running"));
+    assert_eq!(fs::read_dir(&home.0).unwrap().count(), 0);
+
+    let mut hub = home.start("first", LOCAL);
+    let port = home.port(1);
+    view.until("without a machine", has("No machine yet"));
+    assert!(has("● Live")(&view.screen));
+    home.token(port, 1, "Desk\u{202e} (2)");
+    view.until("with a machine", has("Desk (2)"));
+    hub.kill();
+    view.until("old", has("◐ Reconnecting"));
+    assert!(has("Desk (2)")(&view.screen));
+    // It finds the new address and the new token.
+    let _hub = home.start("second", LOCAL);
+    view.until("live again", has("● Live"));
+    view.press("q");
+    assert_eq!((view.end(), view.rest()), (0, String::new()));
 }
 
 /// Uses the code of a browser. Gives its name and its token.

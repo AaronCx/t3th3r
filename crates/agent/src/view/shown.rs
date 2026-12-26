@@ -1,5 +1,7 @@
 //! What a terminal shows of an answer of the hub, by the rules of the page.
 
+use super::card::{self, Card};
+use super::totals::{Sum, totals};
 use super::words;
 use std::borrow::Cow;
 use std::collections::BTreeMap;
@@ -11,20 +13,27 @@ pub struct Fleet {
     /// The most important one first.
     pub alerts: Vec<Alert>,
     pub sums: Sums,
+    /// All sums of the page, for the live view.
+    pub totals: [Sum; 7],
 }
 
 pub fn fleet(all: &Devices) -> Fleet {
-    let machine = |device: &Device| Machine {
-        id: device.id.clone(),
-        name: words::name(&device.name),
-        state: state(device, all.now_ms),
-        has_alert: all.alerts.iter().any(|alert| alert.device == device.id),
-        readings: readings(device, all.price.as_ref()),
+    let machine = |device: &Device| {
+        let readings = readings(device, all.price.as_ref());
+        Machine {
+            id: device.id.clone(),
+            name: words::name(&device.name),
+            state: state(device, all.now_ms),
+            has_alert: all.alerts.iter().any(|alert| alert.device == device.id),
+            card: card::card(device, &readings, &all.alerts, all.now_ms),
+            readings,
+        }
     };
     Fleet {
         machines: all.devices.iter().map(machine).collect(),
         alerts: alerts(all),
         sums: sums(all),
+        totals: totals(all),
     }
 }
 
@@ -34,6 +43,8 @@ pub struct Machine {
     pub state: State,
     pub has_alert: bool,
     pub readings: Readings,
+    /// The same and more, for the live view.
+    pub card: Card,
 }
 
 impl Machine {
@@ -120,7 +131,7 @@ fn state(device: &Device, now_ms: u64) -> State {
     }
 }
 
-fn has_reading(device: &Device) -> bool {
+pub fn has_reading(device: &Device) -> bool {
     let gpus = device.gpus.iter().flat_map(|gpu| gpu.metrics.values());
     // Only hardware has no age.
     let mut all = device.metrics.values().chain(gpus);
@@ -164,9 +175,9 @@ pub struct Heat {
     pub is_high: bool,
 }
 
-type Metrics = BTreeMap<Cow<'static, str>, Metric>;
+pub type Metrics = BTreeMap<Cow<'static, str>, Metric>;
 
-fn number(value: Value) -> f64 {
+pub fn number(value: Value) -> f64 {
     match value {
         Value::Whole(value) => value as f64,
         Value::Real(value) => value,
@@ -174,16 +185,16 @@ fn number(value: Value) -> f64 {
 }
 
 fn readings(device: &Device, price: Option<&Price>) -> Readings {
+    let is_silent = card::is_silent(device);
     let read = |metrics: &Metrics, name: &str| {
-        let Metric { value, high, .. } = metrics.get(name)?;
+        let Metric { value, high, .. } = metrics.get(name).filter(|_| !is_silent)?;
         Some(Reading {
             value: number((*value)?),
             is_high: *high,
         })
     };
     let of = |name| read(&device.metrics, name);
-    let main = device.main_gpu.as_ref();
-    let main = main.and_then(|key| device.gpus.iter().find(|gpu| gpu.key == *key));
+    let main = card::main_gpu(device);
     let of_gpu = |name| main.and_then(|gpu| read(&gpu.metrics, name));
     let is_high = |reading: Option<Reading>| reading.is_some_and(|reading| reading.is_high);
 
@@ -198,7 +209,7 @@ fn readings(device: &Device, price: Option<&Price>) -> Readings {
             is_high: part.is_high || is_high(of("memory_pressure")),
         }
     });
-    let (gpu, degrees, level) = if device.platform.as_deref() == Some("macos") {
+    let (gpu, degrees, level) = if card::is_mac(device) {
         let gpu = of_gpu("active_residency");
         (gpu, of("die_temperature"), of("thermal_state"))
     } else {
@@ -212,7 +223,7 @@ fn readings(device: &Device, price: Option<&Price>) -> Readings {
         word: hot.map(|level| words::heat(level.value)),
         is_high: is_high(degrees) || hot.is_some(),
     });
-    let power = device.power.as_ref();
+    let power = device.power.as_ref().filter(|_| !is_silent);
     let watts = power.map(|power| number(power.value));
     let cost = |watts| Some(words::cost_of(watts, price?.cents_per_kwh));
     Readings {
@@ -234,6 +245,8 @@ pub struct Alert {
     pub name: String,
     /// The heat or the part of the memory in use, if it is about that.
     pub value: Option<String>,
+    /// "since 14:09". Empty if this computer cannot say the time.
+    pub since: String,
 }
 
 impl Alert {
@@ -252,7 +265,12 @@ fn alerts(all: &Devices) -> Vec<Alert> {
     let alert = |alert: &api::Alert| {
         let device = all.devices.iter().find(|device| device.id == alert.device);
         let readings = device.map(|device| readings(device, None));
+        let since = |ms| words::clock(ms, all.now_ms).map(|time| format!("since {time}"));
         Alert {
+            since: match alert.since_ms {
+                Some(ms) => since(ms).unwrap_or_default(),
+                None => "beginning not known".into(),
+            },
             kind: alert.kind.to_string(),
             device: alert.device.clone(),
             name: words::name(device.map_or("", |device| &device.name)),
@@ -301,6 +319,7 @@ fn sums(all: &Devices) -> Sums {
 
 #[cfg(test)]
 mod tests {
+    use super::super::card::{DASH, Field};
     use super::*;
     use serde::Deserialize;
     use serde_json::{Value as Json, json};
@@ -425,16 +444,10 @@ mod tests {
         said_readings(&all.devices[machine], &all)
     }
 
-    /// The times are those of the computer that runs the test: year, month, day, hour and minute.
+    /// Year, month, day, hour and minute.
     #[cfg(target_os = "macos")]
     fn local(time: &Json) -> u64 {
-        let part = |index: usize| i32::try_from(time[index].as_i64().unwrap()).unwrap();
-        // SAFETY: zeros are a valid `tm`.
-        let mut local = unsafe { std::mem::zeroed::<libc::tm>() };
-        (local.tm_year, local.tm_mon, local.tm_mday) = (part(0) - 1_900, part(1) - 1, part(2));
-        (local.tm_hour, local.tm_min, local.tm_isdst) = (part(3), part(4), -1);
-        // SAFETY: it points to a value that lives until the end of the call.
-        u64::try_from(unsafe { libc::mktime(&mut local) }).unwrap() * 1_000
+        words::time_here(serde_json::from_value(time.clone()).unwrap())
     }
 
     #[cfg(target_os = "macos")]
@@ -513,6 +526,115 @@ mod tests {
         said_sums(&serde_json::from_value(all).unwrap())
     }
 
+    /// A frozen answer with other values. A metric that is null is missing, and so is a value of it.
+    fn changed(from: &Json) -> Devices {
+        let text = match from["answer"].as_str().unwrap() {
+            "devices" => DEVICES,
+            _ => HARD,
+        };
+        let mut all: Json = serde_json::from_str(text).unwrap();
+        for (path, change) in from["change"].as_object().unwrap() {
+            let (place, name) = path.rsplit_once('/').unwrap();
+            let place = all.pointer_mut(place).unwrap();
+            let is_metric = path.contains("/metrics/");
+            match change.as_object() {
+                Some(values) => {
+                    if !place[name].is_object() {
+                        place[name] = json!({});
+                    }
+                    let own = place[name].as_object_mut().unwrap();
+                    own.extend(values.clone());
+                    own.retain(|_, value| !is_metric || !value.is_null());
+                }
+                None if is_metric && change.is_null() => {
+                    place.as_object_mut().unwrap().remove(name);
+                }
+                None => place[name] = change.clone(),
+            }
+        }
+        serde_json::from_value(all).unwrap()
+    }
+
+    fn said_field(field: &Field) -> String {
+        let mut text = format!("{} {} {}", field.label, field.value, field.unit);
+        text.truncate(text.trim_end().len());
+        text += if field.is_estimated { " est." } else { "" };
+        if let Some(bar) = field.bar {
+            text += &format!(" [{}]", bar.min(100.0).round());
+        }
+        if !field.note.is_empty() {
+            text += &format!(", {}", field.note);
+        }
+        text + if field.is_high { "!" } else { "" }
+    }
+
+    /// The page has fan and "Up" in the same place.
+    fn said_foot(card: &Card) -> Vec<String> {
+        let mark =
+            |(text, is_high): &(String, bool)| text.clone() + if *is_high { "!" } else { "" };
+        let fan = card.fan.as_ref().map(said_field);
+        let up = card.up.as_ref().map(|up| format!("Up {up}"));
+        let all = [fan, up].into_iter().flatten();
+        all.chain(card.foot.iter().map(mark)).collect()
+    }
+
+    fn card_of(from: &Json) -> Json {
+        let all = changed(from);
+        let fleet = fleet(&all);
+        let card = &fleet.machines[from["machine"].as_u64().unwrap() as usize].card;
+        let [cpu, gpu, ram, fifth] = &card.bars;
+        let numbers = [cpu, gpu, &card.heat, ram, fifth, &card.power].map(said_field);
+        let cost = said_field(&card.cost).replace("Cost ", "");
+        let parts: Vec<_> = card.parts.iter().map(said_field).collect();
+        json!({
+            "hardware": card.hardware.join(", "),
+            "numbers": numbers,
+            "cost": cost.trim_start_matches(DASH),
+            // That of a silent machine has times, and the rule "foot" has those.
+            "foot": if card.is_silent { vec![] } else { said_foot(card) },
+            "parts": parts,
+            "problem": card.problem,
+        })
+    }
+
+    fn totals_of(from: &Json) -> Json {
+        let say = |sum: &Sum| {
+            let number = format!("{} {}", sum.value, sum.unit);
+            let text = format!("{} | {} | {}", number.trim_end(), sum.below, sum.missing);
+            text.trim_end().to_string()
+        };
+        let said: Vec<_> = fleet(&changed(from)).totals.iter().map(say).collect();
+        json!(said)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn foot_of(from: &Json) -> Json {
+        let mut all: Devices = serde_json::from_str(HARD).unwrap();
+        all.now_ms = local(&from["now"]);
+        let time = |of: &Json| (!of.is_null()).then(|| local(of));
+        let device = &mut all.devices[0];
+        device.state = from["state"].as_str().unwrap().to_string().into();
+        device.last_seen_ms = time(&from["seen"]);
+        let form = from["form"].as_str();
+        device.facts.form_factor = form.map(|form| api::Fact {
+            value: form.into(),
+            source: "windows_power".into(),
+        });
+        if from["readings"] == false {
+            device.metrics.clear();
+        }
+        let alert = from.get("alert").map(|since| api::Alert {
+            kind: "offline".into(),
+            device: device.id.clone(),
+            since_ms: time(since),
+        });
+        all.alerts = alert.into_iter().collect();
+        let fleet = fleet(&all);
+        let mut said = vec![json!(said_foot(&fleet.machines[0].card))];
+        said.extend(fleet.alerts.iter().map(|alert| json!(alert.since)));
+        json!(said)
+    }
+
     #[test]
     fn the_terminal_says_what_the_page_says() {
         let cases: Vec<Case> = serde_json::from_str(CASES).unwrap();
@@ -548,6 +670,19 @@ mod tests {
                 "alerts" => alerts_of(&from),
                 "sums" => sums_of(&from),
                 "answer" => answer(&from),
+                "energy" => {
+                    let (value, unit) = words::energy(from.as_f64().unwrap());
+                    json!(format!("{value} {unit}"))
+                }
+                "month" => json!(words::a_month(cost(&from["watts"], &from["cents"]))),
+                "installed" => json!(words::installed(from.as_f64().unwrap())),
+                "reason" => json!(words::reason(from.as_str())),
+                "card" => card_of(&from),
+                "totals" => totals_of(&from),
+                #[cfg(target_os = "macos")]
+                "foot" => foot_of(&from),
+                #[cfg(not(target_os = "macos"))]
+                "foot" => out.clone(),
                 _ => panic!("nobody here knows the rule \"{rule}\""),
             };
             if said != out {

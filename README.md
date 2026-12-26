@@ -206,6 +206,7 @@ The hub is the same program in another role. It runs on one computer and keeps t
 | `t3th3r hub price 0.20 [--from 2026-01-01]` | Sets your price of electricity in dollars, from this date on or from today on. See [What it costs](#what-it-costs). |
 | `t3th3r hub price` | Prints all prices and says which one counts today |
 | `t3th3r status --line` | Prints the state of all machines in one line, on the computer with the hub. See [In the terminal](#in-the-terminal), also for its options. |
+| `t3th3r watch` | Shows all machines live in the terminal, only on a Mac so far and on the computer with the hub. `q` ends it. See [Watch live](#watch-live). |
 | `t3th3r hub uninstall` | Stops the hub and deletes its job and its program |
 
 `hub pair`, `hub revoke` and `hub price` also work while the hub is running.
@@ -424,7 +425,7 @@ The same browser can read the past of one machine at `http://127.0.0.1:7433/t3th
 
 ### In the terminal
 
-On the computer with the hub, also over SSH, `t3th3r status --line` prints the state of all machines in one line. It needs no code and changes nothing.
+On the computer with the hub, also over SSH, `t3th3r status --line` prints the state of all machines in one line, and [`t3th3r watch`](#watch-live) shows them live. Both need no code and change nothing.
 
 ```
 ● 3 of 3 │ Studio GPU 72% CPU 41% │ Desk GPU 96% CPU 34% │ Laptop GPU  9% CPU 17% │ 358 W est.
@@ -434,7 +435,7 @@ On the computer with the hub, also over SSH, `t3th3r status --line` prints the s
 | --- | --- |
 | `--line 2` | Prints two lines: the sums, then the machines. Only an error is one line. |
 | `--machine NAME` | Shows only this machine. If another one has an alert, `▲ 1 alert` stands before it. With `--line 2` only the second line is about it. |
-| `--width N` | The room for the line, at least 12. Without it the line takes `COLUMNS` minus 4 if that is set for programs, and otherwise 100. In a narrow window add `--width $COLUMNS`. |
+| `--width N` | The room for the line, at least 12. Without it the line takes `COLUMNS` minus 4 if that is set for programs. Otherwise it takes the whole width of the terminal on a Mac, and 100 in a pipe and on Windows. |
 | `--tmux` | Writes the colors for tmux. |
 
 - **The line takes the longest text that fits.** With more room it has small bars, RAM and cost. With less these leave first, then the machines, then the sums. An alert, or a machine that is away, always stays: `▲ Studio RAM 93%`, `○ Laptop offline`.
@@ -450,13 +451,37 @@ After `hub install` you can add this line to `~/.zshrc`. Then `t3th3r` is enough
 alias t3th3r="\"$HOME/Library/Application Support/T3TH3R/bin/t3th3r-hub\""
 ```
 
-A second line gives a short word for the state of all machines, as wide as the window. That helps on a phone, where you then only type `fleet`:
+A second line gives a short word for the state of all machines. That helps on a phone, where you then only type `fleet`:
 
 ```sh
-alias fleet='t3th3r status --line --width $COLUMNS'
+alias fleet='t3th3r status --line'
 ```
 
 **The name `t3th3r` is the installed program, so it cannot install a newer one.** For that, still use the one that you built: `target/release/t3th3r hub install`. A script does not know the short names. It needs the full path.
+
+### Watch live
+
+`t3th3r watch` fills the terminal with all machines, and new numbers come once a second. The short name `t3th3r` comes from the line for `~/.zshrc` in [In the terminal](#in-the-terminal). The view runs on the computer with the hub, so far only on a Mac. Over SSH you see the same, also on a phone.
+
+- **At the top** are the state of the hub, the first alert, what today has cost and, from 18 rows on, the sums of all machines.
+- **Each machine has** bars for CPU, GPU, RAM and VRAM. A Mac has its swap in place of the VRAM, and a PC without a graphics card its page file. With enough room, heat, power, cost, fan and the time since its start stand beside them.
+- **The numbers and words are those of [the page](#the-page).** Orange is something to look at.
+- **Gray numbers are old.** If the hub is silent for 5 seconds, all of them turn gray, and only an alert stays orange. After a minute they are gone, and the view says what to do. When the hub is back, it goes on by itself.
+
+| Key | What it does |
+| --- | --- |
+| `q` | Ends it, like Ctrl+C |
+| `m` | Shows one machine with all that there is room for, such as the parts of its watts. Then the next one, and after the last one all again. |
+| `?` | Explains the signs, colors and words. `?` or Esc closes it. |
+| `↑` `↓` | Scroll the explanation, or a list of machines that has no room |
+
+The last row has only the keys that do something at the moment.
+
+**It fits into each window from 38 columns and 12 rows on.** With less room the machines get smaller, down to one line for each. If even that is too much, those with an alert stay and the arrows scroll the others. 80 columns and 24 rows show three machines with all their bars. On a phone, 45 columns are enough for that.
+
+**Not there yet:** the graphs of the last 5 minutes and the programs. Only the page says where a number comes from and how old it is. It also has all the other readings, such as the heat of a second GPU.
+
+It takes the 16 million colors only from a terminal that sets `COLORTERM`. SSH does not send that, so there it has 256. With [`NO_COLOR`](https://no-color.org) it has only bold and reversed letters. It writes no file. At its end the terminal is as before. `kill -9` leaves it broken: then type `reset`, or open a new window. A script gets an error and the exit code 2, because it needs a terminal. For a script there is [`t3th3r status --line`](#in-the-terminal).
 
 ### In tmux and Claude Code
 
@@ -830,7 +855,7 @@ A Rust test compares `docs/openapi.json` with the code. After a change of the in
 UPDATE_OPENAPI=1 cargo test --offline --locked -p t3th3r-hub --lib openapi
 ```
 
-**The page and the terminal say the same,** but one is TypeScript and the other is Rust. `crates/proto/tests/fixtures/shown.json` has the cases, and a test of each side reads them. If you change such a text or number, change both sides and this file.
+**The page and the terminal say the same,** but one is TypeScript and the other is Rust. `crates/proto/tests/fixtures/shown.json` has the cases, and a test of each side reads them. If you change such a text or number, change both sides and this file. The files `watch-*.txt` in `crates/agent/tests/fixtures` have whole screens of `watch`. After a change on purpose, the failing test prints the new ones.
 
 CI also checks the license and the source of every Rust dependency against [deny.toml](deny.toml), and `check_npm_licenses.py` does the same for every npm package in the lock files. It also compares the licenses there with those of the installed packages. Those are only tools for the build and the tests. The page itself has code of two of them, Svelte and its helper `esm-env`. Both have the MIT license, and `page.js` begins with the two texts.
 
@@ -864,7 +889,7 @@ On Windows, run `py -3.12 -B scripts/capture_m1_accuracy.py --gpu-temperature` s
 
 ## What’s next
 
-M1, the agent for one machine, is finished, and work on M2, a hub with one dashboard for several machines, has started. The agent can already run in the background. It prints snapshot format 2 and can send it to a hub. The types of that format are in `crates/proto`. The hub is in `crates/hub`. It can pair machines, store what they send, and give the newest readings, the programs that use the most, alerts, the energy of today, the price of electricity and the history to a paired browser as JSON. Its page shows the newest readings of each machine, their last 5 minutes as a graph, the sums with their cost, the alerts, the programs that use the most, and where each reading comes from and how old it is. A terminal shows the state [in one line](#in-the-terminal), also [in tmux and Claude Code](#in-tmux-and-claude-code). Next comes a live view there.
+M1, the agent for one machine, is finished, and work on M2, a hub with one dashboard for several machines, has started. The agent can already run in the background. It prints snapshot format 2 and can send it to a hub. The types of that format are in `crates/proto`. The hub is in `crates/hub`. It can pair machines, store what they send, and give the newest readings, the programs that use the most, alerts, the energy of today, the price of electricity and the history to a paired browser as JSON. Its page shows the newest readings of each machine, their last 5 minutes as a graph, the sums with their cost, the alerts, the programs that use the most, and where each reading comes from and how old it is. A terminal shows the state [in one line](#in-the-terminal), also [in tmux and Claude Code](#in-tmux-and-claude-code), and [all machines live](#watch-live). Next come the graphs of the last 5 minutes and the programs there.
 
 Linux collectors and adapters for oMLX, LM Studio, llama.cpp, Ollama and vLLM follow. Other planned work includes optional local inference routing, vendor API spending and estimates of the electricity cost per million tokens where measured power and throughput are available. The standalone agent has no provider or account integration. Planned subscription readings would use documented Claude Code and Codex interfaces. A versioned API for optional consumers is planned for M5.
 
