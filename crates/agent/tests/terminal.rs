@@ -377,8 +377,40 @@ fn a_picture_for_the_old_window_leaves_nothing() {
     screen.resize((45, 24));
     screen.read(b" rest\x1b[1;44Houtside\x1b[?2026l");
     assert!(!has("rest")(&screen) && !has("outside")(&screen));
-    screen.read(b"\x1b[?2026h\x1b[0m\x1b[2J\x1b[1;1Hnew\x1b[?2026l");
+    screen.read(whole((45, 24), "new").as_bytes());
     assert_eq!(screen.line(0).trim_end(), "new");
+}
+
+/// The program looks at the size for each picture, and hears later that somebody has changed it. Then it draws
+/// everything a second time, and by then the window can have another size again.
+#[test]
+fn a_whole_picture_for_the_old_window_is_not_the_new_one() {
+    for (old, new) in [(WIDE, (45, 24)), ((45, 24), WIDE)] {
+        let mut screen = Screen::new(old, true);
+        screen.resize(new);
+        screen.read(whole(old, "old").as_bytes());
+        assert!(has(UNKNOWN)(&screen), "{old:?} is not {new:?}");
+        screen.read(whole(new, "new").as_bytes());
+        assert!(!has(UNKNOWN)(&screen) && !has("old")(&screen));
+        assert_eq!(screen.line(0).trim_end(), "new");
+    }
+}
+
+/// A picture that wipes the window and has a letter for each cell, as the program sends it.
+fn whole((columns, rows): (usize, usize), text: &str) -> String {
+    let lines = (1..=rows).map(|y| format!("\u{1b}[{y};1H{text:columns$}"));
+    let lines: String = lines.collect();
+    format!("\u{1b}[?2026h\u{1b}[0m\u{1b}[2J{lines}\u{1b}[0m\u{1b}[?2026l")
+}
+
+/// Only a change of the window makes a letter outside of it possible.
+#[test]
+#[should_panic(expected = "nobody knows where")]
+fn a_letter_outside_of_the_window_is_a_fault() {
+    let mut screen = Screen::new((45, 24), true);
+    screen.resize((45, 24));
+    screen.read(whole((45, 24), "new").as_bytes());
+    screen.read(b"\x1b[1;45Hab");
 }
 
 /// After a stop that nobody can catch, something else can stand on the screen.
