@@ -585,9 +585,20 @@ The log has the same size and times as [the log of the agent](#the-log). It hold
 
 ### Check a run of 24 hours
 
-This script reads the database of the hub and says whether your machines were measured for 24 hours without a gap. It needs Python 3.12 or later, is part of the source checkout and runs on the computer with the hub. **So far it has passed only tests with invented data and short trials on one Mac.**
+This script reads the database of the hub and says whether your machines were measured for 24 hours without a gap. It needs Python 3.12 or later, is part of the source checkout and runs on the computer with the hub.
 
-First write a file, for example `run.json`, with the time when the run begins and the names that the hub gave to the machines. All of them must already send at that time.
+**Result in December 2026: three machines passed it together, so the check of M2 is done.** Two Macs and a Windows PC sent to one hub over Tailscale from 26 to 27 December, in one piece and without a pause.
+
+| | Mac with M4 | Mac with M1 | Windows PC |
+| --- | --- | --- | --- |
+| Seconds awake with a sample | 100.00% | 100.00% | 99.99% |
+| Samples with CPU usage | 100.00% | 99.99% | 99.99% |
+| Longest time awake between two samples | 1.1 s | 1.1 s | 1.7 s |
+| Restarts and missing sample numbers | 0 | 0 | 0 |
+
+The Mac with M1 was asleep when the hours began. Its agent measured that sleep as 6 min 44 s, and the log of macOS says 6 min 47 s. **The PC did not sleep, and no computer restarted,** so this run shows neither. It is a small sample: three machines, one day and one network.
+
+To check your own machines, first write a file, for example `run.json`, with the time when the run begins and the names that the hub gave to the machines. All of them must already send at that time.
 
 ```json
 {"began": "2026-01-31T08:00:00Z", "machines": ["A Mac", "A PC"]}
@@ -894,7 +905,7 @@ On Windows, run `py -3.12 -B scripts/capture_m1_accuracy.py --gpu-temperature` s
 
 ## What’s next
 
-M1, the agent for one machine, is finished, and work on M2, a hub with one dashboard for several machines, has started. The agent can already run in the background. It prints snapshot format 2 and can send it to a hub. The types of that format are in `crates/proto`. The hub is in `crates/hub`. It can pair machines, store what they send, and give the newest readings, the programs that use the most, alerts, the energy of today, the price of electricity and the history to a paired browser as JSON. Its page shows the newest readings of each machine, their last 5 minutes as a graph, the sums with their cost, the alerts, the programs that use the most, and where each reading comes from and how old it is. A terminal shows the state [in one line](#in-the-terminal), also [in tmux and Claude Code](#in-tmux-and-claude-code), and [all machines live](#watch-live) with the same graphs and programs.
+M1, the agent for one machine, is finished, and M2, a hub with one dashboard for several machines, has passed [its check of 24 hours](#check-a-run-of-24-hours). The agent can already run in the background. It prints snapshot format 2 and can send it to a hub. The types of that format are in `crates/proto`. The hub is in `crates/hub`. It can pair machines, store what they send, and give the newest readings, the programs that use the most, alerts, the energy of today, the price of electricity and the history to a paired browser as JSON. Its page shows the newest readings of each machine, their last 5 minutes as a graph, the sums with their cost, the alerts, the programs that use the most, and where each reading comes from and how old it is. A terminal shows the state [in one line](#in-the-terminal), also [in tmux and Claude Code](#in-tmux-and-claude-code), and [all machines live](#watch-live) with the same graphs and programs.
 
 Linux collectors and adapters for oMLX, LM Studio, llama.cpp, Ollama and vLLM follow. Other planned work includes optional local inference routing, vendor API spending and estimates of the electricity cost per million tokens where measured power and throughput are available. The standalone agent has no provider or account integration. Planned subscription readings would use documented Claude Code and Codex interfaces. A versioned API for optional consumers is planned for M5.
 
