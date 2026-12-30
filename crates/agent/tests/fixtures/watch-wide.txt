@@ -28,7 +28,7 @@ What `watch` shows of invented machines, without the colors.
 |│ Program                  Machine               ▼ CPU                  Memory ││ Desk                                 │|
 |│ ▶ model-server           Desk     ███▏           23%  ████            9.7 GB ││ CPU  ███▋▒░░░░░░░░░░      23% of 35% │|
 |│ model-server             Studio   ██▊            21%  ██████▋        24.6 GB ││ RAM  ████▌▒▒▒▒░░░░░░  9.7 of 19.4 GB │|
-|│ python3                  Studio   █▏              9%  ▎               1.1 GB ││ Dark part: everything else in use.   │|
+|│ python3                  Studio   █▏              9%  ▎               1.1 GB ││ Middle part: everything else in use. │|
 |│ Example Browser          Laptop   █▏              8%  ██▋             3.2 GB ││ Average of 5 s, read 3 s ago.        │|
 |│ Example Browser          Studio   ▋               5%  █▏              4.1 GB ││ GPU and VRAM are not measured per    │|
 |│ Example Game             Desk     ▋               4%  █               2.6 GB ││ program.                             │|
@@ -100,7 +100,7 @@ What `watch` shows of invented machines, without the colors.
 |│ Program                  Machine               ▼ CPU                  Memory ││ Studio                               │|
 |│ model-server             Desk     ███▏           23%  ████            9.7 GB ││ CPU  ███▎▒▒░░░░░░░░░      21% of 40% │|
 |│ ▶ model-server           Studio   ██▊            21%  ██████▋        24.6 GB ││ RAM  ███████▋░░░░░░░         24.6 GB │|
-|│ python3                  Studio   █▏              9%  ▎               1.1 GB ││ Dark part of the CPU: everything     │|
+|│ python3                  Studio   █▏              9%  ▎               1.1 GB ││ Middle part of the CPU: everything   │|
 |│ Example Browser          Laptop   █▏              8%  ██▋             3.2 GB ││ else in use.                         │|
 |│ Example Browser          Studio   ▋               5%  █▏              4.1 GB ││ Average of 5 s, read 3 s ago.        │|
 |│ Example Game             Desk     ▋               4%  █               2.6 GB ││ Memory includes what is compressed   │|
@@ -145,7 +145,7 @@ What `watch` shows of invented machines, without the colors.
 |│ Program                                   ▼ CPU                       Memory ││ Desk                                 │|
 |│ ▶ model-server          ████▎               23%  █████▌               9.7 GB ││ CPU  ███▋▒░░░░░░░░░░      23% of 35% │|
 |│ Example Game            ▊                    4%  █▌                   2.6 GB ││ RAM  ████▌▒▒▒▒░░░░░░  9.7 of 19.4 GB │|
-|│ Example Browser         ▌                    2%  █▎                   2.2 GB ││ Dark part: everything else in use.   │|
+|│ Example Browser         ▌                    2%  █▎                   2.2 GB ││ Middle part: everything else in use. │|
 |│ Windows services        ▎                    1%  ▌                    0.9 GB ││ Average of 5 s, read 3 s ago.        │|
 |│ Example Photos          ▏                   <1%  ▊                    1.4 GB ││ GPU and VRAM are not measured per    │|
 |│ Example Launcher        ▏                   <1%  ▋                    1.1 GB ││ program.                             │|
@@ -195,7 +195,7 @@ What `watch` shows of invented machines, without the colors.
 |│ Program                  Machine               ▼ CPU                  Memory ││ Desk                                 │|
 |│ ▶ model-server           Desk     ███▏           23%  ████            9.7 GB ││ CPU  ███▋▒░░░░░░░░░░      23% of 35% │|
 |│ model-server             Studio   ██▊            21%  ██████▋        24.6 GB ││ RAM  ████▌▒▒▒▒░░░░░░  9.7 of 19.4 GB │|
-|│ python3                  Studio   █▏              9%  ▎               1.1 GB ││ Dark part: everything else in use.   │|
+|│ python3                  Studio   █▏              9%  ▎               1.1 GB ││ Middle part: everything else in use. │|
 |│ Example Browser          Laptop   █▏              8%  ██▋             3.2 GB ││ Average of 5 s, read 3 s ago.        │|
 |│ Example Browser          Studio   ▋               5%  █▏              4.1 GB ││ GPU and VRAM are not measured per    │|
 |│ Example Game             Desk     ▋               4%  █               2.6 GB ││ program.                             │|

@@ -5,10 +5,10 @@
   import { isSheet, note } from './note.svelte.ts';
 
   /** `name` stands behind the title. `news` is what can change while the note is open. `isOld`: these are values from
-   * before a silence. `isLarge`: this needs more room than there is under a value. */
-  let { title, name = null, news, isOld, isLarge = false, children }: {
+   * before a silence. `isLarge`: this needs more room than there is under a value. `more` stands beside the title. */
+  let { title, name = null, news, isOld, isLarge = false, more, children }: {
     title: string; name?: Names | null; news: unknown; isOld: boolean; isLarge?: boolean;
-    children: Snippet<[() => void]>;
+    more: Snippet; children: Snippet<[() => void]>;
   } = $props();
 
   /** What stays free at the edges of the window. */
@@ -21,15 +21,13 @@
   let hasSheet = $state(isSheet());
   let value = from.getBoundingClientRect();
   const page = document.documentElement;
-  /** On the page, so that the box moves with its value. */
+  /** On the page, so that the box moves with its value. The list of the themes stays where it is in the window. */
   let left = $state(0);
   let top = $state(0);
   let box: HTMLDialogElement;
   let inner: HTMLElement;
   /** Whether the last press began outside. A text that somebody selects can end there. */
   let isOutside = false;
-  /** Whether a key came after the last press. Only then the button gets a frame with the focus. */
-  let hasKey = false;
 
   /** Under the value, above it or beside it, wherever there is room. Only a window without any gets the box on the
    * value, which stands in the note too. */
@@ -50,7 +48,9 @@
         else if (value.left - GAP - width >= EDGE) x = value.left - GAP - width;
       }
     }
-    [left, top] = [x + scrollX, y + scrollY];
+    if (kind !== 'theme') [left, top] = [x + scrollX, y + scrollY];
+    // From the menu it opens in the place of the menu, and otherwise at the lower right, so that the machines are visible.
+    else [left, top] = from.matches('.mode') ? [x, y] : [rightmost + EDGE, Math.max(EDGE, lowest)];
   }
 
   onMount(() => {
@@ -59,7 +59,8 @@
       // That gave the focus to the first button, and WebKit draws a frame around it also after a tap.
       box.focus();
       const hidden = value.bottom + GAP - box.getBoundingClientRect().top;
-      if (isLarge || hidden <= 0) return;
+      // The list of the themes has its own place on the page.
+      if (isLarge || kind === 'theme' || hidden <= 0) return;
       // The value stays visible above the sheet, if the page is long enough for that.
       const before = scrollY;
       scrollBy(0, Math.min(hidden, value.top - GAP));
@@ -91,14 +92,11 @@
     note.close();
     // Nothing behind an open sheet can take the focus.
     flushSync();
-    // WebKit would draw the frame also after a tap. TypeScript does not know the second one yet.
-    const how = { preventScroll: true, focusVisible: hasKey };
     // An event can have taken the button away.
-    if (wasHeld && isFree) (from.isConnected ? from : document.querySelector<HTMLElement>('.state'))?.focus(how);
+    if (wasHeld && isFree) (from.isConnected ? from : document.querySelector<HTMLElement>('.state'))?.focus(note.how);
   }
 
   function onpointerdown({ target }: PointerEvent) {
-    hasKey = false;
     const isInside = inner.contains(target as Node);
     // Somebody can select a text here and then leave with the mouse.
     if (isInside && !isHeld()) note.hold(kind, device, from);
@@ -114,14 +112,14 @@
 <svelte:window
   {onpointerdown} {onfocusin}
   onclick={() => { if (isOutside) close(); }}
-  onkeydown={({ key }) => { hasKey = true; if (key === 'Escape') close(); }}
+  onkeydown={({ key }) => { if (key === 'Escape') close(); }}
   onresize={() => { if (isLarge) hasSheet = isSheet(); else if (!isModal) close(); }}
 />
 
 <!-- A sheet covers the page. A box beside a value lets it live. -->
 <dialog
   bind:this={box} tabindex="-1" aria-labelledby={isLarge && kind !== 'keys' ? 'note panel' : 'note'} onclose={close}
-  class={['note', hasSheet && 'sheet', isLarge && 'large', isOld && 'old']}
+  class={['note', hasSheet && 'sheet', isLarge && 'large', isOld && 'old', kind === 'theme' && 'choose']}
   style:left={isModal ? null : `${left}px`}
   style:top={isModal ? null : `${top}px`}
   style:max-height={isModal ? null : `${page.clientHeight - 2 * EDGE}px`}
@@ -130,6 +128,7 @@
   <div class="in" bind:this={inner}>
     <header>
       <h2 id="note" title={name && name.text + name.number}>{title}{#if name}{', '}<Name {name} />{/if}</h2>
+      {@render more()}
       <button class="cross" onclick={close} aria-label="Close">
         <svg width="18" height="18" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 3l10 10M13 3 3 13" /></svg>
       </button>

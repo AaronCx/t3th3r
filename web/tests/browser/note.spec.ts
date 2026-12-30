@@ -170,10 +170,15 @@ test('the views that are not there yet are visible and disabled', async ({ page,
   await show(page, hub, three());
   await views(page).click();
   const soon = 'Not there yet: needs your model servers';
-  await expect(note(page).locator('.row')).toHaveText(
-    ['Fleet Monitor All machines, now', `Models ${soon}`, `Benchmark ${soon}`, `Race ${soon}`], LINE);
+  await expect(note(page).locator('.row')).toHaveText([
+    'Fleet Monitor All machines, now', 'Color theme T3TH3R', `Models ${soon}`, `Benchmark ${soon}`, `Race ${soon}`,
+  ], LINE);
   const names = ['Models', 'Benchmark', 'Race'];
   for (const name of names) await expect(note(page).getByRole('button', { name })).toBeDisabled();
+  // Each view has the color of its dot in the button.
+  const colors = (place: string) =>
+    page.locator(place).evaluateAll((all) => all.map((one) => getComputedStyle(one).color));
+  expect(await colors('.note .dot:not(.hues)')).toEqual(await colors('.mode i'));
   await note(page).getByRole('button', { name: 'Fleet Monitor' }).click();
   await expect(note(page)).toHaveCount(0);
   await expect(views(page)).toBeFocused();

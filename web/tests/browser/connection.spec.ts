@@ -286,7 +286,7 @@ test.describe('an update of the hub', () => {
         await seconds(page, 3);
       }
       await expect.poll(() => seen.loads).toBe(index + 2);
-      await expect(page.locator('script')).toHaveAttribute('src', `/page.js?v=${version}`);
+      await expect(page.locator('script[type=module]')).toHaveAttribute('src', `/page.js?v=${version}`);
       await expect(chip(page)).toContainText('Live');
     }
     for (let round = 0; round < 3; round += 1) {

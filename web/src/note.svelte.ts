@@ -3,8 +3,8 @@ import type { Place } from './source.ts';
 import type { Behind } from './totals.ts';
 
 /** `machine` and `program` have the details of one, a `Place` is a value on a card, `size` explains the memory of the
- * programs, and `keys` the whole page. */
-export type Kind = Behind | Place | 'machine' | 'program' | 'size' | 'alerts' | 'views' | 'hub' | 'keys';
+ * programs, `keys` the whole page, and `theme` is the list of the colors. */
+export type Kind = Behind | Place | 'machine' | 'program' | 'size' | 'alerts' | 'views' | 'hub' | 'keys' | 'theme';
 
 export interface Open {
   kind: Kind;
@@ -30,6 +30,8 @@ class Note {
   open: Open | null = $state.raw(null);
   /** When the last one closed, by the own clock. */
   closed = 0;
+  /** Whether a key came after the last press. */
+  hasKey = false;
   #timer: ReturnType<typeof setTimeout> | undefined;
   /** The button that the mouse has come to. */
   #over: HTMLElement | null = null;
@@ -55,6 +57,12 @@ class Note {
     if (isSheet() || this.open?.isHeld) return;
     this.stay();
     this.#timer = setTimeout(() => { this.open = { kind, device, from, isHeld: false, isModal: false }; }, WAIT_MS);
+  }
+
+  /** How something gets the focus: with a frame only after a key. WebKit would draw it also after a tap. TypeScript
+   * does not know the second one yet. */
+  get how() {
+    return { preventScroll: true, focusVisible: this.hasKey };
   }
 
   /** After each movement on the page. */

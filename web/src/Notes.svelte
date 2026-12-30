@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { tick } from 'svelte';
   import { type About, alertsTitle } from './about.ts';
   import DetailsOf from './Details.svelte';
   import type { Details } from './details.ts';
@@ -8,26 +9,40 @@
   import type { Lines } from './lines.ts';
   import Name from './Name.svelte';
   import Note from './Note.svelte';
-  import { isLarge, type Open } from './note.svelte.ts';
+  import { isLarge, note, type Open } from './note.svelte.ts';
   import { DASH } from './numbers.ts';
   import Parts from './Parts.svelte';
+  import { schemeName } from './schemes.ts';
   import Sign from './Sign.svelte';
+  import Themes from './Themes.svelte';
   import type { AlertLine } from './totals.ts';
   import { NOT_YET, SILENT } from './words.ts';
 
-  /** `about` is for a number, and `alerts` is null if nobody knows them. `time` is the one of the graphs. */
-  let { open, chip, connection, about, details, program, alerts, isOld, lines, time, actions, onshow }: {
+  /** `about` is for a number, and `alerts` is null if nobody knows them. `time` is the one of the graphs.
+   * `isForced`: the system has its own colors. */
+  let { open, chip, connection, about, details, program, alerts, isOld, lines, time, actions, onshow, isForced, scheme,
+    onscheme }: {
     open: Open; chip: string; connection: string; about: About | null; details: Details | null;
     program: OneProgram | null; alerts: AlertLine[] | null; isOld: boolean; lines: Lines; time: number;
-    actions: Action[]; onshow: (device: string) => void;
+    actions: Action[]; onshow: (device: string) => void; isForced: boolean; scheme: string;
+    onscheme: (scheme: string) => void;
   } = $props();
 
   const VIEWS = ['Fleet Monitor', 'Models', 'Benchmark', 'Race'];
   const title = $derived(about?.title ?? {
-    hub: chip, views: 'Views', machine: 'Details', program: 'Details', size: 'Memory of a program',
-    keys: 'Keys, signs and words',
+    hub: chip, views: isForced ? 'Views' : 'Views and colors', theme: 'Color theme', machine: 'Details',
+    program: 'Details', size: 'Memory of a program', keys: 'Keys, signs and words',
     alerts: alertsTitle(alerts?.length ?? 0, alerts !== null),
   }[open.kind as 'hub']);
+
+  /** The theme from before the list of them opened. The list says which one. */
+  let before = $state.raw('');
+  /** The button goes away then, and the focus must not go with it. */
+  async function onback() {
+    onscheme(before);
+    await tick();
+    document.querySelector<HTMLElement>('.theme[aria-pressed="true"]')?.focus(note.how);
+  }
 </script>
 
 {#key open.from}{#key open.kind}
@@ -35,6 +50,11 @@
     {title} name={about?.name} news={[alerts, about, details]} isLarge={isLarge(open.kind)}
     isOld={isOld || !!(about ?? details)?.isDimmed}
   >
+    {#snippet more()}
+      {#if open.kind === 'theme' && scheme !== before}
+        <button class="undo" onclick={onback}>Back to {schemeName(before)}</button>
+      {/if}
+    {/snippet}
     {#snippet children(close)}
       {#if details}
         <DetailsOf {details} {program} {lines} {time} {isOld} />
@@ -84,8 +104,19 @@
                 <span><span class="name">{name}</span><i>{index > 0 ? NOT_YET : 'All machines, now'}</i></span>
               </button>
             </li>
+            {#if index === 0 && !isForced}
+              <li>
+                <button class="row to" onclick={() => note.hold('theme', null, open.from)}>
+                  <span class="dot hues"></span>
+                  <span><span class="name">Color theme</span><i>{schemeName(scheme)}</i></span>
+                  <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3l5 5-5 5" /></svg>
+                </button>
+              </li>
+            {/if}
           {/each}
         </ul>
+      {:else if open.kind === 'theme'}
+        <Themes {scheme} bind:before {onscheme} {close} />
       {:else if open.kind === 'keys'}
         <Explain {actions} />
       {:else if open.kind === 'size'}

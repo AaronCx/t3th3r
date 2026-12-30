@@ -44,7 +44,7 @@
 
   /** What the open note says. Null if it is about something else than a number. */
   function noteOf({ kind, device }: Open, all: Devices, now: number, isKnown: boolean) {
-    if (['alerts', 'views', 'hub', 'size', 'keys'].includes(kind)) return null;
+    if (['alerts', 'views', 'hub', 'size', 'keys', 'theme'].includes(kind)) return null;
     if (device === null) return about(kind as Behind, all, now, isKnown);
     const one = all.devices.find(({ id }) => id === device);
     if (!one) return gone('The hub does not have this machine any more.');
@@ -136,6 +136,11 @@
 
   const store = () => localStorage;
   let settings = $state.raw(load(store));
+  /** Somebody can have chosen own colors for all pages. A theme would change nothing then. */
+  const system = matchMedia('(forced-colors: active)');
+  let isForced = $state(system.matches);
+  system.onchange = () => { isForced = system.matches; };
+  $effect.pre(() => { document.documentElement.className = isForced ? '' : settings.scheme; });
   const hasGraphs = $derived(!isPairing && !!shown?.cards.length);
 
   /** Another page of this browser can have changed them. */
@@ -191,6 +196,11 @@
       const about = 'How many columns the cards have';
       all.push({ key, text: 'Columns', next: `show ${next}`, about, run: () => change({ columns: next }) });
     }
+    if (!isForced) {
+      const about = 'Other colors for this page';
+      const run = (from: HTMLElement) => note.hold('theme', null, from);
+      all.push({ key: 't', text: 'Theme', next: 'choose other colors', about, run });
+    }
     all.push({
       key: '?', text: 'Explain', next: 'keys, signs and words', about: 'This explanation',
       run: (from) => note.hold('keys', null, from),
@@ -214,7 +224,8 @@
     }
     // The focus goes back to where it was, and never to a note that is not there any more.
     const { activeElement: active, body } = document;
-    const from = note.open?.from ?? (active === body ? document.querySelector('.keys [aria-haspopup]') : active);
+    const own = `.keys [aria-keyshortcuts="${key}"]`;
+    const from = note.open?.from ?? (active === body ? document.querySelector(own) : active);
     actions.find((one) => one.key === key)?.run(from as HTMLElement);
   }
 
@@ -265,8 +276,8 @@
   }
 
   open();
-  // A note goes away with the numbers that it explains.
-  $effect(() => { if (isPairing || !shown) note.close(); });
+  // A note goes away with the numbers that it explains, and the list of the themes when they change nothing any more.
+  $effect(() => { if (isPairing || !shown || (isForced && note.open?.kind === 'theme')) note.close(); });
   // "Try now" and "Go on here" go away with their state, and the focus must not go with them.
   $effect.pre(() => {
     const button = word && document.querySelector('.told :focus');
@@ -302,6 +313,7 @@
 <svelte:window
   onhashchange={open} onpageshow={({ persisted }) => { if (persisted) look(); }} {onkeydown} onstorage={read}
   onpointermove={note.moved}
+  onkeydowncapture={() => { note.hasKey = true; }} onpointerdowncapture={() => { note.hasKey = false; }}
   onresize={() => { room = roomNow(); }}
 />
 
@@ -355,8 +367,9 @@
   {#if note.open}
     <Notes
       open={note.open} chip={CHIPS[word]} connection={connection(word, hub.all?.now_ms ?? null, now)}
-      about={shown?.note ?? null} alerts={shown?.alerts ?? null} {...inDialog} {actions}
+      {isForced} about={shown?.note ?? null} alerts={shown?.alerts ?? null} {...inDialog} {actions}
       isOld={age === 'old'} {time} {onshow}
+      scheme={settings.scheme} onscheme={(scheme: string) => change({ scheme })}
     />
   {/if}
 {/if}

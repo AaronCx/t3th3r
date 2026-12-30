@@ -9,7 +9,7 @@
   // Only for somebody with a keyboard. There is something to go through if there is something to sort or to choose.
   const hasList = $derived(actions.some(({ key }) => key === 's' || key === 'm'));
   const others = $derived([
-    ['Tab', 'Go on to the next button. In Safari: Option+Tab'], ['Enter', 'Open what has the blue frame'],
+    ['Tab', 'Go on to the next button. In Safari: Option+Tab'], ['Enter', 'Open what has the frame'],
     ...hasList ? [['Arrows', 'Go through the programs and the tabs']] : [], ['Esc', 'Close a note'],
   ]);
   const STATES = [
@@ -45,12 +45,12 @@
     <legend><h3>Signs and colors</h3></legend>
     <dl>
       {#each STATES as [sign, word, about]}<dt><i><Sign name={sign} /></i>{word}</dt><dd>{about}</dd>{/each}
-      <dt class="high"><i><Sign name="look" /></i>orange</dt>
-      <dd>Something to look at. Orange frame: an alert</dd>
-      <dt class="hid"><i>23%</i>gray</dt><dd>An old number: its machine or the hub is silent</dd>
+      <dt class="high"><i><Sign name="look" /></i>alert</dt>
+      <dd>Something to look at. A frame in this color: an alert</dd>
+      <dt class="hid"><i>23%</i>pale</dt><dd>An old number: its machine or the hub is silent</dd>
       <dt><i>—</i>dash</dt><dd>No value, and never a 0</dd>
       <dt><i>est.</i>estimate</dt><dd>The real one can differ</dd>
-      <dt class="m cpu"><i><Bar percent={60} /></i>bar</dt><dd>Bright: this value. Dots: the rest</dd>
+      <dt class="m cpu"><i><Bar percent={60} /></i>bar</dt><dd>Full part: this value. Dots: the rest</dd>
       <dt class="m cpu">
         <i><svg width="32" height="14" aria-hidden="true"><path d="M0 9l4-4 4 3 4-5M20 8l4-5 4 6 4-4" /></svg></i>gap
       </dt>

@@ -17,7 +17,7 @@ const column = (page: Page, name: string) => page.getByRole('columnheader', { na
 const title = (page: Page) => opened(page).locator('legend');
 /** The buttons in the bar. On a phone there is no choice of the columns. */
 const inBar = (page: Page, ...all: RegExp[]) => expect(page.locator('.keys').getByRole('button'))
-  .toHaveText([...all, ...page.viewportSize()!.width < 814 ? [] : [/Columns/], /Explain/]);
+  .toHaveText([...all, ...page.viewportSize()!.width < 814 ? [] : [/Columns/], /Theme/, /Explain/]);
 const head = (page: Page, name: string) => cardOf(page, name).getByRole('heading').getByRole('button');
 /** What the details say about a program. */
 const values = (page: Page) => opened(page).locator('.gauge .value');
@@ -71,7 +71,7 @@ test('the table has the programs of all machines, and the details stand beside i
   // The CPU of the machine is the one of the same seconds.
   await expect(title(page)).toHaveText('model-server');
   await expect(values(page)).toHaveText(['62%', '5.2 of 16.0 GB'], LINE);
-  await expect(opened(page)).toContainText('Dark part: everything else in use. Average of 5 s, read 3 s ago. '
+  await expect(opened(page)).toContainText('Middle part: everything else in use. Average of 5 s, read 3 s ago. '
     + 'GPU and VRAM are not measured per program.');
   await expect(opened(page)).toContainText('Desk, power 186 W est.');
   await expect(opened(page).locator('.line')).toHaveText(
@@ -108,7 +108,7 @@ test('the CPU of the machine stands behind that of its program', async ({ page, 
   for (const [index, part] of [.62, .25].entries()) expect(widths[index]).toBeCloseTo(part, 1);
   await row(page, 'Example Browser', 'Studio').click();
   await expect(values(page)).toHaveText(['9% of 87%', '4.1 GB'], LINE);
-  await expect(opened(page)).toContainText('Dark part of the CPU: everything else in use.');
+  await expect(opened(page)).toContainText('Middle part of the CPU: everything else in use.');
   await expect(opened(page)).toContainText('Memory includes what is compressed or on the disk.');
   await expect(opened(page)).toContainText('Studio, power 18.5 W');
   await expect(opened(page).locator('.line').last()).toHaveText(/^Swap\s0 GB\smeasured/, LINE);
@@ -122,7 +122,7 @@ test('a program with more than the whole has one color and no whole', async ({ p
     await row(page, name).click();
     await expect(title(page)).toHaveText(name);
     await expect(values(page)).toHaveText([...texts]);
-    await expect(opened(page)).not.toContainText('Dark part');
+    await expect(opened(page)).not.toContainText('Middle part');
     const bar = opened(page).locator('.gauge.ram .bar');
     await expect(bar.locator('b')).toHaveCount(1);
     expect(await bar.evaluate((one) =>
@@ -232,7 +232,7 @@ test('one machine with a list and two without', async ({ page, hub }) => {
   await show(page, hub, fleet(pc(...PC), studio('Studio', (device) => { device.programs = null; }), laptop()));
   // There is nothing to choose.
   await expect(page.getByRole('tab')).toHaveCount(0);
-  await inBar(page, /Sort/, /Chart/, /Hide names/);
+  await inBar(page, /Sort/, /Chart/, /Hide/);
   await expect(rows(page)).toHaveCount(3);
   await expect(lines(page)).toHaveText(
     ['The agent of Studio is older or cannot do this.', 'Laptop is offline, so it has no list.']);
@@ -506,7 +506,7 @@ test('hidden names are nowhere on the page', async ({ page, hub }) => {
   expect(await found()).toEqual([]);
   await expect(title(page)).toHaveText('hidden');
   await expect(lines(page).first()).toHaveText('Names are hidden in this browser. The h button shows them again.');
-  await expect(key).toHaveText('h Show names', LINE);
+  await expect(key).toHaveText(page.viewportSize()!.width < 814 ? 'h Show' : 'h Show names', LINE);
   await expect(key).toHaveAccessibleName('Show names: in this browser, the names of all programs are hidden now');
   // Nobody can see an order by name.
   await expect(column(page, 'Program').getByRole('button')).toBeDisabled();

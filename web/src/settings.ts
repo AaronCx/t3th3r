@@ -2,6 +2,7 @@
 
 import type { Chart } from './lines.ts';
 import type { Sort } from './programs.ts';
+import { SCHEMES } from './schemes.ts';
 
 export interface Settings {
   /** How many columns the cards have, if the machines and the window allow it. */
@@ -12,6 +13,8 @@ export interface Settings {
   sort: Sort;
   /** Whether the names of the programs are hidden. */
   hide: boolean;
+  /** The color theme. scheme.js reads it too. */
+  scheme: string;
 }
 
 const NAME = 't3th3r';
@@ -22,7 +25,7 @@ const RELOAD_MS = 60_000;
 const CHARTS: Chart[] = ['usage', 'power'];
 const SORTS: Sort[] = ['cpu', 'memory', 'name'];
 const COLUMNS = [1, 2, 3];
-const START: Settings = { columns: 3, chart: 'usage', sort: 'cpu', hide: false };
+const START: Settings = { columns: 3, chart: 'usage', sort: 'cpu', hide: false, scheme: '' };
 
 /** What the browser has kept, and `now` where it has kept nothing. Safari throws already at `localStorage` when
  * somebody has blocked all cookies. So `store` is a function. */
@@ -38,6 +41,7 @@ export function load(store: () => Storage, now = START): Settings {
     chart: CHARTS.find((one) => one === kept?.chart) ?? now.chart,
     sort: SORTS.find((one) => one === kept?.sort) ?? now.sort,
     hide: typeof kept?.hide === 'boolean' ? kept.hide : now.hide,
+    scheme: SCHEMES.find(([id]) => id === kept?.scheme)?.[0] ?? now.scheme,
   };
 }
 

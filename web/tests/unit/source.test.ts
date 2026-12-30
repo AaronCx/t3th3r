@@ -272,7 +272,7 @@ test('a fan at 0 is normal for a cool card', () => {
   assert.equal(broken.sum.below, 'The system did not give the speed of the fan.');
 });
 
-test('an orange value says why it is orange', () => {
+test('a high value says why it is high', () => {
   // The hub decides it. This page only says the limits of the hub in words.
   const hub = readFileSync(new URL('../../../crates/hub/src/fleet.rs', import.meta.url), 'utf8');
   for (const rule of [
@@ -283,14 +283,14 @@ test('an orange value says why it is orange', () => {
   ]) assert.ok(hub.includes(rule), rule);
   const high = (metric: Metric | undefined) => { metric!.high = true; };
   const cases: [Place, number, Change, string][] = [
-    ['cpu', PC, ({ metrics }) => high(metrics.cpu_usage), 'Orange from 90%.'],
-    ['ram', PC, ({ metrics }) => high(metrics.memory_used), 'Orange from 90%.'],
-    ['ram', MAC, ({ metrics }) => high(metrics.memory_pressure), 'Orange because macOS says that the pressure is high.'],
+    ['cpu', PC, ({ metrics }) => high(metrics.cpu_usage), 'High from 90%.'],
+    ['ram', PC, ({ metrics }) => high(metrics.memory_used), 'High from 90%.'],
+    ['ram', MAC, ({ metrics }) => high(metrics.memory_pressure), 'High because macOS says that the pressure is high.'],
     ['ram', MAC, ({ metrics }) => [metrics.memory_used, metrics.memory_pressure].forEach(high),
-      'Orange from 90%, and because macOS says that the pressure is high.'],
-    ['heat', PC, (device) => high(main(device).metrics.temperature), 'Orange from 85 °C.'],
-    ['heat', MAC, () => {}, 'Orange because macOS says that the Mac is hot.'],
-    ['more', PC, ({ gpus }) => high(gpus[0]!.metrics.temperature), 'Orange from 85 °C.'],
+      'High from 90%, and because macOS says that the pressure is high.'],
+    ['heat', PC, (device) => high(main(device).metrics.temperature), 'High from 85 °C.'],
+    ['heat', MAC, () => {}, 'High because macOS says that the Mac is hot.'],
+    ['more', PC, ({ gpus }) => high(gpus[0]!.metrics.temperature), 'High from 85 °C.'],
   ];
   for (const [place, index, change, text] of cases) {
     const note = of(place, index, change);
@@ -301,9 +301,9 @@ test('an orange value says why it is orange', () => {
   for (const place of ['cpu', 'heat', 'ram', 'power'] as const) {
     const note = of(place, MAC, cool);
     assert.equal(note.isHigh, false, place);
-    assert.doesNotMatch(note.texts.join(' '), /Orange/);
+    assert.doesNotMatch(note.texts.join(' '), /High/);
   }
-  // The part that is orange, and not its neighbour.
+  // The part that is high, and not its neighbour.
   assert.deepEqual(of('heat', MAC).rows.map(({ isHigh }) => isHigh), [true]);
   assert.deepEqual(of('ram', MAC).rows.map(({ isHigh }) => isHigh), [false]);
   // An old value is gray, but it was one of these.

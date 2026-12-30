@@ -63,12 +63,13 @@ test('a typed code pairs the browser, and it stays paired', async ({ page, hub }
 });
 
 test('the browser gets gzip, and each event in its second', async ({ page, hub }) => {
-  const names = ['/', '/page.js', '/page.css', '/t3th3r/v1/stream'];
+  const names = ['/', '/page.js', '/page.css', '/t3th3r/v1/stream', '/scheme.js'];
   const answers = names.map((name) => page.waitForResponse((answer) => new URL(answer.url()).pathname === name));
   await pair(page, hub);
   await shows(page, 'Desk', 'Studio');
   const said = (await Promise.all(answers)).map((answer) => answer.headers()['content-encoding']);
-  expect(said).toEqual(names.map(() => 'gzip'));
+  // One is so small that gzip makes it larger.
+  expect(said).toEqual(names.map((name) => (name === '/scheme.js' ? undefined : 'gzip')));
   // The hub and the browser have the same clock here.
   const waited = await page.evaluate(() => new Promise<number[]>((done) => {
     const [all, stream]: [number[], EventSource] = [[], new EventSource('/t3th3r/v1/stream')];

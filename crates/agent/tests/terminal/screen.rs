@@ -28,8 +28,10 @@ pub struct Screen {
     pub pictures: usize,
     /// Whether it draws some letters as a part of the one before, without a cell of their own. tmux 3.6a does that.
     pub joins: bool,
-    /// Whether what comes can still be for the window from before a change. A whole picture wipes all of that first.
+    /// Whether what comes is still for the window from before a change. A whole picture wipes all of that first.
     is_old: bool,
+    /// Whether also a whole picture can still be for that window. The first one that fits ends it.
+    is_new: bool,
     row: usize,
     column: Option<usize>,
     /// The last letter, for the marks on it.
@@ -69,6 +71,7 @@ impl Screen {
             pictures: 0,
             joins: false,
             is_old: false,
+            is_new: false,
             row: 0,
             column: None,
             last: None,
@@ -80,7 +83,7 @@ impl Screen {
     pub fn resize(&mut self, size: (usize, usize)) {
         self.size = size;
         self.cells = vec![unknown(); size.0 * size.1];
-        self.is_old = true;
+        (self.is_old, self.is_new) = (true, true);
         self.column = None;
         self.last = None;
     }
@@ -156,9 +159,12 @@ impl Screen {
                 return;
             }
         }
-        let x = self
-            .column
-            .unwrap_or_else(|| panic!("nobody knows where {letter:?} is"));
+        let Some(x) = self.column else {
+            assert!(self.is_new, "nobody knows where {letter:?} is");
+            // The lines of the old window were longer.
+            self.is_old = true;
+            return;
+        };
         size = size.min(columns - x);
         let place = self.row * columns + x;
         if self.joins && is_joined(letter) {
@@ -218,14 +224,16 @@ impl Screen {
             "[?2026l" => {
                 self.pictures += usize::from(self.is_open);
                 self.is_open = false;
+                // A whole picture has a letter for each cell. One for a smaller window has not.
+                self.is_new &= self.is_old || self.cells.iter().any(|cell| cell.text == UNKNOWN);
             }
             _ if !self.is_second => {}
             "[2J" => {
-                let blank = Shown {
-                    text: " ".into(),
+                let text = if self.is_new { UNKNOWN } else { " " };
+                self.cells.fill(Shown {
+                    text: text.into(),
                     ..self.pen.clone()
-                };
-                self.cells.fill(blank);
+                });
                 self.is_old = false;
             }
             _ => {

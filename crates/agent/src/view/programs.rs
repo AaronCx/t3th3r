@@ -579,10 +579,10 @@ pub fn details(
         percent: share(bytes, total),
         rest: used.map_or(0.0, |used| share(used, total) - share(bytes, total)),
     };
-    let dark = match (busy, used) {
+    let middle = match (busy, used) {
         (None, None) => None,
-        (Some(_), None) => Some("Dark part of the CPU: everything else in use."),
-        _ => Some("Dark part: everything else in use."),
+        (Some(_), None) => Some("Middle part of the CPU: everything else in use."),
+        _ => Some("Middle part: everything else in use."),
     };
     let long = match window_ms {
         ..1_000 => "<1 s".into(),
@@ -604,7 +604,7 @@ pub fn details(
         ],
         false => &["GPU and VRAM are not measured per program."],
     };
-    let texts = dark.map(String::from).into_iter().chain([read]);
+    let texts = middle.map(String::from).into_iter().chain([read]);
     let texts = texts.chain(not_there.iter().map(|text| text.to_string()));
     Details {
         label,

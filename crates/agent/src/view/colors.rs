@@ -281,6 +281,15 @@ impl Colors {
     }
 }
 
+/// The part of the style of the page with the colors of its first theme. The other ones have the same names.
+#[cfg(test)]
+pub fn first_theme() -> &'static str {
+    let (_, rest) = include_str!("../../../../web/src/page.css")
+        .split_once("\nhtml,\n.first {")
+        .expect("the first theme");
+    rest.split_once('}').expect("its end").0
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -288,7 +297,6 @@ mod tests {
     /// Whoever changes the first look does it here too.
     #[test]
     fn each_role_keeps_its_value_and_its_number() {
-        const PAGE_STYLE: &str = include_str!("../../../../web/src/page.css");
         // The page has no name for some of them.
         let looks = [
             (PAGE, "page", 0x0C0E12, 233),
@@ -332,7 +340,7 @@ mod tests {
             // `look` finds a role by its place, and here is each one of them once.
             assert_eq!((own.role as usize, LOOKS[place].0), (place, own.role));
             let line = format!("\n  --{name}: #{number:06X};");
-            assert!(name.is_empty() || PAGE_STYLE.contains(&line), "{line}");
+            assert!(name.is_empty() || first_theme().contains(&line), "{line}");
         }
         assert_eq!(looks.len(), LOOKS.len());
     }

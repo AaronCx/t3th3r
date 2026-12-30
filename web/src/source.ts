@@ -47,7 +47,7 @@ const REASONS: Record<string, [why: string, then?: string]> = {
   out_of_range: ['The system gave an impossible value, so the agent does not use it.'],
 };
 /** Why the hub calls a value high, in `is_high` of `crates/hub/src/fleet.rs`. */
-const ORANGE: Record<string, string> = {
+const HIGH: Record<string, string> = {
   cpu_usage: 'from 90%',
   memory_used: 'from 90%',
   temperature: 'from 85 °C',
@@ -127,9 +127,9 @@ function why(metric: Metric | undefined, what: string, none: string, absent = ''
 const tried = (metric: Metric | undefined, later: number): string =>
   (metric?.age_ms === undefined || !isAsked(metric) ? '' : `Tried ${ago(metric, later)}. `);
 
-function orange(limits: Metrics = {}): string {
-  const causes = Object.entries(limits).filter(([, metric]) => metric?.high).map(([name]) => ORANGE[name]!);
-  return causes.length > 0 ? `Orange ${causes.join(', and ')}.` : '';
+function high(limits: Metrics = {}): string {
+  const causes = Object.entries(limits).filter(([, metric]) => metric?.high).map(([name]) => HIGH[name]!);
+  return causes.length > 0 ? `High ${causes.join(', and ')}.` : '';
 }
 
 /** Why this is an old value. Nothing for one that is not. */
@@ -148,7 +148,7 @@ interface Reading extends Partial<Shown> {
   /** What the value means, and what it does not. */
   text: string;
   rows?: Line[];
-  /** What can make it orange, by the names of the hub. */
+  /** What can make it high, by the names of the hub. */
   limits?: Metrics;
   /** Instead of the origin, if there is more than one. */
   below?: string;
@@ -211,7 +211,7 @@ export function source(
   const end = metric.age_ms === undefined ? '' : last(device, isOld);
   return note(
     { ...more, isEstimated: metric.status === 'estimated', below: reading.below ?? origin(metric, later) },
-    { rows, texts: [isSame ? text : `${text} ${sized}`, orange(reading.limits), end], code },
+    { rows, texts: [isSame ? text : `${text} ${sized}`, high(reading.limits), end], code },
   );
 }
 

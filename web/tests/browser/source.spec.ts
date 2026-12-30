@@ -350,14 +350,14 @@ for (const width of [1360, 390]) {
       await expect(note(page).locator('.big')).toHaveText('not known');
     });
 
-    test('an orange value is orange in its note, and the other GPU has the colors of the card', async ({ page, hub }) => {
+    test('a high value has the color of an alert in its note, and the other GPU has the colors of the card', async ({ page, hub }) => {
       await show(page, hub, fleet(studio('Studio', ({ metrics }) => {
         metrics.memory_pressure = { ...metrics.memory_pressure!, value: 2, high: true };
       }), twins()));
       const color = (place: string) => style(note(page).locator(place), 'color');
       await value(page, 'Studio', '.ram').click();
       expect([await color('.big span'), await color('.big small'), await color('.row b')]).toEqual([ORANGE, GRAY, ORANGE]);
-      await expect(note(page)).toContainText('Orange because macOS says that the pressure is high.');
+      await expect(note(page)).toContainText('High because macOS says that the pressure is high.');
       await page.keyboard.press('Escape');
       await value(page, 'Studio', '.gpu').click();
       expect(await color('.big span')).toBe('rgb(245, 245, 244)');
@@ -689,7 +689,7 @@ test.describe('with a mouse', () => {
     await page.evaluate(() => scrollTo(0, 100));
     expect(await far()).toBe(6);
     hub.send(fleet(studio(), desk('Desk', ({ metrics }) => { metrics.cpu_usage!.high = false; })));
-    await expect(note(page)).not.toContainText('Orange');
+    await expect(note(page)).not.toContainText('High ');
     await expect.poll(far).toBe(6);
     const { y, height } = (await note(page).boundingBox())!;
     expect([y > 0, y + height < 620]).toEqual([true, true]);

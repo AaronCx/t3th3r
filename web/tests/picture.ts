@@ -1,11 +1,12 @@
-// Takes the picture of the page for the README: node tests/picture.ts in web/. Everything in it is invented.
+// Takes the pictures of the page for the README: node tests/picture.ts in web/. Everything in them is invented.
 import { webkit } from '@playwright/test';
 import { statSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { SCHEMES } from '../src/schemes.ts';
 import { type Device, desk, fleet, later, list, type Series, studio, sums } from './browser/answers.ts';
 import { Fake } from './browser/fake.ts';
 
-const FILE = fileURLToPath(new URL('../../docs/images/page.png', import.meta.url));
+const file = (name: string) => fileURLToPath(new URL(`../../docs/images/${name}`, import.meta.url));
 const GB = 2 ** 30;
 /** It is 14:14 in the picture. */
 const TODAY_MS = (14 * 60 + 14) * 60_000;
@@ -118,16 +119,51 @@ hub.breaks = (id) => (id === 'Desk' ? [{
 }] : []);
 await hub.start();
 const browser = await webkit.launch();
-try {
-  // In this zone the invented day begins at midnight.
+/** The page in a window as wide as this, when all graphs are there. */
+async function open(width: number, deviceScaleFactor: number) {
   const page = await browser.newPage({
-    viewport: { width: 1360, height: 860 }, deviceScaleFactor: 1.5, timezoneId: 'Etc/GMT+8', locale: 'en-US',
+    // In this zone the invented day begins at midnight.
+    viewport: { width, height: 860 }, deviceScaleFactor, timezoneId: 'Etc/GMT+8', locale: 'en-US',
   });
   await page.clock.setFixedTime(all.now_ms);
   await page.goto(hub.address);
   await page.locator('.card .cap', { hasText: 'last 5 minutes' }).nth(2).waitFor();
-  await page.screenshot({ path: FILE, fullPage: true });
-  console.log(`${FILE}: ${Math.round(statSync(FILE).size / 1024)} KB`);
+  return page;
+}
+try {
+  await (await open(1360, 1.5)).screenshot({ path: file('page.png'), fullPage: true });
+
+  // The card of the calm machine in each theme, as far as its graph goes, with some of the page around it.
+  const page = await open(1216, 1);
+  const card = page.locator('.card', { hasText: 'Laptop' });
+  const [{ x, y, width }, graph] = [(await card.boundingBox())!, (await card.locator('.cap').boundingBox())!];
+  // Whole pixels, so that nothing is blurred.
+  const [left, top] = [Math.round(x - 8), Math.round(y - 8)];
+  const clip = { x: left, y: top, width: Math.round(width + 16), height: Math.round(graph.y + graph.height + 6 - top) };
+  const cells: string[] = [];
+  for (const [id, name] of SCHEMES) {
+    const [ground, text] = await page.evaluate((id) => {
+      document.documentElement.className = id;
+      return [getComputedStyle(document.documentElement).backgroundColor, getComputedStyle(document.body).color];
+    }, id);
+    const picture = (await page.screenshot({ clip })).toString('base64');
+    cells.push(`<figure style="background: ${ground}; color: ${text}">${name}
+      <img src="data:image/png;base64,${picture}"></figure>`);
+  }
+  // The policy of the page of the hub allows no pictures like these.
+  const sheet = await browser.newPage();
+  await sheet.setContent(`<style>
+    html { background: none; }
+    body { display: grid; grid-template-columns: repeat(3, ${clip.width}px); gap: 10px; width: fit-content; margin: 0; }
+    figure { margin: 0; border-radius: 10px; overflow: hidden; padding-top: 10px; text-align: center; }
+    figure { font: 600 17px/20px system-ui; }
+    img { display: block; width: 100%; }
+  </style>${cells.join('')}`);
+  await sheet.locator('img').last().evaluate((one: HTMLImageElement) => one.decode());
+  await sheet.locator('body').screenshot({ path: file('themes.png'), omitBackground: true });
+  for (const name of ['page.png', 'themes.png']) {
+    console.log(`${file(name)}: ${Math.round(statSync(file(name)).size / 1024)} KB`);
+  }
 } finally {
   await browser.close();
   hub.stop();

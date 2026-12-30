@@ -19,6 +19,7 @@ const SET_COOKIE = `${COOKIE}; ${rules('COOKIE_RULES')}`;
 const FILES: Record<string, [string, Buffer]> = {
   '/': ['text/html; charset=utf-8', read('page.html')],
   '/page.js': ['text/javascript; charset=utf-8', read('page.js')],
+  '/scheme.js': ['text/javascript; charset=utf-8', read('scheme.js')],
   '/page.css': ['text/css; charset=utf-8', read('page.css')],
   '/icon.png': ['image/png', read('icon.png')],
 };

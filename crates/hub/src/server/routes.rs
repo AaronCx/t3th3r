@@ -135,11 +135,14 @@ pub fn routes(caller: Caller) -> Router {
     let html = async |headers: HeaderMap| HTML.answer(&headers);
     let script = async |headers: HeaderMap| SCRIPT.answer(&headers);
     let style = async |headers: HeaderMap| STYLE.answer(&headers);
+    // gzip would make this one larger.
+    let scheme = async || file(SCRIPT.kind, include_str!("scheme.js"));
     let icon = async || file("image/png", include_bytes!("icon.png"));
     Router::new()
         .route("/", get(html))
         .route("/page.js", get(script))
         .route("/page.css", get(style))
+        .route("/scheme.js", get(scheme))
         .route("/icon.png", get(icon))
         .route("/v1/pair", post(pair_machine))
         .route("/v1/ingest", post(ingest))
@@ -215,7 +218,7 @@ fn check_site(headers: &HeaderMap) -> Result<(), Refusal> {
     }
 }
 
-// The folder web has the sources of these three.
+// The folder web has the sources of these three, and of scheme.js.
 static HTML: Text = Text::new("text/html; charset=utf-8", include_str!("page.html"));
 static SCRIPT: Text = Text::new("text/javascript; charset=utf-8", include_str!("page.js"));
 static STYLE: Text = Text::new("text/css; charset=utf-8", include_str!("page.css"));

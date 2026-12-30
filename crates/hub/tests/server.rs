@@ -1058,6 +1058,7 @@ fn the_page_holds_no_data_and_loads_only_from_the_hub() {
             ("/", "text/html; charset=utf-8"),
             ("/page.js", "text/javascript; charset=utf-8"),
             ("/page.css", "text/css; charset=utf-8"),
+            ("/scheme.js", "text/javascript; charset=utf-8"),
             ("/icon.png", "image/png"),
         ] {
             let reply = hub.ask(&format!("GET {path}\nHost: {host}"), b"");
@@ -1089,7 +1090,7 @@ fn the_page_holds_no_data_and_loads_only_from_the_hub() {
     let icon = hub.ask("GET /icon.png\nHost: HOST", b"").body;
     assert!(icon.starts_with("\u{fffd}PNG"));
     // The number changes with the files, so an open page can notice a new hub.
-    for file in ["/page.js", "/page.css"] {
+    for file in ["/scheme.js", "/page.js", "/page.css"] {
         let (_, rest) = page.split_once(&format!("\"{file}?v=")).expect(file);
         let (number, _) = rest.split_once('"').unwrap();
         assert_eq!(number.len(), 12);
@@ -1934,7 +1935,7 @@ fn unzipped(data: &[u8]) -> Vec<u8> {
 #[test]
 fn only_a_caller_that_takes_gzip_gets_the_page_with_it() {
     let hub = Hub::start("page with gzip");
-    for path in ["/", "/page.js", "/page.css", "/icon.png"] {
+    for path in ["/", "/page.js", "/page.css", "/scheme.js", "/icon.png"] {
         let ask = |way: &str, said: &str| hub.bytes(&format!("{way} {path}\nHost: HOST{said}"));
         let plain = ask("GET", "");
         for said in [
@@ -1953,7 +1954,7 @@ fn only_a_caller_that_takes_gzip_gets_the_page_with_it() {
         for said in ["gzip, deflate", "br\nAccept-Encoding:  x ,GZip ; q=0.5"] {
             let said = format!("\nAccept-Encoding: {said}");
             let (head, body) = ask("GET", &said);
-            if path == "/icon.png" {
+            if ["/scheme.js", "/icon.png"].contains(&path) {
                 assert!((head, body) == plain);
                 continue;
             }

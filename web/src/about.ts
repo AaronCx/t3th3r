@@ -15,7 +15,7 @@ export interface About {
   /** The machine, if this is about one. */
   name: Name | null;
   sum: Sum;
-  /** The number is orange. */
+  /** The number has the color of an alert. */
   isHigh: boolean;
   /** `kind` is the one of the color, if not all rows have the same. */
   rows: (Row & { kind?: string; isHigh?: boolean })[];

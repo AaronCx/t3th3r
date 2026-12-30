@@ -15,7 +15,7 @@ pub const SIGNS: [(&str, Color, &str); 12] = [
     (
         "▲ orange",
         EMBER,
-        "Something to look at. Orange frame: an alert",
+        "Something to look at. A frame in this color: an alert",
     ),
     (
         "gray",
@@ -24,7 +24,7 @@ pub const SIGNS: [(&str, Color, &str); 12] = [
     ),
     ("— dash", WHITE, "No value, and never a 0"),
     ("est.", QUIET, "The real one can differ"),
-    ("███░░ bar", CPU, "Bright: this value. Dots: the rest"),
+    ("███░░ bar", CPU, "Full part: this value. Dots: the rest"),
     ("▃▃  ▃ gap", CPU, "No reading for over 5 s"),
 ];
 pub const WORDS: [(&str, &str); 10] = [
