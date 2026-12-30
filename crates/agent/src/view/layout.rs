@@ -8,8 +8,10 @@ use super::explain;
 use super::machines::{self, Form, Graphs, Plan, last_machine, plan};
 use super::past::Past;
 use super::programs::{self, List, ORDER_MS, Sort, View};
+use super::schemes::Scheme;
 use super::shown::{self, Alert, Fleet, Machine};
 use super::table::{self, Table};
+use super::themes;
 use super::totals::Sum;
 use super::words;
 use t3th3r_proto::api::Devices;
@@ -67,6 +69,12 @@ pub struct State {
     pub moved_ms: Option<u64>,
     /// The programs after the last answer or key. The next list follows this one, so that no row runs away.
     pub list: Option<List>,
+    /// The color theme. None in a terminal without colors, because there it would change nothing.
+    pub scheme: Option<Scheme>,
+    /// The theme from before the list of them, while that is open.
+    pub old_scheme: Option<Scheme>,
+    /// The name of this computer, which keeps the theme.
+    pub computer: String,
 }
 
 /// All machines, or the only one that is shown. Without numbers there is none.
@@ -178,6 +186,10 @@ fn usable(fleet: Option<&Fleet>, body: Option<&Body>, state: &State) -> Vec<Key>
             ("m", "Machine", "All machines, or one of them"),
         ),
         (has_programs, ("h", names, "Hide or show names of programs")),
+        (
+            state.scheme.is_some(),
+            ("t", "Theme", "Other colors for this view"),
+        ),
         (true, ("?", "Explain", "Open and close this")),
         (!word.is_empty(), ("↑↓", word, sentence)),
     ];
@@ -210,9 +222,11 @@ pub fn step((columns, rows): (usize, usize)) -> usize {
     (rows.saturating_sub(1 + head_rows(columns) + 2) / 2).max(1)
 }
 
-/// `now_ms` is the time of day. The colors are always the same, and `changes` makes those of the terminal.
+/// `now_ms` is the time of day. The roles of the colors are always the same, and `changes` makes what the theme and the
+/// terminal have for them.
 pub fn draw(link: Link, past: &Past, now_ms: u64, size: (usize, usize), state: &State) -> Grid {
     let mut grid = Grid::new(size, PAGE);
+    grid.scheme = state.scheme.unwrap_or(Scheme::FIRST);
     let (columns, rows) = size;
     if columns < LEAST.0 || rows < LEAST.1 {
         grid.put(0, 0, &cut("Window too small", columns), ink(QUIET));
@@ -268,6 +282,16 @@ pub fn draw(link: Link, past: &Past, now_ms: u64, size: (usize, usize), state: &
         if last > 0 {
             keys.push(("↑↓", "More", ""));
         }
+    }
+    if state.old_scheme.is_some() {
+        themes::draw(&mut grid, top, &state.computer);
+        keys = [
+            ("t", "Next", ""),
+            ("↑↓", "Look", ""),
+            ("Enter", "Keep", ""),
+            ("Esc", "Back", ""),
+        ]
+        .into();
     }
     draw_keys(&mut grid, &keys);
     grid
@@ -656,8 +680,8 @@ fn draw_box(grid: &mut Grid, top: usize, link: Link, fleet: Option<&Fleet>, now_
     }
 }
 
-/// The hub is silent: all colors go, also those of the bars and of the chosen row. The orange letters and frames of an
-/// alert stay.
+/// The hub is silent: all colors go, also those of the bars and of the chosen row. The letters and frames of an alert
+/// stay.
 fn dim(grid: &mut Grid, top: usize) {
     let [bar, dots, rest] = [0.42, 0.32, 0.22].map(|part| QUIET.on(PAGE, part));
     let (columns, rows) = (grid.columns, grid.rows);

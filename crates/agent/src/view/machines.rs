@@ -151,7 +151,7 @@ pub enum Tone {
     New,
     /// They are old, or there is none.
     Gray,
-    /// The same, but a high one stays orange. Only an alert does that.
+    /// The same, but a high one keeps the color of an alert. Only an alert does that.
     Alert,
 }
 
@@ -420,7 +420,7 @@ fn draw_field(grid: &mut Grid, x: usize, y: usize, field: &Field, tone: Tone, pl
             let size = field.note.len();
             let place = match () {
                 () if size + 2 <= full => Some((1, size)),
-                // The name, the number and the frame are orange already.
+                // The name, the number and the frame have the color of an alert already.
                 () if field.is_high || size + 2 > places.bar => None,
                 () if dots + size + 2 <= places.bar => Some((dots + 1, 0)),
                 // Nothing else says that the pressure is raised, so then it stands on both.

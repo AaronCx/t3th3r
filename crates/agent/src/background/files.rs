@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 /// Every name contains the role, so that one role can be replaced or removed without the other.
 pub struct Files {
     pub program: PathBuf,
-    /// The folder of the next seven.
+    /// The folder of the next eight.
     pub data: PathBuf,
     pub lock: PathBuf,
     /// Only the hub has one.
@@ -22,6 +22,8 @@ pub struct Files {
     pub token: PathBuf,
     /// The same for the terminal on the computer of the hub. Only a hub has one, and it is new at each start.
     pub viewer: PathBuf,
+    /// The color theme of `watch`. Only the computer of a hub has one, and only after somebody has kept one.
+    pub scheme: PathBuf,
     pub log: PathBuf,
     /// The name of the job: its label on a Mac, its task on Windows.
     pub job: String,
@@ -56,6 +58,7 @@ impl Files {
             node: data.join(format!("{role}.node")),
             token: data.join(format!("{role}.token")),
             viewer: data.join(format!("{role}.viewer")),
+            scheme: data.join(format!("{role}.scheme")),
             log: logs.join(format!("{role}.log")),
             data,
             job,
@@ -105,7 +108,17 @@ pub struct Replacement {
 impl Replacement {
     /// The folder must be there. Only one process at a time may do this.
     pub fn new(file: &Path) -> io::Result<Self> {
-        let new = file.with_added_extension("new");
+        Self::beside(file, "new")
+    }
+
+    /// The same for a file that several programs can replace at once. The last one counts.
+    #[cfg(target_os = "macos")]
+    pub fn shared(file: &Path) -> io::Result<Self> {
+        Self::beside(file, &format!("{}.new", std::process::id()))
+    }
+
+    fn beside(file: &Path, ending: &str) -> io::Result<Self> {
+        let new = file.with_added_extension(ending);
         // A command that was killed can have left one. It could have other rights or be a link.
         match fs::remove_file(&new) {
             Err(error) if error.kind() != ErrorKind::NotFound => return Err(error),
@@ -221,6 +234,7 @@ pub mod tests {
                 &files.node,
                 &files.token,
                 &files.viewer,
+                &files.scheme,
                 &files.log,
                 &files.job_file,
             ];
@@ -237,6 +251,7 @@ pub mod tests {
                         "T3TH3R/ROLE.node",
                         "T3TH3R/ROLE.token",
                         "T3TH3R/ROLE.viewer",
+                        "T3TH3R/ROLE.scheme",
                         "T3TH3R/logs/ROLE.log",
                         "T3TH3R/ROLE.xml",
                     ],
@@ -254,6 +269,7 @@ pub mod tests {
                         "Library/Application Support/T3TH3R/ROLE.node",
                         "Library/Application Support/T3TH3R/ROLE.token",
                         "Library/Application Support/T3TH3R/ROLE.viewer",
+                        "Library/Application Support/T3TH3R/ROLE.scheme",
                         "Library/Logs/T3TH3R/ROLE.log",
                         "Library/LaunchAgents/t3th3r.ROLE.plist",
                     ],

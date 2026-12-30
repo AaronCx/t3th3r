@@ -28,7 +28,7 @@ const USAGE: &str = "Usage: t3th3r agent --once --json [--programs]
        t3th3r hub revoke NAME
        t3th3r hub price [DOLLARS [--from YYYY-MM-DD]]
        t3th3r status --line [2] [--machine NAME] [--width N] [--tmux]
-       t3th3r watch
+       t3th3r watch [--scheme NAME]
        t3th3r schema";
 #[cfg(windows)]
 const MARK_USAGE: &str =
@@ -160,6 +160,15 @@ fn status_options(words: &[OsString]) -> Option<view::Options> {
         width,
         is_tmux,
     })
+}
+
+/// What can follow `watch`: nothing, or a color theme.
+fn watch_scheme(words: &[OsString]) -> Option<Option<String>> {
+    match words {
+        [] => Some(None),
+        [flag, name] if flag == "--scheme" => Some(Some(text(name)?)),
+        _ => None,
+    }
 }
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
@@ -384,11 +393,15 @@ fn main() -> ExitCode {
                 return ExitCode::from(2);
             }
         }
-        [mode] if mode == "watch" => {
+        [mode, words @ ..] if mode == "watch" => {
+            let Some(scheme) = watch_scheme(words) else {
+                return usage_error();
+            };
             #[cfg(target_os = "macos")]
-            return view::watch::run();
+            return view::watch::run(scheme.as_deref());
             #[cfg(not(target_os = "macos"))]
             {
+                drop(scheme);
                 eprintln!("This command works only on a Mac so far.");
                 return ExitCode::from(2);
             }
@@ -406,6 +419,26 @@ fn main() -> ExitCode {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn watch_takes_only_the_name_of_a_theme() {
+        let of = |words: &[&str]| {
+            let words: Vec<_> = words.iter().map(OsString::from).collect();
+            watch_scheme(&words)
+        };
+        assert_eq!(of(&[]), Some(None));
+        // Whether there is such a theme is a question for the view.
+        assert_eq!(of(&["--scheme", "soft"]), Some(Some("soft".into())));
+        for words in [
+            &["--scheme"][..],
+            &["soft"],
+            &["--theme", "soft"],
+            &["--scheme", "soft", "lime"],
+            &["--scheme", "soft", "--scheme", "lime"],
+        ] {
+            assert_eq!(of(words), None, "{words:?}");
+        }
+    }
 
     #[test]
     fn observer_requires_only_one_trigger_and_eof() {

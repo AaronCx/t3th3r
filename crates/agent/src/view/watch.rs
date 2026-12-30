@@ -6,15 +6,19 @@ use super::colors::Colors;
 use super::layout::{self, Arrows, Link, State};
 use super::past::Past;
 use super::programs::Sort;
+use super::schemes::Scheme;
 use super::terminal::{self, Event, Key, Terminal};
+use super::words;
 use crate::background::HUB;
-use crate::background::files::Files;
+use crate::background::files::{self, Files, Replacement};
+use crate::background::pair::computer_name;
 use std::io::{self, IsTerminal, Write};
+use std::path::Path;
 use std::process::ExitCode;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
-use std::{env, thread};
+use std::{env, fs, thread};
 use t3th3r_proto::api::Devices;
 
 const NO_TERMINAL: &str =
@@ -31,20 +35,52 @@ const SHORT: Duration = Duration::from_millis(300);
 
 type Answer = Result<Devices, Problem>;
 
-pub fn run() -> ExitCode {
+/// With the name of a color theme, only for this start.
+pub fn run(name: Option<&str>) -> ExitCode {
+    let stop = |problem: &str, code: u8| {
+        let _ = writeln!(io::stderr(), "{problem}");
+        ExitCode::from(code)
+    };
+    // Also the name as it stands in the list.
+    let own = name.map(|name| Scheme::of_id(&name.to_ascii_lowercase().replace(' ', "-")));
+    if own == Some(None) {
+        let all: Vec<_> = Scheme::all().map(Scheme::id).collect();
+        let text = format!(
+            "There is no such color theme. These are: {}",
+            all.join(", ")
+        );
+        return stop(&text, 2);
+    }
     let (files, terminal) = match start() {
         Ok(both) => both,
-        Err((problem, code)) => {
-            let _ = writeln!(io::stderr(), "{problem}");
-            return ExitCode::from(code);
-        }
+        Err((problem, code)) => return stop(problem, code),
     };
+    let file = files.scheme.clone();
+    let scheme = own.flatten().or_else(|| kept(&file));
+    let scheme = scheme.unwrap_or(Scheme::FIRST);
     let (send, answers) = mpsc::channel();
     let past = Arc::new(Mutex::new(Past::default()));
     let own = past.clone();
     // Nobody waits for it. It ends with the program, also in the middle of a question.
     thread::spawn(move || ask(&files, &send, &own));
-    ExitCode::from(show(terminal, &answers, &past))
+    ExitCode::from(show(terminal, &answers, &past, scheme, &file))
+}
+
+/// The theme that somebody has kept. Anything else in its place counts as none, also a large file or a pipe.
+fn kept(file: &Path) -> Option<Scheme> {
+    let about = fs::metadata(file).ok()?;
+    if !about.is_file() || about.len() > 64 {
+        return None;
+    }
+    Scheme::of_id(fs::read_to_string(file).ok()?.trim())
+}
+
+fn keep(file: &Path, scheme: Scheme) -> io::Result<()> {
+    if let Some(folder) = file.parent() {
+        files::create_folder(folder)?;
+    }
+    // Somebody can have this view in two terminals.
+    Replacement::shared(file)?.finish(&format!("{}\n", scheme.id()))
 }
 
 /// Nobody has it while waiting for the hub.
@@ -93,8 +129,14 @@ fn ask(files: &Files, answers: &Sender<Answer>, past: &Mutex<Past>) {
     }
 }
 
-/// Gives the exit code.
-fn show(mut terminal: Terminal, answers: &Receiver<Answer>, past: &Mutex<Past>) -> u8 {
+/// Gives the exit code. `file` is for the theme that somebody keeps.
+fn show(
+    mut terminal: Terminal,
+    answers: &Receiver<Answer>,
+    past: &Mutex<Past>,
+    scheme: Scheme,
+    file: &Path,
+) -> u8 {
     let has = |name: &str| env::var_os(name).unwrap_or_default();
     // See https://no-color.org. The other variable is not a standard, and ssh does not send it.
     let colors = match has("COLORTERM") {
@@ -103,7 +145,10 @@ fn show(mut terminal: Terminal, answers: &Receiver<Answer>, past: &Mutex<Past>) 
         _ => Colors::Indexed,
     };
     let mut heard = Heard::new(Instant::now());
-    let mut state = State::default();
+    let mut state = State {
+        scheme: (colors != Colors::None).then_some(scheme),
+        ..State::default()
+    };
     let mut last = None;
     loop {
         let event = terminal.next(Instant::now() + SECOND);
@@ -114,8 +159,17 @@ fn show(mut terminal: Terminal, answers: &Receiver<Answer>, past: &Mutex<Past>) 
             Event::End(code) => return code,
             Event::Key(key) => {
                 let link = heard.link(Instant::now());
+                let had_list = state.old_scheme.is_some();
                 if press(&mut state, key, link, terminal.size()) {
                     return 0;
+                }
+                let has_list = state.old_scheme.is_some();
+                if has_list && state.computer.is_empty() {
+                    state.computer = words::name(&computer_name());
+                }
+                if let (Key::Enter, true, Some(scheme)) = (key, had_list, state.scheme) {
+                    // Without a file it stays until the end.
+                    let _ = keep(file, scheme);
                 }
             }
             Event::Fresh => {
@@ -167,6 +221,10 @@ fn press(state: &mut State, key: Key, link: Link, size: (usize, usize)) -> bool 
         Key::Letter(letter) => letter.to_ascii_lowercase(),
         _ => '\0',
     };
+    if state.old_scheme.is_some() {
+        choose(state, key, letter);
+        return letter == 'q';
+    }
     match (letter, state.explained) {
         ('q', _) => return true,
         ('m', None) if link.is_known() => {
@@ -199,6 +257,8 @@ fn press(state: &mut State, key: Key, link: Link, size: (usize, usize)) -> bool 
                 begin_order(state);
             }
         }
+        // The list of the themes opens. Without colors there is none.
+        ('t', None) => state.old_scheme = state.scheme,
         ('?', None) => state.explained = Some(0),
         ('?', Some(_)) => state.explained = None,
         (_, Some(_)) if key == Key::Esc => state.explained = None,
@@ -208,6 +268,19 @@ fn press(state: &mut State, key: Key, link: Link, size: (usize, usize)) -> bool 
         _ => {}
     }
     false
+}
+
+/// A key while the list of the themes is open. The whole view has the colors of each one at once.
+fn choose(state: &mut State, key: Key, letter: char) {
+    let now = state.scheme.unwrap_or(Scheme::FIRST);
+    match key {
+        Key::Up => state.scheme = Some(now.step(-1)),
+        Key::Down => state.scheme = Some(now.step(1)),
+        _ if letter == 't' => state.scheme = Some(now.next()),
+        Key::Enter => state.old_scheme = None,
+        Key::Esc => state.scheme = state.old_scheme.take(),
+        _ => {}
+    }
 }
 
 /// Somebody wants to see the first rows of a new order. The first program is chosen again, if nobody has chosen another
@@ -297,7 +370,8 @@ mod tests {
     use crate::background::client::tests::{Answer as Reply, FakeHub, answer};
     use crate::background::files::tests::TestHome;
     use crate::background::lock as hold;
-    use std::fs;
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::PermissionsExt;
 
     const DEVICES: &str = include_str!("../../../hub/tests/fixtures/devices.json");
 
@@ -388,6 +462,113 @@ mod tests {
         });
         let said: Vec<_> = said.try_iter().collect();
         assert!(!said.is_empty() && said.iter().all(|is_free| *is_free));
+    }
+
+    /// The theme of the view, and whether the list is open.
+    fn after(state: &mut State, key: Key) -> (&'static str, bool) {
+        assert!(!press(state, key, Link::Connecting, (80, 24)));
+        (
+            state.scheme.map_or("", Scheme::name),
+            state.old_scheme.is_some(),
+        )
+    }
+
+    #[test]
+    fn t_opens_the_list_of_the_themes_and_goes_through_it() {
+        let mut state = State {
+            scheme: Some(Scheme::FIRST),
+            ..State::default()
+        };
+        // Not behind the explanation, and also with Caps Lock.
+        for key in ['?', 't', '?'] {
+            assert_eq!(after(&mut state, Key::Letter(key)), ("T3TH3R", false));
+        }
+        for (key, name, is_open) in [
+            (Key::Letter('T'), "T3TH3R", true),
+            // The first one and the last one are the ends for the arrows, and `t` begins again.
+            (Key::Up, "T3TH3R", true),
+            (Key::Down, "Soft", true),
+            (Key::Letter('t'), "Dark Modern", true),
+            (Key::Up, "Soft", true),
+            // These belong to what is behind the list.
+            (Key::Letter('m'), "Soft", true),
+            (Key::Letter('?'), "Soft", true),
+            (Key::Esc, "T3TH3R", false),
+            (Key::Letter('t'), "T3TH3R", true),
+            (Key::Down, "Soft", true),
+            (Key::Enter, "Soft", false),
+            // Without the list these two do nothing.
+            (Key::Esc, "Soft", false),
+            (Key::Enter, "Soft", false),
+            (Key::Letter('t'), "Soft", true),
+            (Key::Letter('t'), "Dark Modern", true),
+            (Key::Esc, "Soft", false),
+        ] {
+            assert_eq!(after(&mut state, key), (name, is_open), "{key:?}");
+        }
+        assert!(state.machine.is_none() && state.explained.is_none());
+        after(&mut state, Key::Letter('t'));
+        for _ in 0..20 {
+            after(&mut state, Key::Down);
+        }
+        assert_eq!(after(&mut state, Key::Down), ("Flexoki Light", true));
+        assert_eq!(after(&mut state, Key::Letter('t')), ("T3TH3R", true));
+        assert!(press(
+            &mut state,
+            Key::Letter('q'),
+            Link::Connecting,
+            (80, 24)
+        ));
+        // A terminal without colors has no list.
+        assert_eq!(after(&mut State::default(), Key::Letter('t')), ("", false));
+    }
+
+    #[test]
+    fn a_theme_is_kept_for_the_next_start() {
+        let home = TestHome::new("scheme");
+        // The first one also makes the folder.
+        let file = home.0.join("data/hub.scheme");
+        assert_eq!(kept(&file), None);
+        for one in Scheme::all() {
+            keep(&file, one).unwrap();
+            assert_eq!(kept(&file), Some(one));
+        }
+        let mode = fs::metadata(&file).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+        let folder = || fs::read_dir(file.parent().unwrap()).unwrap().count();
+        assert_eq!(folder(), 1);
+        // Another terminal, with another file until its end, writes at the same moment. The last one counts.
+        let other = Replacement::new(&file).unwrap();
+        keep(&file, Scheme::FIRST).unwrap();
+        other.finish("lime").unwrap();
+        assert_eq!(kept(&file).map(Scheme::name), Some("Lime"));
+        // Another program or somebody has written it.
+        for (text, expected) in [
+            ("dracula", Some("Dracula")),
+            (" night-owl\r\n", Some("Night Owl")),
+            ("", None),
+            ("Dracula", None),
+            ("dracula soft", None),
+            ("\0\u{1b}[31m", None),
+        ] {
+            fs::write(&file, text).unwrap();
+            assert_eq!(kept(&file).map(Scheme::name), expected, "{text:?}");
+        }
+        fs::write(&file, [0xFF, 0xFE]).unwrap();
+        assert_eq!(kept(&file), None);
+        // Nobody waits for a large file or a pipe before the first picture.
+        fs::write(&file, format!("dracula{}", " ".repeat(99))).unwrap();
+        assert_eq!(kept(&file), None);
+        let (pipe, mut other_end) = io::pipe().unwrap();
+        other_end.write_all(b"dracula").unwrap();
+        drop(other_end);
+        let pipe = format!("/dev/fd/{}", pipe.as_raw_fd());
+        assert_eq!(kept(Path::new(&pipe)), None);
+        // Nobody can write there, and nothing stays.
+        fs::remove_file(&file).unwrap();
+        fs::create_dir(&file).unwrap();
+        assert!(keep(&file, Scheme::FIRST).is_err());
+        assert_eq!((kept(&file), folder()), (None, 1));
     }
 
     #[test]

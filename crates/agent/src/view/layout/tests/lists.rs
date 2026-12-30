@@ -388,7 +388,7 @@ fn the_arrows_move_the_one_list_that_needs_it() {
         let keys = keys(link, size, &LIVE);
         assert!(keys.ends_with(last), "{keys}");
         assert_eq!(keys.contains("s Sort"), has_programs, "{keys}");
-        assert_eq!(keys.contains("h Hide"), has_programs, "{keys}");
+        assert_eq!(keys.contains(" h "), has_programs, "{keys}");
         assert_eq!(text.contains(" ▼ CPU "), has_programs, "{text}");
         let explained = text_of_all(link, size);
         for (sentence, arrow) in [
@@ -407,19 +407,19 @@ fn the_arrows_move_the_one_list_that_needs_it() {
     };
     assert_eq!(
         keys(Link::Live(&three), (120, 40), &hidden),
-        "q Quit s Sort m Machine h Show names ? Explain ↑↓ Program"
+        "q Quit s Sort m Machine h Show names t Theme ? Explain ↑↓ Program"
     );
     assert_eq!(
         keys(Link::Live(&three), (45, 42), &LIVE),
-        "q Quit s Sort m Machine h Hide ? Explain ↑↓"
+        "q Quit s Sort m Machine h t Theme ? ↑↓"
     );
     assert_eq!(
         keys(Link::Live(&three), (40, 30), &hidden),
-        "q Quit s Sort m Machine h ? Explain ↑↓"
+        "q Quit s Sort m Machine h t Theme ? ↑↓"
     );
     assert_eq!(
         keys(Link::Live(&three), (38, 30), &LIVE),
-        "q Quit s Sort m Machine h ? ↑↓"
+        "q Quit s Sort m h t Theme ? ↑↓"
     );
 }
 

@@ -2,6 +2,7 @@
 //! picture. `changes` makes the codes out of it, and only here.
 
 use super::colors::{Color, Colors, OF_GRAPH, WHITE};
+use super::schemes::Scheme;
 use super::words;
 use unicode_width::UnicodeWidthChar;
 
@@ -74,7 +75,7 @@ fn is_of_flag(letter: char) -> bool {
 }
 
 /// Lines, blocks and signs such as ▲. All others are letters.
-fn is_drawing(letter: char) -> bool {
+pub fn is_drawing(letter: char) -> bool {
     ('\u{2500}'..='\u{25ff}').contains(&letter)
 }
 
@@ -181,6 +182,7 @@ pub enum Behind {
 pub struct Grid {
     pub columns: usize,
     pub rows: usize,
+    pub scheme: Scheme,
     cells: Vec<Cell>,
 }
 
@@ -189,6 +191,7 @@ impl Grid {
         Self {
             columns,
             rows,
+            scheme: Scheme::FIRST,
             cells: vec![blank(ground); columns * rows],
         }
     }
@@ -274,8 +277,11 @@ impl Grid {
     }
 
     pub fn clear(&mut self, x: usize, y: usize, columns: usize, rows: usize, ground: Color) {
-        self.area(x, y, columns, rows)
-            .for_each(|cell| *cell = blank(ground));
+        // `put` knows what to do with a wide letter at the edge.
+        let space = " ".repeat(columns);
+        for y in y..y + rows {
+            self.put(x, y, &space, ink(WHITE).on(ground).over());
+        }
     }
 
     /// At least two columns and two rows.
@@ -385,10 +391,11 @@ fn blank(ground: Color) -> Cell {
 }
 
 /// The codes that turn `old` into `new` on a terminal, or none if nothing is new. Without an old picture, or with one
-/// of another size, they draw all of it.
+/// of another size or in another theme, they draw all of it.
 pub fn changes(old: Option<&Grid>, new: &Grid, colors: Colors) -> String {
     let columns = new.columns;
-    let old = old.filter(|old| (old.columns, old.rows) == (columns, new.rows));
+    let form = |grid: &Grid| (grid.columns, grid.rows, grid.scheme);
+    let old = old.filter(|old| form(old) == form(new));
     let is_old = |place: usize| old.is_some_and(|old| old.cells[place] == new.cells[place]);
     let mut codes = String::new();
     if old.is_none() {
@@ -409,7 +416,7 @@ pub fn changes(old: Option<&Grid>, new: &Grid, colors: Colors) -> String {
                 false => format!("\u{1b}[{};{}H", y + 1, x + 1),
             };
         }
-        codes += &style_codes(last, cell, colors);
+        codes += &style_codes(last, cell, colors, new.scheme);
         if !cell.text.starts_with(is_sure) {
             // A terminal can draw it as a part of the letter before it, such as a skin tone. Then its cells would keep
             // what they had.
@@ -433,7 +440,7 @@ fn is_sure(letter: char) -> bool {
 }
 
 /// The codes for the look of a cell, without what it has in common with the one before.
-fn style_codes(before: Option<&Cell>, cell: &Cell, colors: Colors) -> String {
+fn style_codes(before: Option<&Cell>, cell: &Cell, colors: Colors, scheme: Scheme) -> String {
     let mut all = Vec::new();
     if before.is_some_and(|before| before.is_bold) != cell.is_bold {
         all.push(if cell.is_bold { "1" } else { "22" }.into());
@@ -442,11 +449,11 @@ fn style_codes(before: Option<&Cell>, cell: &Cell, colors: Colors) -> String {
     {
         all.push(if cell.is_reversed { "7" } else { "27" }.into());
     }
-    if before.is_none_or(|before| !before.ink.looks_like(cell.ink)) {
-        all.extend(colors.code(38, cell.ink));
+    if before.is_none_or(|before| !before.ink.looks_like(cell.ink, scheme)) {
+        all.extend(colors.code(38, cell.ink, scheme));
     }
-    if before.is_none_or(|before| !before.ground.looks_like(cell.ground)) {
-        all.extend(colors.code(48, cell.ground));
+    if before.is_none_or(|before| !before.ground.looks_like(cell.ground, scheme)) {
+        all.extend(colors.code(48, cell.ground, scheme));
     }
     if all.is_empty() {
         return String::new();
@@ -622,6 +629,11 @@ mod tests {
             grid.put(x, 0, text, ink(WHITE).over());
             assert_eq!(lines(&grid), [expected]);
         }
+        // At both edges of an area for something else, such as a list.
+        let mut grid = Grid::new((7, 1), PAGE);
+        grid.put(0, 0, "a書書書", ink(WHITE));
+        grid.clear(2, 0, 4, 1, PANEL);
+        assert_eq!(lines(&grid), ["a      "]);
     }
 
     /// Whoever draws something wrong sees it in the tests. The real program only leaves it out.
@@ -770,6 +782,11 @@ mod tests {
                 if self.below(2) == 0 {
                     style = style.on(self.one(&[PAGE, TILE, EMBER]));
                 }
+                if self.below(4) == 0 {
+                    // A row in the list of the themes.
+                    let color = TILE.of(Scheme::FIRST.step(self.below(12) as isize));
+                    style = style.on(color);
+                }
                 if self.below(3) == 0 {
                     style = style.bold();
                 }
@@ -784,7 +801,7 @@ mod tests {
     /// What a terminal must show for a grid.
     fn shown(grid: &Grid, colors: Colors) -> Vec<Shown> {
         let of = |layer: u8, color| {
-            let code = colors.code(layer, color).unwrap_or_default();
+            let code = colors.code(layer, color, grid.scheme).unwrap_or_default();
             code.split_once(';').map_or("", |(_, color)| color).into()
         };
         let cells = grid.cells.iter().map(|cell| Shown {
@@ -811,6 +828,7 @@ mod tests {
     #[test]
     fn the_changes_make_exactly_the_new_picture() {
         let mut random = Random(0x7433);
+        let schemes: Vec<_> = Scheme::all().collect();
         for colors in [Colors::All, Colors::Indexed, Colors::None] {
             for _ in 0..150 {
                 let size = (1 + random.below(24), 1 + random.below(6));
@@ -824,6 +842,10 @@ mod tests {
                 for _ in 0..8 {
                     let mut new = old.clone();
                     random.scribble(&mut new);
+                    // Somebody chooses another theme.
+                    if random.below(4) == 0 {
+                        new.scheme = random.one(&schemes);
+                    }
                     screen.read(changes(Some(&old), &new, colors).as_bytes());
                     compare(&screen, &new, colors);
                     old = new;

@@ -42,7 +42,7 @@ What `watch` shows of invented machines, without the colors.
 |│ Example Browser  Studio      5%    4.1 GB │|
 |│ Example Game     Desk        4%    2.6 GB │|
 |╰─────────────────────────────── 1–6 of 23 ─╯|
-| q Quit s Sort m Machine h Hide ? Explain ↑↓ |
+| q Quit s Sort m Machine h t Theme ? ↑↓      |
 
 # One of three, 45 x 42
 | T3TH3R   ● Live 14:14      $0.78 est. today |
@@ -86,7 +86,7 @@ What `watch` shows of invented machines, without the colors.
 |│                                           │|
 |│                                           │|
 |╰───────────────────────────────────────────╯|
-| q Quit s Sort m Machine h Hide ? Explain    |
+| q Quit s Sort m Machine h t Theme ? Explain |
 
 # One of three, 45 x 24
 | T3TH3R   ● Live 14:14      $0.78 est. today |
@@ -112,7 +112,7 @@ What `watch` shows of invented machines, without the colors.
 |│ Windows services             1%    0.9 GB │|
 |│ Example Photos              <1%    1.4 GB │|
 |╰──────────────────────────────── 1–5 of 7 ─╯|
-| q Quit s Sort m Machine h Hide ? Explain ↑↓ |
+| q Quit s Sort m Machine h t Theme ? ↑↓      |
 
 # Three, 45 x 24
 | T3TH3R   ● Live 14:14      $0.78 est. today |
@@ -138,7 +138,7 @@ What `watch` shows of invented machines, without the colors.
 |│ Example Browser  Laptop      8%    3.2 GB │|
 |│ Example Browser  Studio      5%    4.1 GB │|
 |╰─────────────────────────────── 1–5 of 23 ─╯|
-| q Quit s Sort m Machine h Hide ? Explain ↑↓ |
+| q Quit s Sort m Machine h t Theme ? ↑↓      |
 
 # One is hot, 45 x 30
 | T3TH3R   ● Live 14:14      $0.78 est. today |
@@ -170,7 +170,7 @@ What `watch` shows of invented machines, without the colors.
 |│ Example Mail     Laptop      1%    0.8 GB │|
 |│ Example Music    Laptop      1%    0.5 GB │|
 |╰────────────────────────────── 1–11 of 23 ─╯|
-| q Quit s Sort m Machine h Hide ? Explain ↑↓ |
+| q Quit s Sort m Machine h t Theme ? ↑↓      |
 
 # One is offline, 45 x 24
 | T3TH3R   ● Live 14:14      $0.78 est. today |
@@ -196,7 +196,7 @@ What `watch` shows of invented machines, without the colors.
 |│ Example Browser  Studio      5%    4.1 GB │|
 |│ Example Game     Desk        4%    2.6 GB │|
 |╰─────────────────────────────── 1–5 of 15 ─╯|
-| q Quit s Sort m Machine h Hide ? Explain ↑↓ |
+| q Quit s Sort m Machine h t Theme ? ↑↓      |
 
 # What can be missing, 45 x 34
 | T3TH3R   ● Live 14:14                       |
@@ -232,7 +232,7 @@ What `watch` shows of invented machines, without the colors.
 |│                                           │|
 |│                                           │|
 |╰───────────────────────────────────────────╯|
-| q Quit s Sort m Machine h Hide ? Explain    |
+| q Quit s Sort m Machine h t Theme ? Explain |
 
 # What can be missing, 45 x 19
 | T3TH3R   ● Live 14:14                       |
@@ -253,7 +253,7 @@ What `watch` shows of invented machines, without the colors.
 |│ Example Brow… Studio         5%    4.1 GB │|
 |│ Example Edit… Studio         2%    1.9 GB │|
 |╰──────────────────────────────── 1–4 of 8 ─╯|
-| q Quit s Sort m Machine h Hide ? Explain ↑↓ |
+| q Quit s Sort m Machine h t Theme ? ↑↓      |
 
 # Six, 45 x 24
 | T3TH3R   ● Live 14:14      $0.78 est. today |
@@ -279,7 +279,7 @@ What `watch` shows of invented machines, without the colors.
 |│ Example Game     Desk        4%    2.6 GB │|
 |│ Example Browser  Desk        2%    2.2 GB │|
 |╰─────────────────────────────── 1–7 of 23 ─╯|
-| q Quit s Sort m Machine h Hide ? Explain ↑↓ |
+| q Quit s Sort m Machine h t Theme ? ↑↓      |
 
 # Names, 45 x 19
 | T3TH3R   ● Live 14:14      $0.78 est. today |
@@ -300,7 +300,7 @@ What `watch` shows of invented machines, without the colors.
 |│                                           │|
 |│                                           │|
 |╰───────────────────────────────────────────╯|
-| q Quit    m Machine    ? Explain            |
+| q Quit    m Machine    t Theme    ? Explain |
 
 # Three, 40 x 30
 | T3TH3R  ● Live 14:14  $0.78 est. today |
@@ -332,7 +332,7 @@ What `watch` shows of invented machines, without the colors.
 |│ Example Ma… Laptop      1%    0.8 GB │|
 |│ Example Mu… Laptop      1%    0.5 GB │|
 |╰───────────────────────── 1–11 of 23 ─╯|
-| q Quit s Sort m Machine h ? Explain ↑↓ |
+| q Quit s Sort m Machine h t Theme ? ↑↓ |
 
 # Twelve, 38 x 12
 | T3TH3R  ● Live 14:14      $0.78 est. |
@@ -346,7 +346,7 @@ What `watch` shows of invented machines, without the colors.
 |│ ● Rack 5       41%  72%  64%  58.0 │|
 |│ ▲ Rack 11  offline                 │|
 |╰─────────────────────── 6 more, ↑↓ ─╯|
-| q Quit m Machine ? Explain ↑↓ More   |
+| q Quit  m Machine  t Theme  ?  ↑↓    |
 
 # Large numbers, 38 x 12
 | T3TH3R  ● Live 14:14      $0.78 est. |
@@ -360,4 +360,4 @@ What `watch` shows of invented machines, without the colors.
 |│ CPU  ▁▁▁▁  ▁▁▁▁▁▁▂▃▂▂▂▂▂▃▃▂▂▂▂▂▂▂▃ │|
 |│ GPU  ▁▁▁▁  ▁▁▁▁▁▂▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇ │|
 |╰─────────────────── last 5 minutes ─╯|
-| q Quit    ? Explain                  |
+| q Quit    t Theme    ? Explain       |

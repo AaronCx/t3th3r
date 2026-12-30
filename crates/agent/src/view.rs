@@ -22,6 +22,8 @@ mod programs;
 #[allow(dead_code)]
 #[path = "../tests/terminal/pty.rs"]
 mod pty;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod schemes;
 #[cfg(test)]
 #[allow(dead_code)]
 #[path = "../tests/terminal/screen.rs"]
@@ -31,6 +33,8 @@ mod shown;
 mod table;
 #[cfg(target_os = "macos")]
 mod terminal;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod themes;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod totals;
 #[cfg(target_os = "macos")]

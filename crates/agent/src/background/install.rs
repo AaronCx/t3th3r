@@ -167,8 +167,9 @@ impl<S: System> Steps<'_, S> {
             return Ok("Nothing was installed.".into());
         }
         self.stop()?;
-        // Its token has ended with the hub.
+        // Its token has ended with the hub, and `watch` with its theme shows only this hub.
         let _ = fs::remove_file(&files.viewer);
+        let _ = fs::remove_file(&files.scheme);
         if !self.job.delete(&mut self.system) {
             return Err("Could not remove the background job.".into());
         }
@@ -829,12 +830,13 @@ mod tests {
             fs::write(&test.files.database, "history").unwrap();
             assert_eq!(steps.install(&test.new), success);
             fs::write(&test.files.viewer, "a token").unwrap();
+            fs::write(&test.files.scheme, "dracula").unwrap();
             assert_eq!(
                 removed(steps.uninstall().unwrap()),
                 ["The history of your machines is in hub.db."]
             );
             assert_eq!(fs::read(&test.files.database).unwrap(), b"history");
-            assert!(!test.files.viewer.exists());
+            assert!(!test.files.viewer.exists() && !test.files.scheme.exists());
             assert_eq!(steps.uninstall(), Ok("Nothing was installed.".into()));
         }
     }

@@ -40,7 +40,7 @@ What `watch` shows of invented machines, without the colors.
 |│ Example Photos           Studio   ▏              <1%  ▉               3.3 GB ││ ▄▄▄▄▄  ▄▄▄▄▄▄▄██████████████████████ │|
 |│ web pages                Studio   ▏              <1%  ▊               2.6 GB ││ Gap at 14:09: no data for 18 s.      │|
 |╰─ On Studio and Laptop only the programs of one account. ──────── 1–13 of 23 ─╯╰─ Power, 0–300 W ──── last 5 minutes ─╯|
-| q Quit    s Sort    m Machine    h Hide names    ? Explain    ↑↓ Program                                               |
+| q Quit    s Sort    m Machine    h Hide names    t Theme    ? Explain    ↑↓ Program                                    |
 
 # What can be missing, 120 x 28
 | Fleet Monitor   T3TH3R  ● Live 14:14  0 alerts                                                                         |
@@ -70,7 +70,7 @@ What `watch` shows of invented machines, without the colors.
 |│ Example Editor           Studio           ▋                               2%  █▏                              1.9 GB │|
 |│ Example Photos           Studio           ▎                              <1%  ██                              3.3 GB │|
 |╰─ Studio: only one account ─ DESKTOP-EXAMPLE: switched off ──────────────────────────────────────────────── 1–5 of 8 ─╯|
-| q Quit    s Sort    m Machine    h Hide names    ? Explain    ↑↓ More                                                  |
+| q Quit    s Sort    m Machine    h Hide names    t Theme    ? Explain    ↑↓ More                                       |
 
 # A program of a Mac, 120 x 40
 | Fleet Monitor   T3TH3R  ● Live 14:14   ▲ 1 alert  Memory tight on Studio since 14:09                  $0.78 est. today |
@@ -112,7 +112,7 @@ What `watch` shows of invented machines, without the colors.
 |│ Example Photos           Studio   ▏              <1%  ▉               3.3 GB ││             ▂▂▃▃▂▃▃▃▂▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁ │|
 |│ web pages                Studio   ▏              <1%  ▊               2.6 GB ││ ▂▂▂▂▂▂▂▂▂▂▂▃████████████████████████ │|
 |╰─ On Studio and Laptop only the programs of one account. ──────── 1–13 of 23 ─╯╰─ Power, 0–100 W ──── last 5 minutes ─╯|
-| q Quit    s Sort    m Machine    h Hide names    ? Explain    ↑↓ Program                                               |
+| q Quit    s Sort    m Machine    h Hide names    t Theme    ? Explain    ↑↓ Program                                    |
 
 # One of three, 120 x 40
 | Fleet Monitor   T3TH3R  ● Live 14:14   ▲ 1 alert  Memory tight on Studio since 14:09                  $0.78 est. today |
@@ -154,7 +154,7 @@ What `watch` shows of invented machines, without the colors.
 |│                                                                              ││                                      │|
 |│                                                                              ││                                      │|
 |╰──────────────────────────────────────────────────────────────────────────────╯╰──────────────────────────────────────╯|
-| q Quit    s Sort    m Machine    h Hide names    ? Explain    ↑↓ Program                                               |
+| q Quit    s Sort    m Machine    h Hide names    t Theme    ? Explain    ↑↓ Program                                    |
 
 # One of three, 120 x 18
 | Fleet Monitor   T3TH3R  ● Live 14:14   ▲ 1 alert  Memory tight on Studio since 14:09                  $0.78 est. today |
@@ -174,7 +174,7 @@ What `watch` shows of invented machines, without the colors.
 |│ Windows services        ▌                                        1%  █▏                                       0.9 GB │|
 |│ Example Photos          ▍                                       <1%  █▋                                       1.4 GB │|
 |╰─────────────────────────────────────────────────────────────────────────────────────────────────────────── 1–5 of 7 ─╯|
-| q Quit    s Sort    m Machine    h Hide names    ? Explain    ↑↓ More                                                  |
+| q Quit    s Sort    m Machine    h Hide names    t Theme    ? Explain    ↑↓ More                                       |
 
 # Six, 120 x 36
 | Fleet Monitor   T3TH3R  ● Live 14:14   ▲ 3 alerts  Garage is offline since 14:11, 2 more              $0.78 est. today |
@@ -212,7 +212,7 @@ What `watch` shows of invented machines, without the colors.
 |│ Example Launcher         Desk     ▏              <1%  ▌               1.1 GB ││ █████  █████████████████████████████ │|
 |│ Example Photos           Laptop   ▏              <1%  ▊               0.9 GB ││ Gap at 14:09: no data for 18 s.      │|
 |╰─ Studio, Laptop: only one account ─ Rack: no list ────────────── 1–18 of 23 ─╯╰─ Power, 0–300 W ──── last 5 minutes ─╯|
-| q Quit    s Sort    m Machine    h Hide names    ? Explain    ↑↓ Program                                               |
+| q Quit    s Sort    m Machine    h Hide names    t Theme    ? Explain    ↑↓ Program                                    |
 
 # Three, 80 x 24
 | T3TH3R   ● Live 14:14   ▲ 1 alert  Memory tight on Studio     $0.78 est. today |
@@ -238,7 +238,7 @@ What `watch` shows of invented machines, without the colors.
 |│ Example Browser          Laptop   █▏              8%  ██▋             3.2 GB │|
 |│ Example Browser          Studio   ▋               5%  █▏              4.1 GB │|
 |╰─ On Studio and Laptop only the programs of one account. ───────── 1–5 of 23 ─╯|
-| q Quit    s Sort    m Machine    h Hide names    ? Explain    ↑↓ More          |
+| q Quit   s Sort   m Machine   h Hide names   t Theme   ? Explain   ↑↓ More     |
 
 # One of three, 80 x 24
 | T3TH3R   ● Live 14:14   ▲ 1 alert  Memory tight on Studio     $0.78 est. today |
@@ -264,7 +264,7 @@ What `watch` shows of invented machines, without the colors.
 |│ Windows services        ▎                    1%  ▌                    0.9 GB │|
 |│ Example Photos          ▏                   <1%  ▊                    1.4 GB │|
 |╰─────────────────────────────────────────────────────────────────── 1–5 of 7 ─╯|
-| q Quit    s Sort    m Machine    h Hide names    ? Explain    ↑↓ More          |
+| q Quit   s Sort   m Machine   h Hide names   t Theme   ? Explain   ↑↓ More     |
 
 # One is offline, 80 x 24
 | T3TH3R   ● Live 14:14  0 alerts                               $0.78 est. today |
@@ -290,7 +290,7 @@ What `watch` shows of invented machines, without the colors.
 |│ Example Browser          Studio   ▋               5%  █▏              4.1 GB │|
 |│ Example Game             Desk     ▋               4%  █               2.6 GB │|
 |╰─ On Studio only the programs of one account. ──────────────────── 1–5 of 15 ─╯|
-| q Quit    s Sort    m Machine    h Hide names    ? Explain    ↑↓ More          |
+| q Quit   s Sort   m Machine   h Hide names   t Theme   ? Explain   ↑↓ More     |
 
 # The one that is offline, 80 x 24
 | T3TH3R   ● Live 14:14  0 alerts                               $0.78 est. today |
@@ -316,7 +316,7 @@ What `watch` shows of invented machines, without the colors.
 |│                                                                              │|
 |│                                                                              │|
 |╰──────────────────────────────────────────────────────────────────────────────╯|
-| q Quit    m Machine    ? Explain                                               |
+| q Quit    m Machine    t Theme    ? Explain                                    |
 
 # Large numbers, 80 x 16
 | T3TH3R   ● Live 14:14  0 alerts                               $0.78 est. today |
@@ -334,7 +334,7 @@ What `watch` shows of invented machines, without the colors.
 |│                                                                              │|
 |│                                                                              │|
 |╰──────────────────────────────────────────────────────────────────────────────╯|
-| q Quit    ? Explain                                                            |
+| q Quit    t Theme    ? Explain                                                 |
 
 # What can be missing, 80 x 20
 | T3TH3R   ● Live 14:14  0 alerts                                                |
@@ -356,7 +356,7 @@ What `watch` shows of invented machines, without the colors.
 |│ Example Photos           Studio           ▏          <1%  ▋           3.3 GB │|
 |│ web pages                Studio           ▏          <1%  ▌           2.6 GB │|
 |╰─ Studio: only one account ─ DESKTOP-EXAMPLE: switched off ──────── 1–6 of 8 ─╯|
-| q Quit    s Sort    m Machine    h Hide names    ? Explain    ↑↓ More          |
+| q Quit   s Sort   m Machine   h Hide names   t Theme   ? Explain   ↑↓ More     |
 
 # Six, 80 x 16
 | T3TH3R   ● Live 14:14   ▲ 3 alerts  Garage is offline, 2 more       $0.78 est. |
@@ -374,7 +374,7 @@ What `watch` shows of invented machines, without the colors.
 |│ model-server             Desk     ███▏           23%  ████            9.7 GB │|
 |│ model-server             Studio   ██▊            21%  ██████▋        24.6 GB │|
 |╰─ Studio, Laptop: only one account ─ Rack: no list ─────────────── 1–2 of 23 ─╯|
-| q Quit    s Sort    m Machine    h Hide names    ? Explain    ↑↓ More          |
+| q Quit   s Sort   m Machine   h Hide names   t Theme   ? Explain   ↑↓ More     |
 
 # Twelve, and there is no room, 100 x 14
 | T3TH3R   ● Live 14:14   ▲ 1 alert  Rack 11 is offline since 14:11                 $0.78 est. today |
@@ -390,7 +390,7 @@ What `watch` shows of invented machines, without the colors.
 |│ ● Rack 8    ████▌░░░░░░  41%  ███████▉░░░  72%  ███████▏░░░  64%  68°  58.0 W       1.4 ¢/h est. │|
 |│ ▲ Rack 11  offline  Last seen 14:11  silent since 14:11                                          │|
 |╰───────────────────────────────────────────────────────────────────────────────────── 3 more, ↑↓ ─╯|
-| q Quit    m Machine    ? Explain    ↑↓ More                                                        |
+| q Quit    m Machine    t Theme    ? Explain    ↑↓ More                                             |
 
 # One in a very wide window, 200 x 14
 | Fleet Monitor   T3TH3R  ● Live 14:14  0 alerts                                                                                                                                        $0.78 est. today |
@@ -406,4 +406,4 @@ What `watch` shows of invented machines, without the colors.
 |│ Example Editor          ▉                                        2%  █▌                                       1.9 GB                                                                                 │|
 |│ Example Photos          ▍                                       <1%  ██▋                                      3.3 GB                                                                                 │|
 |╰─ On Studio only the programs of one account. ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────── 1–5 of 8 ─╯|
-| q Quit    s Sort    h Hide names    ? Explain    ↑↓ More                                                                                                                                               |
+| q Quit    s Sort    h Hide names    t Theme    ? Explain    ↑↓ More                                                                                                                                    |

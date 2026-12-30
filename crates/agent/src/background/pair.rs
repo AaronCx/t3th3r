@@ -134,7 +134,7 @@ fn rewrite(file: &mut File, text: &str) -> io::Result<()> {
 }
 
 /// The name of this computer in a form that the hub takes.
-fn computer_name() -> String {
+pub fn computer_name() -> String {
     let name = printable(&system_name().unwrap_or_default());
     match name.is_empty() {
         true if cfg!(windows) => "PC".into(),
