@@ -1,6 +1,7 @@
-use super::super::cells::{BLOCKS, changes};
+use super::super::cells::{BLOCKS, changes, is_drawing};
 use super::super::screen::{Screen, Shown};
 use super::*;
+use lists::{chosen_at, running};
 use machines::Form;
 use serde_json::{Value as Json, json};
 use std::collections::BTreeMap;
@@ -22,6 +23,9 @@ const LIVE: State = State {
     is_followed: false,
     moved_ms: None,
     list: None,
+    scheme: Some(Scheme::FIRST),
+    old_scheme: None,
+    computer: String::new(),
 };
 
 fn devices(json: &str) -> Devices {
@@ -476,7 +480,7 @@ fn text(link: Link, size: (usize, usize), state: &State) -> String {
 
 /// The code of a color, as the cells of a `Screen` have it.
 fn code(color: Color) -> String {
-    let code = Colors::All.code(38, color).unwrap();
+    let code = Colors::All.code(38, color, Scheme::FIRST).unwrap();
     code.split_once(';').unwrap().1.into()
 }
 
@@ -524,7 +528,6 @@ fn explained(start: usize) -> State {
 #[cfg(target_os = "macos")]
 #[test]
 fn the_screens_are_the_frozen_ones() {
-    use lists::{chosen_at, running};
     let [alert, six, bad] = [alert(), six(), bad()].map(running);
     let (names, large, twelve) = (names(), fleet(&[large()], &[]), twelve());
     let away = fleet(&[studio(), desk(), away(laptop(), "offline", 4)], &[]);
@@ -620,6 +623,27 @@ fn the_screens_are_the_frozen_ones() {
         ("Names are hidden", live(&alert), (80, 24), hidden.clone()),
         ("Names are hidden", live(&alert), (120, 36), hidden),
         ("A program has left", live(&left), (120, 36), last),
+        (
+            "The color themes",
+            live(&alert),
+            (120, 40),
+            themes(Scheme::FIRST),
+        ),
+        (
+            "The color themes",
+            live(&alert),
+            (45, 24),
+            themes(Scheme::FIRST.step(3)),
+        ),
+        (
+            "The color themes",
+            live(&alert),
+            (38, 12),
+            State {
+                computer: "Example Workstation".into(),
+                ..themes(Scheme::FIRST.step(11))
+            },
+        ),
         ("Explained", live(&alert), (120, 30), explained(0)),
         ("Explained", live(&alert), (80, 24), explained(0)),
         (
@@ -709,6 +733,7 @@ fn each_window_and_each_fleet_has_a_picture() {
                 ..LIVE
             });
             states.extend(all.devices.iter().take(4).map(|one| only(&one.id)));
+            let live = LIVE;
             let states = states.iter().map(|state| (Link::Live(all), state));
             let more = [
                 Link::Connecting,
@@ -717,7 +742,7 @@ fn each_window_and_each_fleet_has_a_picture() {
                 Link::Gone(Problem::OtherVersion, Some(all)),
                 Link::Gone(Problem::NoAnswer, None),
             ];
-            for (link, state) in states.chain(more.into_iter().map(|link| (link, &LIVE))) {
+            for (link, state) in states.chain(more.into_iter().map(|link| (link, &live))) {
                 // All of them take half a minute, and the next width has the others.
                 turn += 1;
                 if turn % 3 > 0 {
@@ -1447,6 +1472,135 @@ fn a_letter_on_a_color_has_a_role_of_its_own() {
     }
 }
 
+/// The list of the themes with this one, on a computer with an invented name.
+fn themes(scheme: Scheme) -> State {
+    State {
+        scheme: Some(scheme),
+        old_scheme: Some(Scheme::FIRST),
+        computer: "Studio".into(),
+        ..LIVE
+    }
+}
+
+/// Somebody chooses between them, so each row has the colors of its theme also while everything behind it is pale.
+#[test]
+fn a_silent_hub_changes_no_row_in_the_list_of_the_themes() {
+    let all = alert();
+    let [live, silent] = [Link::Live(&all), Link::Reconnecting(&all)].map(|link| {
+        let mut grid = draw(
+            link,
+            &Past::default(),
+            at(NOW),
+            (45, 24),
+            &themes(Scheme::FIRST),
+        );
+        let rows = grid.area(1, 10, 43, 12);
+        rows.map(|cell| cell.clone()).collect::<Vec<_>>()
+    });
+    assert!(live == silent);
+    for (cells, one) in live.chunks(43).zip(Scheme::all()) {
+        assert!(cells.iter().all(|cell| cell.ground == TILE.of(one)));
+        let bars = cells.iter().filter(|cell| cell.text() == "▄");
+        let mut bars: Vec<_> = bars.map(|cell| cell.ink).collect();
+        bars.dedup();
+        let six = [CPU, GPU, MEMORY, HEAT, POWER, EMBER];
+        assert_eq!(bars, six.map(|color| color.of(one)));
+    }
+}
+
+/// All that stands in a cell of these pictures, in all twelve themes, in all colors and with 256 ones.
+#[test]
+fn each_sign_can_be_seen_in_each_theme() {
+    let mut signs: Vec<(char, Color, Color)> = Vec::new();
+    let mut away = running(fleet(
+        &[tight(), away(desk(), "offline", 4), stale(laptop())],
+        &[],
+    ));
+    away.alerts = running(alert()).alerts;
+    // Words on a bar, and high values without an alert.
+    let raised = with(
+        studio(),
+        json!({"memory_used": 24.0, "memory_pressure": 1, "cpu_usage": -99}),
+    );
+    let mut high = desk();
+    high["gpus"][0]["metrics"]["vram_used"]["high"] = json!(true);
+    let odd = [raised, high, large(), stale(named(large(), "Rack"))];
+    let odd = fleet(&odd, &[]);
+    for all in [
+        running(alert()),
+        running(six()),
+        running(bad()),
+        twelve(),
+        away,
+        odd,
+    ] {
+        let past = past_of(&all);
+        let states = [
+            LIVE,
+            only("Studio"),
+            chosen_at(1, LIVE, &all),
+            explained(0),
+            themes(Scheme::FIRST),
+        ];
+        let links = [
+            Link::Live(&all),
+            Link::Reconnecting(&all),
+            Link::Connecting,
+            Link::Gone(Problem::NoAnswer, Some(&all)),
+        ];
+        for size in [
+            (170, 50),
+            (120, 40),
+            (120, 20),
+            (80, 24),
+            (80, 12),
+            (45, 42),
+            (45, 24),
+            (38, 12),
+        ] {
+            for (link, state) in links
+                .iter()
+                .flat_map(|link| states.iter().map(move |state| (link, state)))
+            {
+                let mut grid = draw(*link, &past, at(NOW), size, state);
+                for cell in grid.area(0, 0, size.0, size.1) {
+                    let sign = cell.text().chars().next().unwrap_or(' ');
+                    // All letters have one rule.
+                    let sign = if is_drawing(sign) || sign == ' ' {
+                        sign
+                    } else {
+                        'a'
+                    };
+                    let own = (sign, cell.ink, cell.ground);
+                    if sign != ' ' && !signs.contains(&own) {
+                        signs.push(own);
+                    }
+                }
+            }
+        }
+    }
+    let mut faults = Vec::new();
+    for scheme in Scheme::all() {
+        for (sign, ink, ground) in &signs {
+            for is_indexed in [false, true] {
+                if let Some(fault) = sight::fault(*sign, *ink, *ground, scheme, is_indexed) {
+                    let form = if is_indexed { "256" } else { "all" };
+                    let name = scheme.name();
+                    faults.push(format!(
+                        "{name} {form}: {sign} {ink:?} on {ground:?}: {fault}"
+                    ));
+                }
+            }
+        }
+    }
+    assert!(
+        faults.is_empty(),
+        "{} signs\n{}",
+        signs.len(),
+        faults.join("\n")
+    );
+}
+
 /// They stand below each other.
 #[test]
 fn the_memory_of_a_card_is_not_as_blue_as_the_other_one() {
@@ -1498,15 +1652,24 @@ fn keys(link: Link, size: (usize, usize), state: &State) -> String {
 fn the_last_row_has_only_the_keys_that_do_something() {
     let (one, three, twelve) = (fleet(&[studio()], &[]), alert(), twelve());
     let wide = (80, 24);
+    let plain = State {
+        scheme: None,
+        ..LIVE
+    };
     for (link, size, state, expected) in [
-        (Link::Connecting, wide, LIVE, "q Quit ? Explain"),
-        (Link::Live(&one), wide, LIVE, "q Quit ? Explain"),
-        (Link::Live(&three), wide, LIVE, "q Quit m Machine ? Explain"),
+        (Link::Connecting, wide, LIVE, "q Quit t Theme ? Explain"),
+        (Link::Live(&one), wide, LIVE, "q Quit t Theme ? Explain"),
+        (
+            Link::Live(&three),
+            wide,
+            LIVE,
+            "q Quit m Machine t Theme ? Explain",
+        ),
         (
             Link::Gone(Problem::NoAnswer, Some(&three)),
             wide,
             LIVE,
-            "q Quit ? Explain",
+            "q Quit t Theme ? Explain",
         ),
         (Link::Live(&three), (80, 60), explained(0), "q Quit ? Close"),
         (
@@ -1519,24 +1682,37 @@ fn the_last_row_has_only_the_keys_that_do_something() {
             Link::Live(&twelve),
             (45, 24),
             LIVE,
-            "q Quit m Machine ? Explain",
+            "q Quit m Machine t Theme ? Explain",
         ),
         (
             Link::Live(&twelve),
             (45, 12),
             LIVE,
-            "q Quit m Machine ? Explain ↑↓ More",
+            "q Quit m Machine t Theme ? Explain ↑↓ More",
         ),
         (
             Link::Live(&twelve),
             (38, 12),
             LIVE,
-            "q Quit m Machine ? Explain ↑↓ More",
+            "q Quit m Machine t Theme ? ↑↓",
         ),
         (
             Link::Live(&twelve),
             (45, 12),
             only("Rack 1"),
+            "q Quit m Machine t Theme ? Explain",
+        ),
+        (
+            Link::Live(&three),
+            (38, 12),
+            themes(Scheme::FIRST),
+            "t Next ↑↓ Look Enter Keep Esc Back",
+        ),
+        // A terminal without colors has no themes.
+        (
+            Link::Live(&three),
+            wide,
+            plain,
             "q Quit m Machine ? Explain",
         ),
     ] {

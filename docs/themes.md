@@ -1,8 +1,8 @@
 # The color themes
 
-[The page of the hub](../README.md#color-themes) has twelve color themes. Nine of them use the colors of themes for code editors. Their authors have nothing to do with T3TH3R. The names only say where the colors come from.
+[The page of the hub](../README.md#color-themes) and [the view in the terminal](../README.md#color-themes-in-the-terminal) have the same twelve color themes. Nine of them use the colors of themes for code editors. Their authors have nothing to do with T3TH3R. The names only say where the colors come from.
 
-**This page says whose colors they are.** The values themselves are in `web/src/page.css`, one rule for each theme.
+**This page says whose colors they are.** The values themselves are in `web/src/page.css`, one rule for each theme. `crates/agent/src/view/schemes.rs` has them again for the terminal, and a test compares the two.
 
 ## Where the colors come from
 
@@ -33,6 +33,15 @@ All nine have the MIT license. Each link leads to the state of the files from wh
 - **Everything else is mixed** from the colors of the same theme: frames, stripes, the empty part of a bar, the keys, and often the links and the row that you have chosen.
 
 A test checks every theme: small text has a contrast of at least 4.5 to 1, the bars have at least 3 to 1, and no two readings look alike. CPU, GPU, memory and an alert stay apart also for people who cannot tell red from green.
+
+## In the terminal
+
+`t3th3r watch` has the values of the page if the terminal can show 16 million colors. Four things are different:
+
+- **The frame of a card and the VRAM** have a color of their own there, mixed from the colors of the theme.
+- **With 256 colors** each color is one that the terminal has. We chose these by the same rules, not only by the smallest distance. All dark grounds become gray there, so Night Owl loses its dark blue, and the dark themes differ only by their bars, their text and their accent. RAM and VRAM look the same in some themes. In tmux over SSH, tmux chooses the colors instead, until you make [a small change](../README.md#color-themes-in-the-terminal).
+- **Three contrasts are lower.** While the hub is silent, everything is pale, and the head of a list has at least 3.9 to 1. The graph of the watts in Flexoki Light has 2.4 to 1. With 256 colors, the word for memory in T3TH3R has 4.3 to 1 on every second row.
+- **The line of `t3th3r status --line`** has no theme. It stands in tmux or in Claude Code, beside colors that are not ours.
 
 ## The MIT license
 

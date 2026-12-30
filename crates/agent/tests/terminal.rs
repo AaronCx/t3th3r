@@ -477,6 +477,133 @@ fn the_keys_order_hide_and_choose_the_programs() {
     assert_end(&mut view, 0);
 }
 
+/// Stands on each cell of the last row.
+fn has_colors_of(ground: &'static str) -> impl Fn(&Screen) -> bool {
+    move |screen| screen.is_second && screen.cells.last().unwrap().ground == ground
+}
+
+const T3TH3R: &str = "2;34;42;53";
+const SOFT: &str = "2;32;32;32";
+const DRACULA: &str = "2;52;54;65";
+const DARK_MODERN: &str = "2;41;41;41";
+const NIGHT_OWL: &str = "2;14;34;51";
+
+#[test]
+fn a_theme_changes_all_colors_and_the_next_start_has_it_too() {
+    let home = Home::new("theme");
+    let _hub = FakeHub::start(&home);
+    let file = home.data().join("hub.scheme");
+    let start = |words: &[&str]| {
+        let mut command = home.command(&[&["watch"][..], words].concat());
+        command.env("COLORTERM", "truecolor");
+        Pty::start(command, WIDE)
+    };
+    let is_open = has(" Color theme ─");
+    let mut view = start(&[]);
+    view.until("live", is_live);
+    assert!(has_colors_of(T3TH3R)(&view.screen) && !is_open(&view.screen));
+    // Enter keeps something only while the list is open.
+    view.press("\rt");
+    view.until("the list", &is_open);
+    assert!(!file.exists());
+    // The numbers go on behind it.
+    assert!(is_live(&view.screen) && has("▶ T3TH3R")(&view.screen));
+    // Both arrows, as a terminal sends them, and then `t`.
+    view.press("\u{1b}[B\u{1b}[Bt");
+    view.until("the third one further", |screen| {
+        has_colors_of(DRACULA)(screen) && has("▶ Dracula")(screen)
+    });
+    // Nothing of the old theme stays.
+    let has_old = |screen: &Screen| {
+        let old = [T3TH3R, "2;12;14;18", "2;22;26;34"];
+        // The row of a theme has its own ground.
+        let own = screen
+            .cells
+            .iter()
+            .filter(|cell| old.contains(&&*cell.ground));
+        own.count()
+    };
+    assert!(has_old(&view.screen) <= 38);
+    view.press("\u{1b}");
+    view.until("the old one", |screen| {
+        has_colors_of(T3TH3R)(screen) && !is_open(screen)
+    });
+    assert!(!file.exists());
+    view.press("tt");
+    view.until("the next one", has_colors_of(SOFT));
+    assert!(!file.exists());
+    view.press("\r");
+    view.until("closed", |screen| !is_open(screen));
+    view.until("kept", |_| file.exists());
+    assert_eq!(has_old(&view.screen), 0);
+    // Another terminal begins with it, and what somebody chooses there changes nothing here.
+    let mut other = start(&[]);
+    other.until("the same", |screen| {
+        is_live(screen) && has_colors_of(SOFT)(screen)
+    });
+    other.press("tt\r");
+    let text = || fs::read_to_string(&file).unwrap();
+    other.until("kept", |_| text() == "dark-modern\n");
+    // The end with an open list keeps nothing.
+    other.press("tt");
+    other.until("Dracula", has_colors_of(DRACULA));
+    other.press("q");
+    assert_end(&mut other, 0);
+    assert_eq!(text(), "dark-modern\n");
+    // The last one counts.
+    assert!(has_colors_of(SOFT)(&view.screen));
+    view.press("t\r");
+    view.until("kept again", |_| text() == "soft\n");
+    view.press("q");
+    assert_end(&mut view, 0);
+    // Only for this start, also with the name as it stands in the list.
+    for (name, ground) in [("dracula", DRACULA), ("Night Owl", NIGHT_OWL)] {
+        let mut view = start(&["--scheme", name]);
+        view.until("the one of the option", has_colors_of(ground));
+        view.press("q");
+        assert_end(&mut view, 0);
+        assert_eq!(text(), "soft\n");
+    }
+    // Nobody knows this one.
+    fs::write(&file, "\u{1b}[31mgone").unwrap();
+    let mut view = start(&[]);
+    view.until("the first one", has_colors_of(T3TH3R));
+    view.press("t");
+    view.until("the list", &is_open);
+    view.press("tt");
+    view.until("the third one", has_colors_of(DARK_MODERN));
+    view.press("q");
+    assert_end(&mut view, 0);
+    let mut names: Vec<_> = fs::read_dir(home.data())
+        .unwrap()
+        .map(|file| file.unwrap().file_name())
+        .collect();
+    names.sort();
+    assert_eq!(names, ["hub.lock", "hub.scheme", "hub.viewer"]);
+}
+
+#[test]
+fn an_unknown_theme_is_a_mistake_and_all_names_help() {
+    let home = Home::new("unknown theme");
+    let output = |words: &[&str]| {
+        let mut command = home.command(words);
+        let output = command.stdin(Stdio::null()).output().unwrap();
+        assert!(output.stdout.is_empty());
+        (
+            output.status.code(),
+            String::from_utf8(output.stderr).unwrap(),
+        )
+    };
+    let all = "There is no such color theme. These are: t3th3r, soft, dark-modern, dracula, night-owl, one-dark, \
+               tokyo-night, gruvbox-dark, catppuccin-mocha, lime, light-modern, flexoki-light\n";
+    for name in ["draculaa", "dracula soft", "", "\u{1b}[31m"] {
+        let own = output(&["watch", "--scheme", name]);
+        assert_eq!(own, (Some(2), all.into()), "{name:?}");
+    }
+    let (code, text) = output(&["watch", "--scheme"]);
+    assert!(code == Some(2) && text.starts_with("Usage: "), "{text}");
+}
+
 /// Each answer wakes the view. Without that it would come with the next second.
 #[test]
 fn an_answer_is_shown_at_once() {
@@ -742,6 +869,9 @@ fn a_terminal_gets_only_the_colors_that_it_has() {
         assert!(is_form(expected), "{variables:?}");
         assert_eq!(is_form("8;2;"), expected == ground, "{variables:?}");
         assert_eq!(is_form("8;5;"), expected == "48;5;233", "{variables:?}");
+        // Without colors there is nothing to choose.
+        let has_key = has("t Theme")(&view.screen);
+        assert_eq!(has_key, !expected.is_empty(), "{variables:?}");
         view.press("q");
         assert_end(&mut view, 0);
     }

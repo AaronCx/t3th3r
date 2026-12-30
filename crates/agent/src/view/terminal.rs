@@ -42,6 +42,7 @@ pub enum Key {
     Letter(char),
     Up,
     Down,
+    Enter,
     Esc,
 }
 
@@ -450,6 +451,7 @@ impl Typed {
                     }
                 }
                 [ESC, ..] => (Some(Key::Esc), 1),
+                [b'\r' | b'\n', ..] => (Some(Key::Enter), 1),
                 // No key here has another letter.
                 [letter, ..] => (
                     letter
@@ -498,9 +500,10 @@ mod tests {
 
     #[test]
     fn keys_come_whole_or_in_pieces() {
-        use Key::{Down, Esc, Letter, Up};
+        use Key::{Down, Enter, Esc, Letter, Up};
         for (text, expected) in [
             ("q", vec![Letter('q')]),
+            ("\r\n", vec![Enter, Enter]),
             ("m?\u{3}", vec![Letter('m'), Letter('?'), Letter('\u{3}')]),
             ("\u{1b}[A\u{1b}[B", vec![Up, Down]),
             // Some terminals send this in another mode, or with Shift.

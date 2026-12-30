@@ -206,7 +206,7 @@ The hub is the same program in another role. It runs on one computer and keeps t
 | `t3th3r hub price 0.20 [--from 2026-01-01]` | Sets your price of electricity in dollars, from this date on or from today on. See [What it costs](#what-it-costs). |
 | `t3th3r hub price` | Prints all prices and says which one counts today |
 | `t3th3r status --line` | Prints the state of all machines in one line, on the computer with the hub. See [In the terminal](#in-the-terminal), also for its options. |
-| `t3th3r watch` | Shows all machines live in the terminal, only on a Mac so far and on the computer with the hub. `q` ends it. See [Watch live](#watch-live). |
+| `t3th3r watch [--scheme NAME]` | Shows all machines live in the terminal, only on a Mac so far and on the computer with the hub. `q` ends it. See [Watch live](#watch-live). |
 | `t3th3r hub uninstall` | Stops the hub and deletes its job and its program |
 
 `hub pair`, `hub revoke` and `hub price` also work while the hub is running.
@@ -312,7 +312,7 @@ One browser can show the page four times. One more ends the oldest one. That one
 - **Only this browser changes,** in all its pages that are open, and it remembers your choice. A phone and a computer can have different ones.
 - **If your system has its own high-contrast colors,** the page uses those, and there is no list.
 
-[Whose colors these are](docs/themes.md) stands on a page of its own, with their license.
+The view in the terminal has [the same twelve](#color-themes-in-the-terminal), with a choice of its own. [Whose colors these are](docs/themes.md) stands on a separate page, with their license.
 
 #### The programs on the page
 
@@ -438,7 +438,7 @@ The same browser can read the past of one machine at `http://127.0.0.1:7433/t3th
 
 ### In the terminal
 
-On the computer with the hub, also over SSH, `t3th3r status --line` prints the state of all machines in one line, and [`t3th3r watch`](#watch-live) shows them live. Both need no code and change nothing.
+On the computer with the hub, also over SSH, `t3th3r status --line` prints the state of all machines in one line, and [`t3th3r watch`](#watch-live) shows them live. Both need no code and change nothing on the hub.
 
 ```
 ● 3 of 3 │ Studio GPU 72% CPU 41% │ Desk GPU 96% CPU 34% │ Laptop GPU  9% CPU 17% │ 358 W est.
@@ -481,8 +481,8 @@ alias fleet='t3th3r status --line'
 - **Graphs show the last 5 minutes** of the CPU and the GPU, where there is room for them, and of the power too if you look at one machine. They are complete from the start, because the hub has kept the readings. Without a reading for over 5 seconds a graph has a gap. The line below a graph says if nothing new has come since a certain time. If there is room, it also names a gap that is too short to see.
 - **Below them are the programs** that use the most, as [on the page](#the-programs-on-the-page): the largest of each machine, not all, and from a Mac only those of one account. From 117 columns on, and if the list has at least 10 lines, the details of one stand beside it, such as its part of all that is in use and the watts of its machine. With fewer lines the list gets shorter, and then it goes away. Its order changes at most every 5 seconds, and not for 5 seconds after an arrow key.
 - **The names of programs are visible in it,** also to somebody who sees your screen. `h` hides them in the whole view until you press it again or end the view. The next start shows them. The line of `status` never has one.
-- **The numbers and words are those of [the page](#the-page).** Orange is something to look at.
-- **Gray numbers are old.** If the hub is silent for 5 seconds, all of them turn gray, and only an alert stays orange. After a minute they are gone, and the view says what to do. When the hub is back, it goes on by itself.
+- **The numbers and words are those of [the page](#the-page).** The color of an alert means that there is something to look at, orange in the first theme.
+- **Pale numbers are old.** If the hub is silent for 5 seconds, all of them turn pale, and only an alert keeps its color. After a minute they are gone, and the view says what to do. When the hub is back, it goes on by itself.
 
 | Key | What it does |
 | --- | --- |
@@ -490,6 +490,7 @@ alias fleet='t3th3r status --line'
 | `s` | Sorts the programs by CPU, by memory or by name. By name only while the names are visible. |
 | `m` | Shows one machine with all that there is room for, such as three large graphs, the parts of its watts and only its programs. Then the next one, and after the last one all again. |
 | `h` | Hides the names of the programs, or shows them again |
+| `t` | Opens the list of [the color themes](#color-themes-in-the-terminal) |
 | `?` | Explains the signs, colors and words. `?` or Esc closes it. |
 | `↑` `↓` | Choose a program if its details stand beside the list. Otherwise they scroll the programs, a long list of machines, or the explanation. |
 
@@ -499,7 +500,22 @@ The last row has only the keys that do something at the moment.
 
 **Only on the page** are where a number comes from and how old it is, the value at one moment of a graph, and all the other readings, such as the heat of a second GPU.
 
-It takes the 16 million colors only from a terminal that sets `COLORTERM`. SSH does not send that, so there it has 256. With [`NO_COLOR`](https://no-color.org) it has only bold and reversed letters. It writes no file. At its end the terminal is as before. `kill -9` leaves it broken: then type `reset`, or open a new window. A script gets an error and the exit code 2, because it needs a terminal. For a script there is [`t3th3r status --line`](#in-the-terminal).
+It takes the 16 million colors only from a terminal that sets `COLORTERM`. SSH does not send that, so there it has 256. [In tmux](#color-themes-in-the-terminal) that is different. With [`NO_COLOR`](https://no-color.org) it has only bold and reversed letters. The only file that it writes is `hub.scheme`, with the theme that you keep. At its end the terminal is as before. `kill -9` leaves it broken: then type `reset`, or open a new window. A script gets an error and the exit code 2, because it needs a terminal. For a script there is [`t3th3r status --line`](#in-the-terminal).
+
+#### Color themes in the terminal
+
+**Press `t` to choose one of [the twelve themes of the page](#color-themes).** The list opens at the lower right, and the numbers behind it go on.
+
+![The same three invented machines in the terminal in four themes: Dracula, Night Owl, Gruvbox Dark and Light Modern](docs/images/watch-themes.png)
+
+- **The view changes at once.** `t` goes to the next theme, and the arrows go through the list.
+- **Enter keeps the theme** on the computer that the list names. Over SSH that is the one with the hub, not the one in front of you. Its page and its other open terminals stay as they are, and the next start of `watch` has the new theme. If the file cannot be written, the theme counts until you end the view.
+- **Esc brings the old one back.** `q` ends the view and keeps nothing.
+- **For one start only,** type the name: `t3th3r watch --scheme night-owl`. With a wrong name you get the list of all names and the exit code 2.
+- **With 256 colors** the themes are less exact, and [most dark ones look alike](docs/themes.md#in-the-terminal). With `NO_COLOR` there is no list.
+- **In tmux over SSH,** two bars can look the same. tmux sets `COLORTERM` itself since version 3.6, so `watch` sends all colors, and tmux replaces them with the nearest of 256. If your terminal has 16 million colors, put `set -as terminal-features ',*:RGB'` into `~/.tmux.conf`, load it and attach again. If it has only 256, start the view with `COLORTERM= t3th3r watch`.
+
+The line of [`t3th3r status --line`](#in-the-terminal) keeps its own colors.
 
 ### In tmux and Claude Code
 
@@ -580,7 +596,7 @@ The hub listens on port 7433 of two addresses: `127.0.0.1`, and the address of t
 | Log | `~/Library/Logs/T3TH3R/hub.log` | `%LOCALAPPDATA%\T3TH3R\logs\hub.log` |
 | Job | `~/Library/LaunchAgents/t3th3r.hub.plist` | None |
 
-In the data folder, `hub.db`, `hub.db-wal` and `hub.db-shm` together are the database. The empty file `hub.lock` makes sure that only one hub uses it. **The database holds the names of your machines and of the paired browsers, the Tailscale addresses of both, the hardware and the readings of the machines, and your price of electricity, so keep it private.** It never holds the name of a program. `hub.viewer` has the address of the hub and the token for [the terminal](#in-the-terminal), which counts until the hub ends. On a Mac only your account can open these files.
+In the data folder, `hub.db`, `hub.db-wal` and `hub.db-shm` together are the database. The empty file `hub.lock` makes sure that only one hub uses it. **The database holds the names of your machines and of the paired browsers, the Tailscale addresses of both, the hardware and the readings of the machines, and your price of electricity, so keep it private.** It never holds the name of a program. `hub.viewer` has the address of the hub and the token for [the terminal](#in-the-terminal), which counts until the hub ends. `hub.scheme` has the name of [the color theme in the terminal](#color-themes-in-the-terminal), after you have kept one. On a Mac only your account can open these files.
 
 The log has the same size and times as [the log of the agent](#the-log). It holds when the hub started, its version and process number, its port, whether it found Tailscale, pairings, errors, and how many requests, buckets or series it refused and why. It holds no names, addresses, codes, tokens, readings or prices.
 
@@ -645,7 +661,7 @@ The exit code is 0 for a pass, 1 for a broken rule and 2 if there is no result, 
 target/release/t3th3r hub uninstall
 ```
 
-This also deletes `hub.viewer`. If you have only used `hub run`, there is nothing to uninstall, and you can delete this file yourself. Its token no longer counts.
+This also deletes `hub.viewer` and `hub.scheme`. If you have only used `hub run`, there is nothing to uninstall, and you can delete these two files yourself. The token in the first one no longer counts.
 
 **The history stays.** If you do not need it, delete `hub.db`, `hub.db-wal`, `hub.db-shm` and `hub.lock` in the data folder afterwards, and `hub.log` and `hub.old.log` in the log folder. Never delete these files while a hub is running.
 

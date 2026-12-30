@@ -13,12 +13,12 @@ pub const SIGNS: [(&str, Color, &str); 12] = [
     ("║ paused", QUIET, "Its agent is paused"),
     ("— not known", QUIET, "The hub does not answer"),
     (
-        "▲ orange",
+        "▲ alert",
         EMBER,
         "Something to look at. A frame in this color: an alert",
     ),
     (
-        "gray",
+        "pale",
         QUIET,
         "An old number: its machine or the hub is silent",
     ),

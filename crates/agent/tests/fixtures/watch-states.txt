@@ -12,7 +12,7 @@ What `watch` shows of invented machines, without the colors.
 |                                                                                |
 |                                                                                |
 |                                                                                |
-| q Quit    ? Explain                                                            |
+| q Quit    t Theme    ? Explain                                                 |
 
 # No machine, 80 x 12
 | T3TH3R   ● Live 14:14                                                          |
@@ -26,7 +26,7 @@ What `watch` shows of invented machines, without the colors.
 |╰──────────────────────────────────────────────────────────────────────────────╯|
 |                                                                                |
 |                                                                                |
-| q Quit    ? Explain                                                            |
+| q Quit    t Theme    ? Explain                                                 |
 
 # No machine, 45 x 16
 | T3TH3R   ● Live 14:14                       |
@@ -44,7 +44,7 @@ What `watch` shows of invented machines, without the colors.
 |╰───────────────────────────────────────────╯|
 |                                             |
 |                                             |
-| q Quit    ? Explain                         |
+| q Quit    t Theme    ? Explain              |
 
 # The last answer is some seconds old, 80 x 24
 | T3TH3R   ◐ Reconnecting   ▲ 1 alert  Memory tight on Studio   $0.78 est. today |
@@ -70,7 +70,7 @@ What `watch` shows of invented machines, without the colors.
 |│ Example Browser          Laptop   █▏              8%  ██▋             3.2 GB │|
 |│ Example Browser          Studio   ▋               5%  █▏              4.1 GB │|
 |╰─ On Studio and Laptop only the programs of one account. ───────── 1–5 of 23 ─╯|
-| q Quit    s Sort    m Machine    h Hide names    ? Explain    ↑↓ More          |
+| q Quit   s Sort   m Machine   h Hide names   t Theme   ? Explain   ↑↓ More     |
 
 # The hub is gone, 80 x 14
 | T3TH3R   ▲ Hub not running                                                     |
@@ -86,7 +86,7 @@ What `watch` shows of invented machines, without the colors.
 |│ — Laptop  not known  Last seen 14:14                                         │|
 |╰──────────────────────────────────────────────────────────────────────────────╯|
 |                                                                                |
-| q Quit    ? Explain                                                            |
+| q Quit    t Theme    ? Explain                                                 |
 
 # There was never one, 45 x 12
 | T3TH3R   ▲ Hub not running                  |
@@ -100,7 +100,7 @@ What `watch` shows of invented machines, without the colors.
 |╰───────────────────────────────────────────╯|
 |                                             |
 |                                             |
-| q Quit    ? Explain                         |
+| q Quit    t Theme    ? Explain              |
 
 # It hangs, 45 x 16
 | T3TH3R   ▲ Hub unreachable                  |
@@ -118,7 +118,7 @@ What `watch` shows of invented machines, without the colors.
 |                                             |
 |                                             |
 |                                             |
-| q Quit    ? Explain                         |
+| q Quit    t Theme    ? Explain              |
 
 # Another version, 80 x 16
 | T3TH3R   ▲ Install the hub again                                               |
@@ -136,7 +136,7 @@ What `watch` shows of invented machines, without the colors.
 |                                                                                |
 |                                                                                |
 |                                                                                |
-| q Quit    ? Explain                                                            |
+| q Quit    t Theme    ? Explain                                                 |
 
 # Names are hidden, 80 x 24
 | T3TH3R   ● Live 14:14   ▲ 1 alert  Memory tight on Studio     $0.78 est. today |
@@ -162,7 +162,7 @@ What `watch` shows of invented machines, without the colors.
 |│ hidden                   Studio   ▏              <1%  ▉               3.3 GB │|
 |│ hidden                   Laptop   █▏              8%  ██▋             3.2 GB │|
 |╰─ On Studio and Laptop only the programs of one account. ───────── 1–5 of 23 ─╯|
-| q Quit    s Sort    m Machine    h Show names    ? Explain    ↑↓ More          |
+| q Quit   s Sort   m Machine   h Show names   t Theme   ? Explain   ↑↓ More     |
 
 # Names are hidden, 120 x 36
 | Fleet Monitor   T3TH3R  ● Live 14:14   ▲ 1 alert  Memory tight on Studio since 14:09                  $0.78 est. today |
@@ -200,7 +200,7 @@ What `watch` shows of invented machines, without the colors.
 |│ hidden                   Desk     ▍               2%  ▉               2.2 GB ││ The GPU is not measured per program. │|
 |│ hidden                   Studio   ▏              <1%  ▋               2.2 GB ││                                      │|
 |╰─ On Studio and Laptop only the programs of one account. ───────── 1–9 of 23 ─╯╰──────────────────────────────────────╯|
-| q Quit    s Sort    m Machine    h Show names    ? Explain    ↑↓ Program                                               |
+| q Quit    s Sort    m Machine    h Show names    t Theme    ? Explain    ↑↓ Program                                    |
 
 # A program has left, 120 x 36
 | Fleet Monitor   T3TH3R  ● Live 14:14   ▲ 1 alert  Memory tight on Studio since 14:09                  $0.78 est. today |
@@ -238,7 +238,89 @@ What `watch` shows of invented machines, without the colors.
 |│ Windows services         Desk     ▏               1%  ▍               0.9 GB ││                                      │|
 |│ Example Mail             Laptop   ▎               1%  ▋               0.8 GB ││                                      │|
 |╰─ On Studio and Laptop only the programs of one account. ───────── 1–9 of 22 ─╯╰──────────────────────────────────────╯|
-| q Quit    s Sort    m Machine    h Hide names    ? Explain    ↑↓ Program                                               |
+| q Quit    s Sort    m Machine    h Hide names    t Theme    ? Explain    ↑↓ Program                                    |
+
+# The color themes, 120 x 40
+| Fleet Monitor   T3TH3R  ● Live 14:14   ▲ 1 alert  Memory tight on Studio since 14:09                  $0.78 est. today |
+| ONLINE      CPU CORES  GPU                   MEMORY         POWER                  COST               ENERGY TODAY     |
+| 3 of 3      28         28 cores              112 GB         358 W est.             8.9 ¢/h est.       3.1 kWh est.     |
+|                        and 1 graphics card   RAM and VRAM   PCs: CPU and GPU only  $64 a month est.                    |
+|                                                                                                                        |
+|╭─ ▲ Studio ─ Example Chip, 12 CPU cores, 20 GPU cores, 48 GB ─────────────────────────────── Up 10 d 19 h ─ ● online ─╮|
+|│ CPU  █████████████▏░░░░░░░░░░░░░░░░░░   41%                             ▁▁▁▁▁            Heat  68 °C normal          │|
+|│ GPU  ███████████████████████░░░░░░░░░   72%                 CPU  ▃▂▃▂▂▃▃█████▇▆▆▆▆▆▆▆▆▆  Power 58.0 W                │|
+|│ RAM  █pressure high███████████████▊░░  44.7 of 48 GB est.               ▅▅▅▅▆▃▃▃▃▃▃▃▃▃▃  Cost  1.4 ¢/h est.          │|
+|│ Swap                                    6.2 GB              GPU  ▁▁▁▁▁▁▁███████████████  Fan   1,450 rpm             │|
+|╰──────────────────────────────────────────────────────────────────────── last 5 minutes ──────────────────────────────╯|
+|╭─ Desk ─ 8 CPU cores, 1 graphics card with 16 GB, 32 GB ────────────────────────────────────── Up 2 d 1 h ─ ● online ─╮|
+|│ CPU  ██████████▉░░░░░░░░░░░░░░░░░░░░░   34%                                              Heat  64 °C graphics card   │|
+|│ GPU  ██████████████████████████████▊░   96%                 CPU  ▂▂  ▁▂▂▁▄▆▅▅▅▅▅▅▅▅▅▅▅▅  Power 286 W est.            │|
+|│ RAM  ███████████████████▍░░░░░░░░░░░░  19.4 of 32 GB                     ▂▆▆▆▆▆▆▆▆▇▆▇▇▇  Cost  7.2 ¢/h est.          │|
+|│ VRAM █████████████████████████▋░░░░░░  12.8 of 16 GB        GPU  ▁▁  ▁▁▁▁██████████████  GPU fan 1,620 rpm           │|
+|╰──────────────────────────────────────────────────────────────────────── last 5 minutes ──────────────────────────────╯|
+|╭─ Laptop ─ Example Chip, 8 CPU cores, 8 GPU cores, 16 GB ────────────────────────────────── Up 9 h 36 min ─ ● online ─╮|
+|│ CPU  █████▌░░░░░░░░░░░░░░░░░░░░░░░░░░   17%                                              Heat  46 °C normal          │|
+|│ GPU  ██▉░░░░░░░░░░░░░░░░░░░░░░░░░░░░░    9%                 CPU  ▁▂▁▂▁▂▁▁▁▁▁▂▁▃▇▇▆▃▃▃▃▃  Power 13.6 W                │|
+|│ RAM  ███████████████████▎░░░░░░░░░░░░   9.6 of 16 GB est.                                Cost  0.34 ¢/h est.         │|
+|│ Swap                                      0 GB              GPU  ▁▁▁▁▁▁▁▁▁▁▁▁▁▂▃▃▃▁▁▂▁▂                              │|
+|╰──────────────────────────────────────────────────────────────────────── last 5 minutes ──────────────────────────────╯|
+|╭─ Programs ─ All 23  Studio 8  Desk 7  Laptop 8 ─────── the largest, not all ─╮╭─ model-server ───────────────────────╮|
+|│ Program                  Machine               ▼ CPU                  Memory ││ Desk                                 │|
+|│ ▶ model-server           Desk     ███▏           23%  ████            9.7 GB │╭─ Color theme ────────────────────────╮|
+|│ model-server             Studio   ██▊            21%  ██████▋        24.6 GB ││ ▶ T3TH3R           ▄▄ ▄▄ ▄▄ ▄▄ ▄▄ ▄▄ │|
+|│ python3                  Studio   █▏              9%  ▎               1.1 GB ││   Soft             ▄▄ ▄▄ ▄▄ ▄▄ ▄▄ ▄▄ │|
+|│ Example Browser          Laptop   █▏              8%  ██▋             3.2 GB ││   Dark Modern      ▄▄ ▄▄ ▄▄ ▄▄ ▄▄ ▄▄ │|
+|│ Example Browser          Studio   ▋               5%  █▏              4.1 GB ││   Dracula          ▄▄ ▄▄ ▄▄ ▄▄ ▄▄ ▄▄ │|
+|│ Example Game             Desk     ▋               4%  █               2.6 GB ││   Night Owl        ▄▄ ▄▄ ▄▄ ▄▄ ▄▄ ▄▄ │|
+|│ Example Browser          Desk     ▍               2%  ▉               2.2 GB ││   One Dark         ▄▄ ▄▄ ▄▄ ▄▄ ▄▄ ▄▄ │|
+|│ Example Editor           Studio   ▎               2%  ▌               1.9 GB ││   Tokyo Night      ▄▄ ▄▄ ▄▄ ▄▄ ▄▄ ▄▄ │|
+|│ Windows services         Desk     ▏               1%  ▍               0.9 GB ││   Gruvbox Dark     ▄▄ ▄▄ ▄▄ ▄▄ ▄▄ ▄▄ │|
+|│ Example Mail             Laptop   ▎               1%  ▋               0.8 GB ││   Catppuccin Mocha ▄▄ ▄▄ ▄▄ ▄▄ ▄▄ ▄▄ │|
+|│ Example Music            Laptop   ▏               1%  ▍               0.5 GB ││   Lime             ▄▄ ▄▄ ▄▄ ▄▄ ▄▄ ▄▄ │|
+|│ Example Photos           Studio   ▏              <1%  ▉               3.3 GB ││   Light Modern     ▄▄ ▄▄ ▄▄ ▄▄ ▄▄ ▄▄ │|
+|│ web pages                Studio   ▏              <1%  ▊               2.6 GB ││   Flexoki Light    ▄▄ ▄▄ ▄▄ ▄▄ ▄▄ ▄▄ │|
+|╰─ On Studio and Laptop only the programs of one account. ──────── 1–13 of 23 ─╯╰───────────────────── Kept on Studio ─╯|
+| t Next    ↑↓ Look    Enter Keep    Esc Back                                                                            |
+
+# The color themes, 45 x 24
+| T3TH3R   ● Live 14:14      $0.78 est. today |
+| ▲ 1 alert  Memory tight on Studio           |
+| POWER          COST            ENERGY TODAY |
+| 358 W est.     8.9 ¢/h est.    3.1 kWh est. |
+|╭─ Machines ────────────────────────────────╮|
+|│ ▲ Studio     68 °C  58.0 W   1.4 ¢/h est. │|
+|│   CPU  ███▎░░░░  41%  GPU  █████▊░░  72%  │|
+|│   RAM  ███████▌  93%  Swap 6.2 GB         │|
+|│ ● Desk  64 °C   286 W est.   7.2 ¢/h est. │|
+|╭─ Color theme ─────────────────────────────╮|
+|│   T3TH3R                ▄▄ ▄▄ ▄▄ ▄▄ ▄▄ ▄▄ │|
+|│   Soft                  ▄▄ ▄▄ ▄▄ ▄▄ ▄▄ ▄▄ │|
+|│   Dark Modern           ▄▄ ▄▄ ▄▄ ▄▄ ▄▄ ▄▄ │|
+|│ ▶ Dracula               ▄▄ ▄▄ ▄▄ ▄▄ ▄▄ ▄▄ │|
+|│   Night Owl             ▄▄ ▄▄ ▄▄ ▄▄ ▄▄ ▄▄ │|
+|│   One Dark              ▄▄ ▄▄ ▄▄ ▄▄ ▄▄ ▄▄ │|
+|│   Tokyo Night           ▄▄ ▄▄ ▄▄ ▄▄ ▄▄ ▄▄ │|
+|│   Gruvbox Dark          ▄▄ ▄▄ ▄▄ ▄▄ ▄▄ ▄▄ │|
+|│   Catppuccin Mocha      ▄▄ ▄▄ ▄▄ ▄▄ ▄▄ ▄▄ │|
+|│   Lime                  ▄▄ ▄▄ ▄▄ ▄▄ ▄▄ ▄▄ │|
+|│   Light Modern          ▄▄ ▄▄ ▄▄ ▄▄ ▄▄ ▄▄ │|
+|│   Flexoki Light         ▄▄ ▄▄ ▄▄ ▄▄ ▄▄ ▄▄ │|
+|╰────────────────────────── Kept on Studio ─╯|
+| t Next    ↑↓ Look    Enter Keep    Esc Back |
+
+# The color themes, 38 x 12
+| T3TH3R  ● Live 14:14      $0.78 est. |
+| ▲ 1 alert  Memory tight on Studio    |
+|╭─ Color theme ──────────────────────╮|
+|│   One Dark             ▄ ▄ ▄ ▄ ▄ ▄ │|
+|│   Tokyo Night          ▄ ▄ ▄ ▄ ▄ ▄ │|
+|│   Gruvbox Dark         ▄ ▄ ▄ ▄ ▄ ▄ │|
+|│   Catppuccin Mocha     ▄ ▄ ▄ ▄ ▄ ▄ │|
+|│   Lime                 ▄ ▄ ▄ ▄ ▄ ▄ │|
+|│   Light Modern         ▄ ▄ ▄ ▄ ▄ ▄ │|
+|│ ▶ Flexoki Light        ▄ ▄ ▄ ▄ ▄ ▄ │|
+|╰─ 6–12 of 12 ─ Kept on Example Wo… ─╯|
+| t Next ↑↓ Look Enter Keep Esc Back   |
 
 # Explained, 120 x 30
 | Fleet Monitor   T3TH3R  ● Live 14:14   ▲ 1 alert  Memory tight on Studio since 14:09                  $0.78 est. today |
@@ -248,25 +330,25 @@ What `watch` shows of invented machines, without the colors.
 |│ s  Sort by CPU, memory, name                                                and AI: how busy they are.               │|
 |│ m  All machines, or one of them                            RAM, VRAM        The memory of the computer, and the      │|
 |│ h  Hide or show names of programs                                           separate memory of a graphics card. The  │|
-|│ ?  Open and close this                                                      RAM of a Mac is always an estimate.      │|
-|│ ↑↓ See more programs                                       Swap, page file  What a Mac or Windows has moved from the │|
-|│                                                                             RAM to the disk.                         │|
-|│ Signs and colors                                           Heat             In °C. For a Mac also how hot it is, as  │|
-|│ ● online     Sends readings                                                 macOS says it: normal, warm, hot or very │|
-|│ ◐ waiting    No reading since the hub started                               hot.                                     │|
-|│ ◐ stale      Silent for over 5 s                           Memory pressure  How short of memory a Mac is, as macOS   │|
-|│ ○ offline    Silent for over a minute                                       says it: normal, raised or high.         │|
-|│ ║ paused     Its agent is paused                           W, kWh           Watts are what is used now, and kWh add  │|
-|│ — not known  The hub does not answer                                        up: 100 W for 10 hours are 1 kWh.        │|
-|│ ▲ orange     Something to look at. A frame in this color:  Sums             Watts and their cost are those of the    │|
-|│              an alert                                                       machines that are online and measure     │|
-|│ gray         An old number: its machine or the hub is                       them.                                    │|
-|│              silent                                        Programs         The largest, not all. On a Mac only      │|
-|│ — dash       No value, and never a 0                                        those of one account.                    │|
-|│ est.         The real one can differ                       Alert            A desktop is silent, or a Mac is hot or  │|
-|│ ███░░ bar    Full part: this value. Dots: the rest                          short of memory. It ends when that is    │|
-|│ ▃▃  ▃ gap    No reading for over 5 s                                        over.                                    │|
-|│                                                            More             The page has more: where each number     │|
+|│ t  Other colors for this view                                               RAM of a Mac is always an estimate.      │|
+|│ ?  Open and close this                                     Swap, page file  What a Mac or Windows has moved from the │|
+|│ ↑↓ See more programs                                                        RAM to the disk.                         │|
+|│                                                            Heat             In °C. For a Mac also how hot it is, as  │|
+|│ Signs and colors                                                            macOS says it: normal, warm, hot or very │|
+|│ ● online     Sends readings                                                 hot.                                     │|
+|│ ◐ waiting    No reading since the hub started              Memory pressure  How short of memory a Mac is, as macOS   │|
+|│ ◐ stale      Silent for over 5 s                                            says it: normal, raised or high.         │|
+|│ ○ offline    Silent for over a minute                      W, kWh           Watts are what is used now, and kWh add  │|
+|│ ║ paused     Its agent is paused                                            up: 100 W for 10 hours are 1 kWh.        │|
+|│ — not known  The hub does not answer                       Sums             Watts and their cost are those of the    │|
+|│ ▲ alert      Something to look at. A frame in this color:                   machines that are online and measure     │|
+|│              an alert                                                       them.                                    │|
+|│ pale         An old number: its machine or the hub is      Programs         The largest, not all. On a Mac only      │|
+|│              silent                                                         those of one account.                    │|
+|│ — dash       No value, and never a 0                       Alert            A desktop is silent, or a Mac is hot or  │|
+|│ est.         The real one can differ                                        short of memory. It ends when that is    │|
+|│ ███░░ bar    Full part: this value. Dots: the rest                          over.                                    │|
+|│ ▃▃  ▃ gap    No reading for over 5 s                       More             The page has more: where each number     │|
 |│                                                                             comes from and how old it is.            │|
 |│                                                                                                                      │|
 |╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯|
@@ -280,21 +362,21 @@ What `watch` shows of invented machines, without the colors.
 |│ s  Sort by CPU, memory, name             The processor, and the chip for     │|
 |│ m  All machines, or one of them          graphics and AI: how busy they are. │|
 |│ h  Hide or show names of programs      RAM, VRAM                             │|
-|│ ?  Open and close this                   The memory of the computer, and the │|
-|│ ↑↓ See more programs                     separate memory of a graphics card. │|
-|│                                          The RAM of a Mac is always an       │|
-|│ Signs and colors                         estimate.                           │|
-|│ ● online     Sends readings            Swap, page file                       │|
-|│ ◐ waiting    No reading since the hub    What a Mac or Windows has moved     │|
-|│              started                     from the RAM to the disk.           │|
-|│ ◐ stale      Silent for over 5 s       Heat                                  │|
-|│ ○ offline    Silent for over a minute    In °C. For a Mac also how hot it    │|
-|│ ║ paused     Its agent is paused         is, as macOS says it: normal, warm, │|
-|│ — not known  The hub does not answer     hot or very hot.                    │|
-|│ ▲ orange     Something to look at. A   Memory pressure                       │|
-|│              frame in this color: an     How short of memory a Mac is, as    │|
-|│              alert                       macOS says it: normal, raised or    │|
-|│ gray         An old number: its          high.                               │|
+|│ t  Other colors for this view            The memory of the computer, and the │|
+|│ ?  Open and close this                   separate memory of a graphics card. │|
+|│ ↑↓ See more programs                     The RAM of a Mac is always an       │|
+|│                                          estimate.                           │|
+|│ Signs and colors                       Swap, page file                       │|
+|│ ● online     Sends readings              What a Mac or Windows has moved     │|
+|│ ◐ waiting    No reading since the hub    from the RAM to the disk.           │|
+|│              started                   Heat                                  │|
+|│ ◐ stale      Silent for over 5 s         In °C. For a Mac also how hot it    │|
+|│ ○ offline    Silent for over a minute    is, as macOS says it: normal, warm, │|
+|│ ║ paused     Its agent is paused         hot or very hot.                    │|
+|│ — not known  The hub does not answer   Memory pressure                       │|
+|│ ▲ alert      Something to look at. A     How short of memory a Mac is, as    │|
+|│              frame in this color: an     macOS says it: normal, raised or    │|
+|│              alert                       high.                               │|
 |╰───────────────────────────────────────────────────────────── 1–20 of 39, ↑↓ ─╯|
 | q Quit    ? Close    ↑↓ More                                                   |
 
@@ -321,5 +403,5 @@ What `watch` shows of invented machines, without the colors.
 |│ Signs and colors                          │|
 |│ ● online     Sends readings               │|
 |│ ◐ waiting    No reading since the hub     │|
-|╰───────────────────────── 21–39 of 61, ↑↓ ─╯|
+|╰───────────────────────── 21–39 of 62, ↑↓ ─╯|
 | q Quit    ? Close    ↑↓ More                |

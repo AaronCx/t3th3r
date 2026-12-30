@@ -1,17 +1,22 @@
 //! The colors of the page, and the three forms in which a terminal can have them.
 
+use super::schemes::Scheme;
+
+#[cfg(test)]
+pub mod sight;
+
 /// Red, green and blue.
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct Value([u8; 3]);
+pub struct Value([u8; 3]);
 
-const fn value(number: u32) -> Value {
+pub const fn value(number: u32) -> Value {
     let [_, red, green, blue] = number.to_be_bytes();
     Value([red, green, blue])
 }
 
-/// What a color is for. A picture knows only this, because two roles can look the same. `LOOKS` says how they look.
+/// What a color is for. A picture knows only this, because two roles can look the same. A `Scheme` says how they look.
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Role {
+pub enum Role {
     Page,
     Tile,
     Alarm,
@@ -49,46 +54,6 @@ enum Role {
     PowerWord,
 }
 
-/// How each role looks: its value, and its number of the 256 colors. The value is that of the page (`web/src/page.css`)
-/// if the page has the role. The nearest number often looks wrong, so each was chosen by eye.
-const LOOKS: [(Role, u32, u8); 35] = [
-    (Role::Page, 0x0C0E12, 233),
-    (Role::Tile, 0x161A22, 234),
-    (Role::Alarm, 0x1C1A1D, 234),
-    (Role::Panel, 0x0F1218, 233),
-    (Role::Stripe, 0x1A1F28, 235),
-    (Role::Head, 0x2C3340, 237),
-    (Role::Chosen, 0x1D62C9, 26),
-    (Role::Foot, 0x222A35, 236),
-    (Role::Badge, 0x2B6CD6, 26),
-    (Role::Text, 0xF5F5F4, 255),
-    (Role::Quiet, 0xA8A29E, 248),
-    (Role::On, 0xF5F5F4, 255),
-    (Role::OnBar, 0x0C0E12, 233),
-    (Role::Frame, 0x3A414D, 240),
-    (Role::Accent, 0x2F74E0, 32),
-    (Role::Link, 0x6EA8F5, 75),
-    (Role::Online, 0x34C759, 77),
-    (Role::Key, 0xFF9A3D, 209),
-    (Role::Where, 0x7CC7D9, 116),
-    (Role::By, 0x8FD062, 114),
-    (Role::Alert, 0xF97316, 208),
-    (Role::Cpu, 0x70B445, 71),
-    (Role::Gpu, 0xC39DEE, 183),
-    (Role::Memory, 0x408DEA, 68),
-    (Role::Vram, 0x68A4EC, 75),
-    (Role::Heat, 0xD9629A, 168),
-    (Role::Power, 0xF9D544, 221),
-    (Role::OnlineWord, 0x34C759, 77),
-    (Role::AlertWord, 0xF97316, 208),
-    (Role::CpuWord, 0x70B445, 71),
-    (Role::GpuWord, 0xC39DEE, 183),
-    (Role::MemoryWord, 0x408DEA, 68),
-    (Role::VramWord, 0x68A4EC, 75),
-    (Role::HeatWord, 0xD9629A, 168),
-    (Role::PowerWord, 0xF9D544, 221),
-];
-
 /// How much a graph has of the color of its bar. The rest is the ground.
 pub const OF_GRAPH: f64 = 0.8;
 
@@ -98,6 +63,8 @@ pub struct Color {
     role: Role,
     ground: Role,
     part: f64,
+    /// Only in the list of the themes, where each row has its own one. Else it is that of the picture.
+    scheme: Option<Scheme>,
 }
 
 const fn whole(role: Role) -> Color {
@@ -105,6 +72,7 @@ const fn whole(role: Role) -> Color {
         role,
         ground: role,
         part: 1.0,
+        scheme: None,
     }
 }
 
@@ -162,41 +130,38 @@ impl Color {
         }
     }
 
+    /// The same role in another theme than that of the picture.
+    pub fn of(self, scheme: Scheme) -> Self {
+        Self {
+            scheme: Some(scheme),
+            ..self
+        }
+    }
+
     /// For letters. Small ones are harder to see than a bar or a dot, so some colors have a second role for them.
     pub fn word(self) -> Self {
-        let role = match self.role {
-            Role::Online => Role::OnlineWord,
-            Role::Alert => Role::AlertWord,
-            Role::Cpu => Role::CpuWord,
-            Role::Gpu => Role::GpuWord,
-            Role::Memory => Role::MemoryWord,
-            Role::Vram => Role::VramWord,
-            Role::Heat => Role::HeatWord,
-            Role::Power => Role::PowerWord,
-            other => other,
-        };
-        Self { role, ..self }
+        Self {
+            role: self.role.word(),
+            ..self
+        }
     }
 
     /// Two roles can look the same, and then a terminal has nothing to change.
-    pub fn looks_like(self, other: Self) -> bool {
-        self == other || self.look() == other.look()
+    pub fn looks_like(self, other: Self, scheme: Scheme) -> bool {
+        self == other || self.look(scheme) == other.look(scheme)
     }
 
-    /// Its value, and its number of the 256 if somebody has chosen one. A graph has that of its bar.
-    fn look(self) -> (Value, Option<u8>) {
-        let [(_, own, number), (_, below, _)] =
-            [self.role, self.ground].map(|role| LOOKS[role as usize]);
-        let is_chosen = self.part == 1.0 || self.part == OF_GRAPH;
-        (
-            value(own).on(value(below), self.part),
-            is_chosen.then_some(number),
-        )
+    /// Its value, and its number of the 256 if somebody has chosen one.
+    fn look(self, scheme: Scheme) -> (Value, Option<u8>) {
+        let scheme = self.scheme.unwrap_or(scheme);
+        let [own, below] = [self.role, self.ground].map(|role| scheme.value(role));
+        let number = scheme.number(self.role, self.part);
+        (own.on(below, self.part), number)
     }
 }
 
 impl Value {
-    fn on(self, ground: Self, part: f64) -> Self {
+    pub fn on(self, ground: Self, part: f64) -> Self {
         let mix = |index: usize| {
             let [own, below] = [self, ground].map(|value| f64::from(value.0[index]));
             (own * part + below * (1.0 - part)).round_ties_even() as u8
@@ -267,8 +232,8 @@ pub enum Colors {
 
 impl Colors {
     /// `layer` is 38 for the letters and 48 for the ground.
-    pub fn code(self, layer: u8, color: Color) -> Option<String> {
-        let (value, number) = color.look();
+    pub fn code(self, layer: u8, color: Color, scheme: Scheme) -> Option<String> {
+        let (value, number) = color.look(scheme);
         let Value([red, green, blue]) = value;
         match self {
             Self::All => Some(format!("{layer};2;{red};{green};{blue}")),
@@ -336,20 +301,19 @@ mod tests {
             (POWER.word(), "", 0xF9D544, 221),
         ];
         for (place, (own, name, number, indexed)) in looks.into_iter().enumerate() {
-            assert_eq!(own.look(), (value(number), Some(indexed)), "{own:?}");
-            // `look` finds a role by its place, and here is each one of them once.
-            assert_eq!((own.role as usize, LOOKS[place].0), (place, own.role));
+            let look = own.look(Scheme::FIRST);
+            assert_eq!(look, (value(number), Some(indexed)), "{own:?}");
+            assert_eq!(own.role as usize, place);
             let line = format!("\n  --{name}: #{number:06X};");
             assert!(name.is_empty() || first_theme().contains(&line), "{line}");
         }
-        assert_eq!(looks.len(), LOOKS.len());
     }
 
     /// Of all mixes that a picture has. The numbers are those of the drawings.
     #[test]
     fn a_mix_gets_the_most_similar_one_of_240_colors_and_never_gray_for_a_color() {
         let number = |color: Color| {
-            let (value, number) = color.look();
+            let (value, number) = color.look(Scheme::FIRST);
             number.unwrap_or(value.nearest())
         };
         // In a bar: the cell at the end, so dark that nobody sees a color, and the dots.
@@ -389,7 +353,7 @@ mod tests {
         ] {
             assert_eq!(number(own), expected, "{own:?}");
         }
-        assert_eq!(CPU.on(TILE, 0.6).look().0, value(0x4C7637));
+        assert_eq!(CPU.on(TILE, 0.6).look(Scheme::FIRST).0, value(0x4C7637));
         // A graph has the color of its bar.
         for (own, expected) in [(CPU, 71), (GPU, 183), (POWER, 221)] {
             for ground in [TILE, ALERT_TILE, PANEL] {
@@ -405,8 +369,10 @@ mod tests {
             (Colors::Indexed, Some("38;5;208")),
             (Colors::None, None),
         ] {
-            assert_eq!(colors.code(38, EMBER).as_deref(), expected);
+            let code = colors.code(38, EMBER, Scheme::FIRST);
+            assert_eq!(code.as_deref(), expected);
         }
-        assert_eq!(Colors::Indexed.code(48, BAR).unwrap(), "48;5;236");
+        let code = Colors::Indexed.code(48, BAR, Scheme::FIRST);
+        assert_eq!(code.unwrap(), "48;5;236");
     }
 }
