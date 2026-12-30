@@ -21,11 +21,14 @@
 <!-- Only keys that change something right now. -->
 <footer class="keys">
   {#each actions as { key, text, next, run } (key[0])}
-    {const isExplain = $derived(key === '?')}
+    <!-- On a phone and in a narrow window the first word is enough. -->
+    {const [first, second] = $derived(text.split(' '))}
     <button
       class={{ wide: key.length > 1 }} aria-label="{text}: {next}" title="{text}: {next}" aria-keyshortcuts={key}
-      aria-haspopup={isExplain ? 'dialog' : undefined} onclick={({ currentTarget }) => run(currentTarget)}
-    ><b>{key}</b><span class={{ wide: isExplain }}>{` ${text}`}</span></button>
+      aria-haspopup={key === 't' || key === '?' ? 'dialog' : undefined}
+      onclick={({ currentTarget }) => run(currentTarget)}
+    ><b>{key}</b><span class={{ wide: key === '?' }}>{` ${first}`}</span
+    >{#if second}<span class="wide second">{` ${second}`}</span>{/if}</button>
   {/each}
   <span class={word}><Sign name={SIGNS[word]} />{CHIPS[word]}{word === 'live' ? ` ${clock(now, now)}` : ''}</span>
 </footer>

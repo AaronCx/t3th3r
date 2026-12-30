@@ -271,7 +271,7 @@ A paired browser can read the names, the hardware, the newest readings and the l
 
 **Every cost is an estimate, and the real one is higher.** See [what is in it and what is not](#what-it-costs). The cost of a month is what the watts of now would cost in 30 days, and no forecast.
 
-Click or tap a sum to open its note. It lists what each machine adds to it, also the machines that add nothing. Without a price, the one of the cost has only the command that sets it. The one of the alerts says what is wrong since when, and each alert leads to its machine. Two more notes are behind `Fleet Monitor` and `Live`: the other views, which are not there yet, and the connection to the hub.
+Click or tap a sum to open its note. It lists what each machine adds to it, also the machines that add nothing. Without a price, the one of the cost has only the command that sets it. The one of the alerts says what is wrong since when, and each alert leads to its machine. Two more notes are behind `Fleet Monitor` and `Live`. The first one has [the color themes](#color-themes) and the other views, which are not there yet. The second one is about the connection to the hub.
 
 Below is one card for each machine, with its newest readings:
 
@@ -280,14 +280,14 @@ Below is one card for each machine, with its newest readings:
 - **A graph of the last 5 minutes:** CPU and GPU from 0 to 100%. With more than one graphics card, it is the one of the field above. Press `c`, or click or tap `Chart` at the bottom, and all cards show their watts instead. The label then says how high the upper line is, for example `Power, 0–300 W`. The browser remembers your choice.
 - **A gap in a line** means that there was no reading for more than 5 seconds. Nobody knows what was in between, so nothing joins the two sides. If the agent sends these readings late, the page puts them in about 15 seconds after the gap, as averages of 10 seconds. If the source of a reading changes, a new line begins without a connection to the old one.
 - **A dash** means that there is no reading, and never 0. A short text says why, for example `not measured`. "est." is an estimate.
-- **Orange** marks a reading at its limit, or something else that you should look at. A machine with [an alert](#the-alerts) has an orange frame.
+- **The color of an alert** marks a reading at its limit, or something else that you should look at. In the first theme it is orange. A machine with [an alert](#the-alerts) has a frame in this color.
 
 **You can check every number.** Click or tap a value on a card, or let the mouse wait on it. Its note says:
 
 - how old the reading is, where it comes from, and whether it is measured or an estimate
 - what the number contains and what it does not. For the watts it lists the parts.
 - for a dash, why there is nothing and whether it comes by itself
-- for an orange value, why it is orange
+- for a high value, why it is high
 
 **Choose how many columns the cards have** with the signs at the right end of the head, or with `1`, `2` and `3`. There are never more columns than machines, and at most two for four machines. Three need a window that is at least 1216 pixels wide, and two need 814. In a narrower one, for example on a phone, there is one column and no choice. The browser remembers your choice for all its pages.
 
@@ -295,11 +295,24 @@ Below is one card for each machine, with its newest readings:
 
 Click or tap the head of a card, or press Tab, in Safari Option+Tab, until it has a frame and then Enter, to see the details of the machine: its hardware, every GPU, the parts of its watts and the last gap. In a wide window they stand beside [the programs](#the-programs-on-the-page), and `Back to the programs` leads back. In a narrow one and on a touch screen they open above the page. The button below them, for example `All 22 readings with source and age`, opens the list of all readings of the machine and its GPUs. A source or a reason that the page does not know is there with its raw name.
 
-If the hub is silent for 5 seconds, the readings turn gray and the page connects again by itself. After a minute it says `Hub unreachable` and shows dashes, because nobody knows the state of the machines then. The graphs stay, but they are pale and say since when there is no data. The page now tries again every 10 seconds, and at once if you click `Try now`. A page that you cannot see ends its connection and goes on when you come back.
+If the hub is silent for 5 seconds, the readings turn pale and the page connects again by itself. After a minute it says `Hub unreachable` and shows dashes, because nobody knows the state of the machines then. The graphs stay, but they are pale and say since when there is no data. The page now tries again every 10 seconds, and at once if you click `Try now`. A page that you cannot see ends its connection and goes on when you come back.
 
 **After an update of the hub, an open page loads itself again,** at the place where you were. If you have opened a note, it waits until you close it.
 
 One browser can show the page four times. One more ends the oldest one. That one says `Open elsewhere` and goes on after a click on `Go on here`.
+
+#### Color themes
+
+**Press `t`, or click or tap `Theme` at the bottom, to choose one of twelve color themes.** Three have colors of our own: T3TH3R, with which the page begins, Soft and Lime. The others have the colors of Dark Modern, Dracula, Night Owl, One Dark, Tokyo Night, Gruvbox Dark, Catppuccin Mocha, Light Modern and Flexoki Light. The list is also behind `Fleet Monitor`.
+
+![The same card of an invented machine in all twelve themes](docs/images/themes.png)
+
+- **The page changes at once** when you choose one. `t` goes to the next one, and the arrows go through the list.
+- **Enter or the cross keeps it.** Esc or `Back to`, with the name of the old one, brings the old one back.
+- **Only this browser changes,** in all its pages that are open, and it remembers your choice. A phone and a computer can have different ones.
+- **If your system has its own high-contrast colors,** the page uses those, and there is no list.
+
+[Whose colors these are](docs/themes.md) stands on a page of its own, with their license.
 
 #### The programs on the page
 
@@ -311,7 +324,7 @@ Below the cards is a table of [the programs](#programs) that use the most CPU or
 - **Click or tap a program to see its details:** its part of what the whole machine uses, and the watts of that machine. They begin with the first program of the table and stay with it while it is in the list, until you choose another program or another tab. The watts of a single program are not known. If the program leaves the list, it can still run.
 - **Some names are easier to read here.** `svchost` is `Windows services`, for example. Let the mouse wait on the name, or open the details, to see the real one. A program whose name is only a version is `unnamed (1.2.3)`.
 
-**To hide the names, press `h`, or click or tap `Hide names` at the bottom,** for example before you show the page to somebody. Then the page says `hidden` instead of each name, also in the details, until you press `h` again. **This changes only what this browser shows,** in all its pages that are open. The browser remembers it, but it still gets the names, and so does every other paired browser. To stop that, [let the machine send none](#send-no-names-of-programs).
+**To hide the names, press `h`, or click or tap `Hide names` at the bottom, in a narrow window and on a phone `Hide`,** for example before you show the page to somebody. Then the page says `hidden` instead of each name, also in the details, until you press `h` again. **This changes only what this browser shows,** in all its pages that are open. The browser remembers it, but it still gets the names, and so does every other paired browser. To stop that, [let the machine send none](#send-no-names-of-programs).
 
 #### What the page does not have yet
 
@@ -861,7 +874,7 @@ node scripts/check_snapshot_schema.cjs
 
 The Python tests cover the observer and offline comparison tools using synthetic captures, the check of the background agent using invented logs, and the check of a run of 24 hours using invented databases. The blocked-source check reads every file Git tracks, and every new file it does not ignore, and looks for known private-backend, stored-credential, browser-session and terminal-scraping references. It leaves out only itself and its own test. The schema check validates a native snapshot, two example snapshots and the synthetic captures, and it makes sure that the schema refuses broken ones. It also checks the example answers of the hub against [docs/openapi.json](docs/openapi.json). It runs the debug binary, so build first. On the hosted Mac it also requires measured CPU usage, physical RAM and swap, and a reading for RAM used. Windows CI also checks the declarations of Windows calls against the installed x64 Windows SDK, runs WDDM enumeration, checks the reason on a PC without energy meters, compares [the list of programs](#programs-on-windows) with documented calls and [checks live PDH timestamps](docs/m1-accuracy.md#windows-pdh-timestamps) against the CLI process lifetime. That timing test requires measured CPU usage and checks GPU readings when available. Enumeration can succeed without exposing an eligible GPU.
 
-**The source of the hub’s page is in `web/`,** built with Svelte. `npm run build` writes `page.html`, `page.js` and `page.css` into `crates/hub/src/server`, and `web/src/api.d.ts` from [docs/openapi.json](docs/openapi.json). These files are in Git, so `cargo build` needs no Node. After a change in `web/` or in `docs/openapi.json`, build the page first, because the tests and the hub use these files, and commit them too. CI builds them again on all three systems and compares them. The browser tests try the page in WebKit, also in the size of a phone, and in Chromium. On Windows, CI tries its layout in the installed Edge. A small server gives most of them invented answers. The others start a real hub of this build, so run `cargo build` before them. On Linux they are skipped, because there is no hub yet. Each of these hubs has a home folder of its own, listens only on `127.0.0.1` with a random port, and gets the readings of two invented machines. No test needs a network. In CI these tests run on macOS. `node tests/picture.ts` in `web/` takes [the picture of the page](#t3th3r) again from invented readings. Run it after a change of the look.
+**The source of the hub’s page is in `web/`,** built with Svelte. `npm run build` writes `page.html`, `page.js`, `page.css` and `scheme.js` into `crates/hub/src/server`, and `web/src/api.d.ts` from [docs/openapi.json](docs/openapi.json). These files are in Git, so `cargo build` needs no Node. After a change in `web/` or in `docs/openapi.json`, build the page first, because the tests and the hub use these files, and commit them too. CI builds them again on all three systems and compares them. The browser tests try the page in WebKit, also in the size of a phone, and in Chromium. On Windows, CI tries its layout in the installed Edge. A small server gives most of them invented answers. The others start a real hub of this build, so run `cargo build` before them. On Linux they are skipped, because there is no hub yet. Each of these hubs has a home folder of its own, listens only on `127.0.0.1` with a random port, and gets the readings of two invented machines. No test needs a network. In CI these tests run on macOS. `node tests/picture.ts` in `web/` takes [the picture of the page](#t3th3r) and [the one of the themes](#color-themes) again from invented readings. Run it after a change of the look.
 
 On macOS and Windows, CI also installs the real background agent, replaces it, kills it, waits for its return and removes it. On the Mac it also installs the hub, opens its page, checks that it listens only on `127.0.0.1`, and removes it. This test is ignored by default. Another test runs a real hub and a real agent on the same computer and kills the hub in the middle of requests. Afterwards no sample may be missing in the database or count twice. On Windows, CI checks that the program asks for no console window and that `agent install` refuses an administrator.
 

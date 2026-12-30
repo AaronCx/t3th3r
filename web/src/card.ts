@@ -32,7 +32,7 @@ export interface Field {
   /** What the watts cost. It stands above `below`. */
   cost: string;
   below: string;
-  /** `high` is orange. */
+  /** `high` has the color of an alert. */
   tone: 'normal' | 'high' | 'missing';
 }
 
@@ -60,7 +60,7 @@ export interface Card {
   /** Two lines, as in the picture of the page. */
   hardware: [string, string];
   state: { sign: 'online' | 'stale' | 'paused' | 'offline' | 'look' | 'unknown'; word: string };
-  /** The frame is orange. */
+  /** The frame has the color of an alert. */
   isAlert: boolean;
   isDimmed: boolean;
   /** Without any reading. The state says why. */

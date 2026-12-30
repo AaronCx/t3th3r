@@ -13,13 +13,14 @@ function browser(entry: string | null) {
 }
 
 /** What a browser shows that has kept nothing. */
-const START: Settings = { columns: 3, chart: 'usage', sort: 'cpu', hide: false };
+const START: Settings = { columns: 3, chart: 'usage', sort: 'cpu', hide: false, scheme: '' };
 
 test('a choice comes back', () => {
   const { all, store } = browser(null);
   assert.deepEqual(load(store), START);
   for (const some of [
-    { chart: 'power' }, { sort: 'memory' }, { sort: 'name' }, { hide: true }, { columns: 1 }, { columns: 2 }, {},
+    { chart: 'power' }, { sort: 'memory' }, { sort: 'name' }, { hide: true }, { columns: 1 }, { columns: 2 },
+    { scheme: 'dracula' }, { scheme: 'flexoki-light' }, {},
   ] as const) {
     save(store, { ...START, ...some });
     assert.deepEqual(load(store), { ...START, ...some });
@@ -30,7 +31,7 @@ test('a choice comes back', () => {
 test('an entry that nobody can read counts as none', () => {
   for (const entry of [
     '', '{', 'null', '7', '"power"', '[]', '{}', '{"chart":null}', '{"chart":"future"}', '{"sort":7}',
-    '{"sort":"constructor"}', '{"hide":"no"}', '{"hide":0}',
+    '{"sort":"constructor"}', '{"hide":"no"}', '{"hide":0}', '{"scheme":7}', '{"scheme":"future"}',
     '{"columns":0}', '{"columns":4}', '{"columns":2.5}', '{"columns":-1}', '{"columns":"2"}', '{"columns":[2]}',
     '{"columns":null}', '{"columns":true}',
   ]) {
@@ -49,9 +50,9 @@ test('a browser that keeps nothing still shows the page', () => {
 });
 
 test('what a browser cannot say stays as it is', () => {
-  const now: Settings = { columns: 1, chart: 'power', sort: 'name', hide: true };
+  const now: Settings = { columns: 1, chart: 'power', sort: 'name', hide: true, scheme: 'lime' };
   // Otherwise another key would show the names again.
-  for (const entry of [null, '{', '{}', '{"hide":0,"sort":7,"chart":null,"columns":9}']) {
+  for (const entry of [null, '{', '{}', '{"hide":0,"sort":7,"chart":null,"columns":9,"scheme":"future"}']) {
     assert.deepEqual(load(browser(entry).store, now), now, `${entry}`);
   }
   assert.deepEqual(load((): Storage => { throw new Error('SecurityError'); }, now), now);

@@ -365,12 +365,12 @@ export function programOf(
       percent: share(bytes, total), rest: hasRam ? share(ram, total) - share(bytes, total) : 0,
     }),
   ];
-  const dark = hasBusy && (isMac || !hasRam) ? 'Dark part of the CPU: everything else in use. '
-    : hasBusy || hasRam ? 'Dark part: everything else in use. ' : '';
+  const middle = hasBusy && (isMac || !hasRam) ? 'Middle part of the CPU: everything else in use. '
+    : hasBusy || hasRam ? 'Middle part: everything else in use. ' : '';
   const length = window < 1_000 ? '<1 s' : `${Math.round(window / 1_000)} s`;
   const read = `${window ? `Average of ${length}, read` : 'Read'} ${old(now - all.now_ms + age_ms)} ago. `;
   const text = isMac
     ? 'Memory includes what is compressed or on the disk. The GPU is not measured per program.'
     : 'GPU and VRAM are not measured per program.';
-  return { label, bars, texts: [dark + read + text, ...real] };
+  return { label, bars, texts: [middle + read + text, ...real] };
 }

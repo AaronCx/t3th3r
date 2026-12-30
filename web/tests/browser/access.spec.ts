@@ -57,7 +57,8 @@ test('the parts of the page, and a name for each button', async ({ page, hub }) 
     await expect(card.getByRole('img')).toHaveAccessibleName(/^Graph[^.:]*: [^.]+$/);
   }
   await expect(chip(page)).toHaveAccessibleName('Connection to the hub: Live');
-  for (const open of ['', '.head', '.st.power', '.state', '.mode', '.keys [aria-haspopup]']) {
+  const keys = ['t', '?'].map((key) => `.keys [aria-keyshortcuts="${key}"]`);
+  for (const open of ['', '.head', '.st.power', '.state', '.mode', ...keys]) {
     if (open) await page.locator(open).first().click();
     expect(await page.evaluate(untrue), open).toEqual([]);
     const tree = await page.locator('body').ariaSnapshot();
@@ -87,7 +88,7 @@ test('the Tab key goes through the page from the top to the bottom', async ({ pa
     'one column', 'two columns', 'three columns',
     'machines online', 'cpu cores', 'gpu', 'memory', 'power', 'cost', 'energy today', 'alerts',
     'studio', 'desk', 'laptop', 'all 3', expect.stringMatching(/^▶/),
-    'sort', 'machine', 'chart', 'hide names', 'columns', 'explain',
+    'sort', 'machine', 'chart', 'hide names', 'columns', 'theme', 'explain',
   ]);
 });
 

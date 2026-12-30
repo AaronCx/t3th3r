@@ -192,7 +192,7 @@ What `watch` shows of invented machines, without the colors.
 |│ Program                  Machine                 CPU                ▼ Memory ││ Studio                               │|
 |│ ▶ hidden                 Studio   ██▊            21%  ██████▋        24.6 GB ││ CPU  ███▎▒▒░░░░░░░░░      21% of 40% │|
 |│ hidden                   Desk     ███▏           23%  ████            9.7 GB ││ RAM  ███████▋░░░░░░░         24.6 GB │|
-|│ hidden                   Studio   ▋               5%  █▏              4.1 GB ││ Dark part of the CPU: everything     │|
+|│ hidden                   Studio   ▋               5%  █▏              4.1 GB ││ Middle part of the CPU: everything   │|
 |│ hidden                   Studio   ▏              <1%  ▉               3.3 GB ││ else in use.                         │|
 |│ hidden                   Laptop   █▏              8%  ██▋             3.2 GB ││ Average of 5 s, read 3 s ago.        │|
 |│ hidden                   Desk     ▋               4%  █               2.6 GB ││ Memory includes what is compressed   │|
@@ -258,14 +258,14 @@ What `watch` shows of invented machines, without the colors.
 |│ ○ offline    Silent for over a minute                                       says it: normal, raised or high.         │|
 |│ ║ paused     Its agent is paused                           W, kWh           Watts are what is used now, and kWh add  │|
 |│ — not known  The hub does not answer                                        up: 100 W for 10 hours are 1 kWh.        │|
-|│ ▲ orange     Something to look at. Orange frame: an alert  Sums             Watts and their cost are those of the    │|
-|│ gray         An old number: its machine or the hub is                       machines that are online and measure     │|
-|│              silent                                                         them.                                    │|
-|│ — dash       No value, and never a 0                       Programs         The largest, not all. On a Mac only      │|
-|│ est.         The real one can differ                                        those of one account.                    │|
-|│ ███░░ bar    Bright: this value. Dots: the rest            Alert            A desktop is silent, or a Mac is hot or  │|
-|│ ▃▃  ▃ gap    No reading for over 5 s                                        short of memory. It ends when that is    │|
-|│                                                                             over.                                    │|
+|│ ▲ orange     Something to look at. A frame in this color:  Sums             Watts and their cost are those of the    │|
+|│              an alert                                                       machines that are online and measure     │|
+|│ gray         An old number: its machine or the hub is                       them.                                    │|
+|│              silent                                        Programs         The largest, not all. On a Mac only      │|
+|│ — dash       No value, and never a 0                                        those of one account.                    │|
+|│ est.         The real one can differ                       Alert            A desktop is silent, or a Mac is hot or  │|
+|│ ███░░ bar    Full part: this value. Dots: the rest                          short of memory. It ends when that is    │|
+|│ ▃▃  ▃ gap    No reading for over 5 s                                        over.                                    │|
 |│                                                            More             The page has more: where each number     │|
 |│                                                                             comes from and how old it is.            │|
 |│                                                                                                                      │|
@@ -291,10 +291,10 @@ What `watch` shows of invented machines, without the colors.
 |│ ○ offline    Silent for over a minute    In °C. For a Mac also how hot it    │|
 |│ ║ paused     Its agent is paused         is, as macOS says it: normal, warm, │|
 |│ — not known  The hub does not answer     hot or very hot.                    │|
-|│ ▲ orange     Something to look at.     Memory pressure                       │|
-|│              Orange frame: an alert      How short of memory a Mac is, as    │|
-|│ gray         An old number: its          macOS says it: normal, raised or    │|
-|│              machine or the hub is       high.                               │|
+|│ ▲ orange     Something to look at. A   Memory pressure                       │|
+|│              frame in this color: an     How short of memory a Mac is, as    │|
+|│              alert                       macOS says it: normal, raised or    │|
+|│ gray         An old number: its          high.                               │|
 |╰───────────────────────────────────────────────────────────── 1–20 of 39, ↑↓ ─╯|
 | q Quit    ? Close    ↑↓ More                                                   |
 
@@ -321,5 +321,5 @@ What `watch` shows of invented machines, without the colors.
 |│ Signs and colors                          │|
 |│ ● online     Sends readings               │|
 |│ ◐ waiting    No reading since the hub     │|
-|╰───────────────────────── 21–39 of 60, ↑↓ ─╯|
+|╰───────────────────────── 21–39 of 61, ↑↓ ─╯|
 | q Quit    ? Close    ↑↓ More                |

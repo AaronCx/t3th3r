@@ -99,7 +99,8 @@ test('the explanation has every key of the page, and each of them does something
     all.flatMap((one) => one.ariaKeyShortcuts!.split(' ')));
   expect(new Set(shortcuts)).toEqual(new Set(KEYS));
   await page.keyboard.press('2');
-  for (const key of ['s', 'm', 'c', 'h', '1', '2', '3', '?']) {
+  // On a phone no key does anything behind the list of the themes.
+  for (const key of ['s', 'm', 'c', 'h', '1', '2', '3', 't', 'Escape', '?']) {
     const before = await state(page);
     await page.keyboard.press(key);
     await expect.poll(() => state(page), key).not.toBe(before);
@@ -107,7 +108,7 @@ test('the explanation has every key of the page, and each of them does something
   await page.keyboard.press('Escape');
   // No other key does anything.
   const before = await state(page);
-  for (const key of 'abdefgijklnopqrtuvwxyz04567890-=/.,') await page.keyboard.press(key);
+  for (const key of 'abdefgijklnopqruvwxyz04567890-=/.,') await page.keyboard.press(key);
   expect(await state(page)).toBe(before);
 });
 
@@ -115,11 +116,11 @@ test('the explanation has only the keys that are there now', async ({ page, hub 
   await resize(page, 390);
   await show(page, hub, three());
   await button(page).click();
-  expect((await explained(page)).filter((key) => key.length === 1)).toEqual(['s', 'm', 'c', 'h', '?']);
+  expect((await explained(page)).filter((key) => key.length === 1)).toEqual(['s', 'm', 'c', 'h', 't', '?']);
   await expect(keys(page)).not.toContainText('Columns');
   await show(page, hub, fleet(desk()));
   await button(page).click();
-  expect((await explained(page)).filter((key) => key.length === 1)).toEqual(['c', '?']);
+  expect((await explained(page)).filter((key) => key.length === 1)).toEqual(['c', 't', '?']);
   // Without a program and a tab the arrows do nothing.
   await expect(keys(page).getByText('Arrows')).toHaveCount(0);
   await show(page, hub, fleet(list(desk(), ['model-server', 62.4, 5.2], ['node', 5.2, .4])));
@@ -166,9 +167,10 @@ test('what the explanation says', async ({ page, hub }) => {
     'c', 'Graphs of CPU and GPU, or of watts',
     'h', 'Hide or show the names of programs',
     '1 2 3', 'How many columns the cards have',
+    't', 'Other colors for this page',
     '?', 'This explanation',
     'Tab', 'Go on to the next button. In Safari: Option+Tab',
-    'Enter', 'Open what has the blue frame',
+    'Enter', 'Open what has the frame',
     'Arrows', 'Go through the programs and the tabs',
     'Esc', 'Close a note',
   ]);
@@ -180,11 +182,11 @@ test('what the explanation says', async ({ page, hub }) => {
     'offline', 'Silent for over a minute',
     'paused', 'Its agent is paused',
     'not known', 'The hub does not answer',
-    'orange', 'Something to look at. Orange frame: an alert',
-    '23%gray', 'An old number: its machine or the hub is silent',
+    'alert', 'Something to look at. A frame in this color: an alert',
+    '23%pale', 'An old number: its machine or the hub is silent',
     '—dash', 'No value, and never a 0',
     'est.estimate', 'The real one can differ',
-    'bar', 'Bright: this value. Dots: the rest',
+    'bar', 'Full part: this value. Dots: the rest',
     'gap', 'No reading for over 5 s',
   ]);
   await expect(all('Words')).toHaveText([
@@ -222,12 +224,13 @@ test('the explanation fits at every width, and needs no scrolling on a computer'
 
 test.describe('with a finger', () => {
   test.use({ hasTouch: true });
-  test('the five buttons fit into the bar of the narrowest phone', async ({ page, hub }) => {
+  test('the six buttons fit into the bar of the narrowest phone', async ({ page, hub }) => {
     await show(page, hub, three());
-    for (const names of ['Hide names', 'Show names']) {
+    for (const names of ['Hide', 'Show']) {
       for (const width of WIDTHS.filter((width) => width < 814)) {
         await resize(page, width);
-        await expect(page.locator('.keys button')).toHaveText(['s Sort', 'm Machine', 'c Chart', `h ${names}`, '?'], LINE);
+        await expect(page.locator('.keys button'))
+          .toHaveText(['s Sort', 'm Machine', 'c Chart', `h ${names}`, 't Theme', '?'], LINE);
         expect(await page.evaluate(misplaced), `${width} px`).toEqual([]);
         const all = await page.locator('.keys button').evaluateAll((all) =>
           all.map((one) => one.getBoundingClientRect().toJSON()));

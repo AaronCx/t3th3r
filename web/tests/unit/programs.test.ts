@@ -434,12 +434,12 @@ test('the details of a program on a PC show its part of everything in use', () =
   assert.deepEqual(one(desk, 'model-server', past(87.9), { later: 2_500 }), {
     label: 'model-server',
     bars: ['CPU 62% of 87% | 62.4 + 25.5', 'RAM 5.2 of 16.0 GB | 16.3 + 33.8'],
-    texts: ['Dark part: everything else in use. Average of 5 s, read 3 s ago. GPU and VRAM are not measured per program.'],
+    texts: ['Middle part: everything else in use. Average of 5 s, read 3 s ago. GPU and VRAM are not measured per program.'],
   });
   assert.deepEqual(one(desk, 'svchost', past(87.9)).texts.slice(1), ['Its real name is “svchost”.']);
   assert.deepEqual(one(desk, 'svchost', past(87.9), { isHidden: true }), {
     ...one(desk, 'svchost', past(87.9)), label: 'hidden',
-    texts: ['Dark part: everything else in use. Average of 5 s, read <1 s ago. GPU and VRAM are not measured per program.'],
+    texts: ['Middle part: everything else in use. Average of 5 s, read <1 s ago. GPU and VRAM are not measured per program.'],
   });
 });
 
@@ -461,14 +461,14 @@ test('the length of the average is there if anybody knows it', () => {
   const text = (window_ms?: number) => one(pc('Desk', lists([['a', 1, 1]], { window_ms })), 'a', past(50)).texts[0]!;
   assert.match(text(5_400), / Average of 5 s, read <1 s ago\. /);
   assert.match(text(400), / Average of <1 s, read <1 s ago\. /);
-  for (const window of [0, undefined]) assert.match(text(window), /^Dark part: everything else in use\. Read <1 s ago\. /);
+  for (const window of [0, undefined]) assert.match(text(window), /^Middle part: everything else in use\. Read <1 s ago\. /);
 });
 
 test('on a Mac the memory of a program is no part of the RAM in use', () => {
   // 20 GB of 16.
   const own = lists([['python3', 20, 4.1], ['large', 9, 20]], { scope: 'account', source: 'macos_libproc' });
   const studio = mac('Studio', own, ({ metrics }) => { metrics.memory_total!.value = 16 * GB; });
-  const texts = ['Dark part of the CPU: everything else in use. Average of 5 s, read <1 s ago. Memory includes what is '
+  const texts = ['Middle part of the CPU: everything else in use. Average of 5 s, read <1 s ago. Memory includes what is '
     + 'compressed or on the disk. The GPU is not measured per program.'];
   assert.deepEqual(one(studio, 'python3', past(23)),
     { label: 'python3', bars: ['CPU 20% of 23% | 20.0 + 3.0', 'RAM 4.1 GB | 25.6 + 0.0'], texts });
@@ -479,7 +479,7 @@ test('a program with more than the whole has no whole', () => {
   const desk = pc('Desk', [['a', 62, 17]]);
   assert.deepEqual(one(desk, 'a', past(50)), {
     label: 'a', bars: ['CPU 62% | 62.0 + 0.0', 'RAM 17.0 GB | 53.1 + 0.0'],
-    // There is no dark part.
+    // There is no middle part.
     texts: ['Average of 5 s, read <1 s ago. GPU and VRAM are not measured per program.'],
   });
   const unknown = pc('Desk', [['a', 62, 17]], ({ metrics }) => { delete metrics.memory_total; delete metrics.memory_used; });

@@ -2,15 +2,16 @@
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import { test } from 'node:test';
+import { SCHEMES } from '../../src/schemes.ts';
 
 const SOURCE = new URL('../../src/', import.meta.url);
 const read = (file: string) => readFileSync(new URL(file, SOURCE), 'utf8');
 const pictures = readdirSync(SOURCE).filter((file) => file.endsWith('.svelte'));
 const style = read('page.css').replace(/\/\*[\s\S]*?\*\//g, '');
-const block = style.match(/^html \{[^}]*\}/m)![0];
+const block = style.match(/^html,\n\.first \{[^}]*\}/m)![0];
 const names = Object.fromEntries([...block.matchAll(/--([\w-]+): ([^;]+);/g)].map(([, name, value]) => [name, value]));
 
-test('the first look keeps its 40 colors', () => {
+test('the first theme keeps its 40 colors and its shadow', () => {
   assert.deepEqual(names, {
     page: '#0C0E12', tile: '#161A22', alarm: '#1C1A1D', panel: '#0F1218', stripe: '#1A1F28', head: '#2C3340',
     foot: '#222A35', text: '#F5F5F4', soft: '#D6D3D1', quiet: '#A8A29E', on: '#F5F5F4', 'on-chosen': '#FFF',
@@ -19,21 +20,22 @@ test('the first look keeps its 40 colors', () => {
     where: '#7CC7D9', cpu: '#70B445', gpu: '#C39DEE', memory: '#408DEA', heat: '#D9629A', power: '#F9D544',
     'dot-2': '#A855F7', 'dot-3': '#D97706', 'dot-4': '#3F9142', grid: '#FFFFFF12', rule: '#FFFFFF17',
     edge: '#FFFFFF1C', chip: '#FFFFFF1F', code: '#FFFFFF26', strong: '#FFFFFF33', dots: '#FFFFFF55', field: '#6B7280',
+    shadow: '#000B',
   });
 });
 
 test('a name that a rule asks for is there, and none is there for nothing', () => {
   const all = [style, ...pictures.map(read)].join('\n');
   const used = new Set([...all.matchAll(/var\(--([\w-]+)/g)].map(([, name]) => name));
-  // Each reading gives its bar the first one, and the second one is made of it.
-  assert.deepEqual([...used].sort(), [...Object.keys(names), 'color', 'empty'].sort());
+  // Each reading gives its bar the first one, and the second one is made of it. The third one is in the other themes.
+  assert.deepEqual([...used].sort(), [...Object.keys(names), 'color', 'empty', 'word'].sort());
 });
 
-// A wrong name is hard to see in the first look, where --panel is nearly --page.
+// A wrong name is hard to see in the first theme, where --panel is nearly --page.
 test('what the page is known by has the right name', () => {
   for (const [rule, line] of [
-    ['html', 'background: var(--page)'],
-    ['html', 'color-scheme: dark'],
+    ['.first', 'background: var(--page)'],
+    ['.first', 'color-scheme: dark'],
     ['body', 'color: var(--text)'],
     ['.card', 'background: var(--tile)'],
     ['.card.alert', 'border-color: var(--alert)'],
@@ -72,7 +74,7 @@ test('what the page is known by has the right name', () => {
 });
 
 const KNOWN = ['none', 'solid', 'round', 'inset', 'inherit', 'transparent', 'currentColor', 'var', 'calc', 'color-mix',
-  'in', 'srgb', 'linear-gradient', 'repeating-conic-gradient'];
+  'in', 'srgb', 'linear-gradient', 'conic-gradient', 'repeating-conic-gradient'];
 /** The colors in these values. A word that is not known here counts as one, like `white` or `rgb`. */
 function colors(values: Iterable<RegExpMatchArray>): string[] {
   const words = [...values].flatMap(([, value]) =>
@@ -80,13 +82,17 @@ function colors(values: Iterable<RegExpMatchArray>): string[] {
   return [...new Set(words)].filter((word) => !KNOWN.includes(word));
 }
 
-test('no other rule has a color of its own, except the shadows and what lies behind a sheet', () => {
+test('no other rule has a color of its own, except what lies behind a sheet', () => {
+  // The themes have a test of their own.
+  const rest = SCHEMES.slice(1).reduce((rest, [id]) => rest.replace(new RegExp(`^\\.${id}(,| \\{)[^}]*\\}`, 'gm'), ''),
+    style.replace(block, ''));
   const kinds = /(?:--[\w-]+|[\w-]*(?:color|background|border|outline|shadow|fill|stroke)[\w-]*):\s*([^;{}]+)[;}]/g;
-  assert.deepEqual(colors(style.replace(block, '').matchAll(kinds)), ['#000B', '#0009']);
+  assert.deepEqual(colors(rest.matchAll(kinds)), ['#0009']);
 });
 
 test('no picture has a color of its own, except the housings of the machines', () => {
-  const kinds = /\b(?:color|fill|stroke)[=:]\s*["'{]?([^"'};]*)/g;
+  // The explanation has the words "in this color:".
+  const kinds = /(?<!this )\b(?:color|fill|stroke)[=:]\s*["'{]?([^"'};]*)/g;
   const own = pictures.map((file) => [file, colors(read(file).matchAll(kinds))]);
   assert.deepEqual(own.filter(([, found]) => found!.length > 0), [['Picture.svelte', [
     '#4A4F59', '#2A3342', '#8C8983', '#D6D4D0', '#F1EFEC', '#55534F', '#FFF', '#3A404C', '#20252F', '#2A2F39',

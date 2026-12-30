@@ -1,4 +1,4 @@
-// Builds the three files that the hub includes. They are in Git, so that cargo needs no Node.
+// Builds the four files that the hub includes. They are in Git, so that cargo needs no Node.
 import { svelte } from '@sveltejs/vite-plugin-svelte';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
@@ -6,6 +6,10 @@ import { readFileSync } from 'node:fs';
 // The packages that may be in the page, and where their licenses are. Both are MIT, which wants
 // its whole text in every copy.
 const LICENSES = { 'esm-env': 'LICENSE', svelte: 'LICENSE.md' };
+
+// Gives the page the kept color theme before anything is drawn. page.js comes too late for that, and the policy of the
+// page allows no script inside of it. An unknown name changes nothing, because no rule has it.
+const SCHEME = "try{document.documentElement.className=JSON.parse(localStorage.t3th3r).scheme||''}catch{}\n";
 
 const mark = {
   name: 'mark',
@@ -25,9 +29,11 @@ const mark = {
     });
     script.code = `/*!\n${texts.join('\n')}*/\n${script.code}`;
     // The number changes with the files, so an open page can notice a new hub.
-    const hash = createHash('sha256').update(script.code).update(files['page.css'].source);
+    const hash = createHash('sha256').update(script.code).update(files['page.css'].source).update(SCHEME);
     const number = hash.digest('hex').slice(0, 12);
-    html.source = html.source.replace(/\/page\.(js|css)/g, `$&?v=${number}`);
+    this.emitFile({ type: 'asset', fileName: 'scheme.js', source: SCHEME });
+    html.source = html.source.replace('<script', '<script src="/scheme.js"></script>\n    <script')
+      .replace(/\/(page|scheme)\.(js|css)/g, `$&?v=${number}`);
     html.fileName = 'page.html';
   },
 };

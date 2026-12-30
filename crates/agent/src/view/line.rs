@@ -1620,7 +1620,7 @@ mod tests {
 
     #[test]
     fn each_color_was_chosen_for_one_of_the_page() {
-        const PAGE_STYLE: &str = include_str!("../../../../web/src/page.css");
+        use super::super::colors::first_theme;
         for (number, value) in [
             (PAGE, "\n  --page: #0C0E12;"),
             (WHITE, "\n  --text: #F5F5F4;"),
@@ -1631,7 +1631,7 @@ mod tests {
             (CPU[0], "\n  --cpu: #70B445;"),
             (GPU[0], "\n  --gpu: #C39DEE;"),
         ] {
-            assert!(PAGE_STYLE.contains(value), "{number} was for:{value}");
+            assert!(first_theme().contains(value), "{number} was for:{value}");
         }
     }
 

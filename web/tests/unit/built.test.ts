@@ -1,4 +1,4 @@
-// The three files that the build wrote for the hub. CI also builds them again and compares.
+// The four files that the build wrote for the hub. CI also builds them again and compares.
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -11,15 +11,17 @@ import { build, normalizePath } from 'vite';
 import config from '../../vite.config.js';
 
 const read = (path: string) => readFileSync(new URL(path, import.meta.url));
-const [html, script, style] = ['html', 'js', 'css'].map((kind) =>
-  read(`../../../crates/hub/src/server/page.${kind}`));
+const [html, script, style, scheme] = ['page.html', 'page.js', 'page.css', 'scheme.js'].map((name) =>
+  read(`../../../crates/hub/src/server/${name}`));
 
 // 60,000 was enough until the table of the programs came, with its details, tabs and keys: about 9,100 more. The choice
-// of the columns, the explanation and what a screen reader hears need another 3,000.
+// of the columns, the explanation and what a screen reader hears need another 3,000. The color themes need 3,500, and
+// only 1,000 of that are the colors of the eleven new ones. The rest is mostly the list to choose from.
 test('the page stays small', () => {
   const sizes = [html, script, style].map((file) => gzipSync(file, { level: 9 }).length);
-  const total = sizes.reduce((sum, size) => sum + size);
-  assert.ok(total <= 68_800, `${total} bytes after gzip`);
+  // The hub sends the last one as it is.
+  const total = sizes.reduce((sum, size) => sum + size, scheme.length);
+  assert.ok(total <= 72_500, `${total} bytes after gzip`);
 });
 
 test('the script begins with the whole licenses of the packages in it', () => {
@@ -29,10 +31,10 @@ test('the script begins with the whole licenses of the packages in it', () => {
   }
 });
 
-test('the page names the two files with the number of their content', () => {
-  const number = createHash('sha256').update(script).update(style).digest('hex').slice(0, 12);
-  const names = html.toString().match(/\/page\.[^"]+/g);
-  assert.deepEqual(names, [`/page.js?v=${number}`, `/page.css?v=${number}`]);
+test('the page names the three files with the number of their content', () => {
+  const number = createHash('sha256').update(script).update(style).update(scheme).digest('hex').slice(0, 12);
+  const names = html.toString().match(/\/(page|scheme)\.[^"]+/g);
+  assert.deepEqual(names, ['/scheme.js', '/page.js', '/page.css'].map((name) => `${name}?v=${number}`));
 });
 
 // Each package in the page needs its license text at the top of the script.
