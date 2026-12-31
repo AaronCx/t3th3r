@@ -31,6 +31,8 @@ export function alertWords(kind: string): [string, string] {
       return ['Memory tight on ', ''];
     case 'stale':
       return ['', ' does not answer'];
+    case 'server_down':
+      return ['Models down on ', ''];
     default:
       return [`${kind}: `, ''];
   }
@@ -218,7 +220,8 @@ export const QUESTION: Said = {
   title: 'Pair this browser with the hub?',
   texts: [
     'It can then read the names, the hardware, the newest readings and the last 7 days of all your machines, '
-      + 'the names of the programs that use the most there, and your price of electricity.',
+      + 'the names of the programs that use the most there and of the models that are loaded there, '
+      + 'and your price of electricity.',
     'It cannot change anything.',
   ],
   how: 'The browser keeps a cookie for 400 days. It counts only for this address. '

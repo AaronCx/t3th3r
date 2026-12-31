@@ -500,6 +500,7 @@ mod tests {
                 None => "unknown".into(),
             },
             since_ms: None,
+            ports: Vec::new(),
         };
         all.alerts = alerts.into_iter().map(alert).collect();
         said_alerts(&all)
@@ -632,6 +633,7 @@ mod tests {
             kind: "offline".into(),
             device: device.id.clone(),
             since_ms: time(since),
+            ports: Vec::new(),
         });
         all.alerts = alert.into_iter().collect();
         let fleet = fleet(&all);

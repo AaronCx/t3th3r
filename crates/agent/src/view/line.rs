@@ -255,7 +255,7 @@ fn signs(fleet: &Fleet) -> Vec<Line> {
             alarm(&(alert.text() + &more)),
             alarm(&format!("{brief}{more}")),
             alarm(&brief),
-            alarm(&self::brief(alert, 9)),
+            briefest(alert),
         ];
     }
     let number = fleet.machines.len();
@@ -295,6 +295,13 @@ fn signs(fleet: &Fleet) -> Vec<Line> {
 /// An alert in a few words.
 fn brief(alert: &Alert, room: usize) -> String {
     words::short_alert(&alert.kind, &cut(&alert.name, room), alert.value.as_deref())
+}
+
+/// The same with the shortest name, so that it fits into 24 columns.
+fn briefest(alert: &Alert) -> Line {
+    // "models down" is longer than the words of the others.
+    let room = if alert.kind == "server_down" { 8 } else { 9 };
+    alarm(&brief(alert, room))
 }
 
 /// The state of a machine. No word of the page is cut, because the longest one is "update needed".
@@ -488,7 +495,7 @@ fn of_one(one: &Machine, fleet: &Fleet, room: usize, has_head: bool) -> Line {
             for line in lines.iter_mut().filter(|line| !has_reason(line, alert)) {
                 line.splice(..2, alarm(&brief(alert, NAME)));
             }
-            lines.push(alarm(&brief(alert, 9)));
+            lines.push(briefest(alert));
         }
     } else {
         let state = &one.state;
@@ -926,6 +933,10 @@ mod tests {
             ),
             (fleet(&[named(hot(), long)], &[("heat", 0)]), "Exam"),
             (
+                fleet(&[named(studio.clone(), long)], &[("server_down", 0)]),
+                "Exa",
+            ),
+            (
                 fleet(
                     &[named(tight(studio.clone()), wide)],
                     &[("memory_pressure", 0)],
@@ -1258,6 +1269,12 @@ mod tests {
             (&tight, &[("memory_pressure", 0)], false, memory),
             // No value is about this one.
             (&tight, &[("fan", 0)], false, &["fan: Studio"]),
+            (
+                &tight,
+                &[("server_down", 0)],
+                false,
+                &["Studio models down"],
+            ),
             // Orange can also be something else, or nothing if an alert lasts longer than its reason.
             (&both, &[("heat", 0), ("memory_pressure", 0)], false, heat),
             (

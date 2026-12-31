@@ -272,10 +272,13 @@ test('a line below a total has at most two rows, and a row of nine keeps its hei
   const all = three();
   const { energy_today: energy } = all.totals;
   const noDay = { energy_today: { ...energy!, machines: 2 } };
-  const tight = alert(fleet(studio(), desk('Windows PC'), laptop()), 'Windows PC', 'Studio');
-  for (const one of tight.alerts) one.kind = 'memory_pressure';
+  // The alerts with the longest words.
+  const [tight, down] = ['memory_pressure', 'server_down'].map((kind) => {
+    const two = alert(fleet(studio(), desk('Windows PC'), laptop()), 'Windows PC', 'Studio');
+    return { ...two, alerts: two.alerts.map((one) => ({ ...one, kind })) };
+  });
   const states = [
-    all, sums(all, noDay), half('Studio', 18.5), half('Desk', 186), sums(half('Desk', 186), noDay), tight,
+    all, sums(all, noDay), half('Studio', 18.5), half('Desk', 186), sums(half('Desk', 186), noDay), tight, down,
     // The first minutes of a day.
     sums(all, { energy_today: { ...energy!, value: 10 } }),
   ];
@@ -289,7 +292,8 @@ test('a line below a total has at most two rows, and a row of nine keeps its hei
       await expect(total(page, 'power')).toContainText(power!.value < 100 ? '18.5' : /186|204/);
       await expect(total(page, 'energy')).toContainText(energy_today!.value === 10 ? '10 Wh' : '0.5');
       await expect(total(page, 'energy')).toContainText(energy_today!.machines === 2 ? '2 of 3' : 'partly');
-      await expect(total(page, 'alerts')).toContainText(state === tight ? 'Windows PC' : /0/);
+      const first = state === tight ? 'Memory tight on Windows PC' : state === down ? 'Models down on Windows PC' : /0/;
+      await expect(total(page, 'alerts')).toContainText(first);
       const rows = await page.locator('.st .s').evaluateAll((all) =>
         all.map((one) => Math.round(one.getBoundingClientRect().height / parseFloat(getComputedStyle(one).lineHeight))));
       expect(Math.max(...rows), `state ${index} at ${width} px: ${rows}`).toBeLessThanOrEqual(2);

@@ -48,6 +48,25 @@
         "windows_memory"
       ],
       "machines": 1
+    },
+    "servers": {
+      "machines": 1,
+      "sum": {
+        "work": "unknown",
+        "streams": null,
+        "models": {
+          "value": 1,
+          "at_least": true
+        },
+        "on_disk": {
+          "value": 7,
+          "at_least": true
+        },
+        "silent": 2,
+        "silent_kinds": [
+          "ollama"
+        ]
+      }
     }
   },
   "price": null,
@@ -154,7 +173,55 @@
       "main_gpu": null,
       "power": null,
       "energy_today": null,
-      "programs": null
+      "programs": null,
+      "servers": {
+        "status": "measured",
+        "sum": {
+          "work": "unknown",
+          "streams": null,
+          "models": {
+            "value": 1,
+            "at_least": true
+          },
+          "on_disk": {
+            "value": 7,
+            "at_least": true
+          },
+          "silent": 2,
+          "silent_kinds": [
+            "ollama"
+          ]
+        },
+        "list": [
+          {
+            "kind": "ollama",
+            "port": 11434,
+            "state": "loading",
+            "is_silent": true,
+            "version": "0.41.0",
+            "age_ms": 10000,
+            "on_disk": 7,
+            "streams": null,
+            "models": [
+              {
+                "name": "example-chat:8b"
+              }
+            ]
+          },
+          {
+            "kind": "ollama",
+            "port": 8080,
+            "state": "bad_answer",
+            "is_added": true,
+            "attention": true,
+            "is_silent": true,
+            "version": "0.41.0",
+            "age_ms": 70000,
+            "streams": null,
+            "models": null
+          }
+        ]
+      }
     },
     {
       "id": "00000000000000000000000000000002",
@@ -175,7 +242,8 @@
       "main_gpu": null,
       "power": null,
       "energy_today": null,
-      "programs": null
+      "programs": null,
+      "servers": null
     },
     {
       "id": "00000000000000000000000000000003",
@@ -268,7 +336,8 @@
         "covered_ms": 24000,
         "scope": "machine"
       },
-      "programs": null
+      "programs": null,
+      "servers": null
     },
     {
       "id": "00000000000000000000000000000004",
@@ -466,7 +535,42 @@
         "scope": "processor_and_gpus"
       },
       "energy_today": null,
-      "programs": null
+      "programs": null,
+      "servers": {
+        "status": "measured",
+        "sum": {
+          "work": "unknown",
+          "streams": null,
+          "models": {
+            "value": 1
+          },
+          "on_disk": {
+            "value": 7
+          },
+          "silent": 1,
+          "silent_kinds": [
+            "ollama"
+          ]
+        },
+        "list": [
+          {
+            "kind": "ollama",
+            "port": 11434,
+            "state": "no_answer",
+            "attention": true,
+            "is_silent": true,
+            "version": "0.41.0",
+            "age_ms": 30000,
+            "on_disk": 7,
+            "streams": null,
+            "models": [
+              {
+                "name": "example-chat:8b"
+              }
+            ]
+          }
+        ]
+      }
     }
   ]
 }

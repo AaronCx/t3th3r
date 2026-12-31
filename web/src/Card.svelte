@@ -76,7 +76,7 @@
       <i>{#each more.rest as { value, unit }, index}{index > 0 ? ', ' : ''}<b>{value}</b>{` ${unit}`}{/each}</i>
     </Opener>
   {/if}
-  <!-- They need the model servers, which nobody can add yet. -->
+  <!-- The answer of the hub has the loaded models already, but nobody has built this part yet. -->
   <div class="ai">
     {#each ['Active streams', 'Decode', 'Models loaded'] as label}
       <div><div class="l">{label}</div><div class="n2">{DASH}</div></div>

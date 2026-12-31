@@ -79,6 +79,23 @@
         "windows_memory"
       ],
       "machines": 2
+    },
+    "servers": {
+      "machines": 2,
+      "sum": {
+        "work": "unknown",
+        "streams": null,
+        "models": {
+          "value": 2
+        },
+        "on_disk": {
+          "value": 14
+        },
+        "silent": 1,
+        "silent_kinds": [
+          "ollama"
+        ]
+      }
     }
   },
   "price": {
@@ -335,6 +352,56 @@
             "memory_bytes": 0
           }
         ]
+      },
+      "servers": {
+        "status": "measured",
+        "sum": {
+          "work": "unknown",
+          "streams": null,
+          "models": {
+            "value": 2
+          },
+          "on_disk": {
+            "value": 7
+          },
+          "silent": 1,
+          "silent_kinds": [
+            "ollama"
+          ]
+        },
+        "list": [
+          {
+            "kind": "ollama",
+            "port": 11434,
+            "state": "up",
+            "is_silent": true,
+            "version": "0.40.26",
+            "more_from": "0.41",
+            "age_ms": 4400,
+            "on_disk": 7,
+            "streams": null,
+            "models": [
+              {
+                "name": "example-chat:8b",
+                "memory_bytes": 6549825126,
+                "context": 32768
+              },
+              {
+                "name": "example-small:3b",
+                "context": 32768
+              }
+            ]
+          },
+          {
+            "kind": "unknown",
+            "port": 8080,
+            "state": "no_answer",
+            "is_added": true,
+            "attention": true,
+            "streams": null,
+            "models": null
+          }
+        ]
       }
     },
     {
@@ -555,6 +622,33 @@
         "age_ms": 800,
         "by_cpu": [],
         "by_memory": []
+      },
+      "servers": {
+        "status": "measured",
+        "sum": {
+          "work": "unknown",
+          "streams": null,
+          "models": {
+            "value": 0
+          },
+          "on_disk": {
+            "value": 7
+          },
+          "silent": 0,
+          "silent_kinds": []
+        },
+        "list": [
+          {
+            "kind": "ollama",
+            "port": 11434,
+            "state": "up",
+            "version": "0.41.0",
+            "age_ms": 3400,
+            "on_disk": 7,
+            "streams": null,
+            "models": []
+          }
+        ]
       }
     },
     {
@@ -646,7 +740,8 @@
         "covered_ms": 1500000,
         "scope": "machine"
       },
-      "programs": null
+      "programs": null,
+      "servers": null
     },
     {
       "id": "00000000000000000000000000000004",
@@ -737,7 +832,8 @@
         "covered_ms": 9390000,
         "scope": "machine"
       },
-      "programs": null
+      "programs": null,
+      "servers": null
     }
   ]
 }

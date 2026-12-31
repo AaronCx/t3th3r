@@ -77,12 +77,32 @@ fn an_answer_without_programs_can_be_read() {
     assert_eq!(read(&older), expected);
 }
 
+/// A hub from before the model servers does not have these fields.
+#[test]
+fn an_answer_without_servers_can_be_read() {
+    let mut older = example();
+    let without = |of: &mut Json, name| of.as_object_mut().unwrap().remove(name);
+    assert!(without(&mut older["totals"], "servers").is_some());
+    for device in older["devices"].as_array_mut().unwrap() {
+        assert!(without(device, "servers").is_some());
+    }
+    let mut expected = read(&example());
+    assert!(expected.totals.servers.take().is_some());
+    let mut lists = expected.devices.iter_mut().map(|one| one.servers.take());
+    assert!(lists.next().unwrap().is_some());
+    lists.for_each(drop);
+    assert_eq!(read(&older), expected);
+}
+
 /// The names must not get into a log.
 #[test]
 fn no_debug_text_has_the_name_of_a_program() {
     let text = format!("{0:?} {0:#?}", read(&example()));
     assert!(DEVICES.contains("model-server") && text.contains("10522669875"));
     assert!(!text.contains("model-server") && !text.contains("Example Browser"));
+    // The same for the models.
+    assert!(DEVICES.contains("example-chat:8b") && text.contains("6549825126"));
+    assert!(!text.contains("example-"));
 }
 
 /// A program from before the alerts, with the fields that it knew. It meets a word for the state that no hub
@@ -114,7 +134,9 @@ fn a_reader_from_before_the_alerts_understands_the_answer() {
 #[test]
 fn a_reader_accepts_new_words() {
     let mut newer = example();
-    let words: [(&str, &[&str]); 11] = [
+    // Each machine with servers has a list.
+    newer["devices"][1]["servers"]["reason"] = json!("switched_off");
+    let words: [(&str, &[&str]); 17] = [
         ("/alerts/0", &["kind"]),
         ("/totals/power", &["status", "unit"]),
         ("/totals/power/sources", &["0"]),
@@ -129,6 +151,12 @@ fn a_reader_accepts_new_words() {
         ("/devices/1/problems", &["0"]),
         ("/devices/0/programs", &["status", "source", "scope"]),
         ("/devices/1/programs", &["reason"]),
+        ("/devices/0/servers", &["status"]),
+        ("/devices/1/servers", &["reason"]),
+        ("/devices/0/servers/list/0", &["kind", "state"]),
+        ("/devices/0/servers/sum", &["work"]),
+        ("/devices/0/servers/sum/silent_kinds", &["0"]),
+        ("/totals/servers/sum", &["work"]),
     ];
     for (place, fields) in words {
         for field in fields {
