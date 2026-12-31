@@ -222,8 +222,8 @@ open_text! {
 
 open_text! {
     /// Why a reading is missing: `no_window`, `not_present`, `no_driver`, `access_denied`,
-    /// `incomplete`, `out_of_range`, `read_failed`, `system_default` or `switched_off`. New ones can
-    /// appear within format 2.
+    /// `incomplete`, `out_of_range`, `read_failed`, `system_default`, `switched_off` or `not_yet`.
+    /// New ones can appear within format 2.
     Reason {
         NO_WINDOW = "no_window",
         NOT_PRESENT = "not_present",
@@ -234,6 +234,7 @@ open_text! {
         READ_FAILED = "read_failed",
         SYSTEM_DEFAULT = "system_default",
         SWITCHED_OFF = "switched_off",
+        NOT_YET = "not_yet",
     }
 }
 
@@ -247,9 +248,11 @@ open_text! {
 }
 
 open_text! {
-    /// The kind of a model server: `ollama`. New ones can appear within format 2. Each has 1 to 32 characters
-    /// from `a-z`, `0-9` and `_`.
+    /// The kind of a model server: `ollama`, or `unknown` for a port that somebody added and on which no server
+    /// has said who it is. New ones can appear within format 2. Each has 1 to 32 characters from `a-z`, `0-9`
+    /// and `_`.
     ServerKind {
+        UNKNOWN = "unknown",
         OLLAMA = "ollama",
     }
 }

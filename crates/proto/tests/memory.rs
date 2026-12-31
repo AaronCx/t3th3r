@@ -149,7 +149,7 @@ fn a_hostile_body_needs_little_memory() {
     let long = |letter: &str| letter.repeat(200_000 / letter.len());
     let every_port: Vec<_> = (1..4_000).map(|port| server(port, "[]")).collect();
     let every_name: Vec<_> = (0..10_000).map(|name| model(&name.to_string())).collect();
-    let every_field = r#"[{"kind":"a","port":1,"state":"b","on_disk":1,"observed_at_unix_ms":1,
+    let every_field = r#"[{"kind":"a","port":1,"state":"b","is_added":true,"on_disk":1,"observed_at_unix_ms":1,
         "models":[{"name":"a","memory_bytes":1,"context":1}]}]"#;
     let text_instead = |field: &str| {
         let old = format!("\"{field}\":");
@@ -193,7 +193,7 @@ fn a_hostile_body_needs_little_memory() {
     ] {
         check(what, &body, Ok((1, 0)), limit);
     }
-    let fields = "port on_disk observed_at_unix_ms models memory_bytes context";
+    let fields = "port is_added on_disk observed_at_unix_ms models memory_bytes context";
     for field in fields.split_whitespace() {
         check(field, &text_instead(field), Ok((1, 0)), LITTLE);
     }

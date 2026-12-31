@@ -768,6 +768,8 @@ mod tests {
             fs::write(&test.files.log, "a line\n").unwrap();
             fs::write(&test.files.pause, "").unwrap();
             fs::write(&test.files.no_programs, "").unwrap();
+            fs::write(&test.files.no_servers, "").unwrap();
+            fs::write(&test.files.ports, "8080\n").unwrap();
             let removed = format!(
                 "Removed. These folders remain: {}, {}",
                 test.files.data.display(),
@@ -790,6 +792,8 @@ mod tests {
                 &test.files.pause,
                 // The next agent sends no names either.
                 &test.files.no_programs,
+                &test.files.no_servers,
+                &test.files.ports,
                 &test.files.lock,
             ] {
                 assert!(file.exists(), "{file:?}");

@@ -423,7 +423,7 @@ fn once_can_list_the_programs() {
     }
 }
 
-/// Every other test leaves this option out, or uses it only where the program refuses it.
+/// Every other test here leaves this option out, or uses it only where the program refuses it.
 #[test]
 #[ignore = "asks port 11434, so only the CI runs it"]
 fn once_can_look_for_the_model_servers() {
@@ -606,6 +606,12 @@ fn rejected_arguments_emit_only_usage() {
         &["agent", "servers", "65536"],
         &["agent", "servers", "synthetic-sensitive-input"],
         &["agent", "servers", "1", "2"],
+        &["agent", "servers", "add"],
+        &["agent", "servers", "add", "0"],
+        &["agent", "servers", "add", "synthetic-sensitive-input"],
+        &["agent", "servers", "add", "1", "2"],
+        &["agent", "servers", "remove"],
+        &["agent", "servers", "remove", "65536"],
         &["agent", "pair"],
         &["agent", "pair", "http://127.0.0.1:1"],
         &[
@@ -646,6 +652,8 @@ fn there_is_no_background_agent_and_no_hub_on_linux() {
         &["agent", "install"],
         &["agent", "uninstall"],
         &["agent", "pair", "http://127.0.0.1:1", "WDJB-MJHT"],
+        &["agent", "servers", "add", "1"],
+        &["agent", "servers", "remove", "1"],
         &["hub", "run"],
         &["hub", "run", "--listen", "127.0.0.1:0"],
         &["hub", "install"],
@@ -687,6 +695,8 @@ fn a_command_without_a_home_folder_prints_an_error_and_returns_1() {
         &["agent", "install"],
         &["agent", "uninstall"],
         &["agent", "pair", "http://127.0.0.1:1", "WDJB-MJHT"],
+        &["agent", "servers", "add", "1"],
+        &["agent", "servers", "remove", "1"],
         &["status", "--line"],
     ] {
         // Without the full path of a home folder nothing is installed or changed.
@@ -705,7 +715,7 @@ fn a_command_without_a_home_folder_prints_an_error_and_returns_1() {
     }
 }
 
-/// `agent run` in a home folder of its own.
+/// `agent run` and the list of ports, each in a home folder of its own.
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 mod background {
     use std::fs::{self, File};
@@ -721,8 +731,8 @@ mod background {
     struct Home(PathBuf);
 
     impl Home {
-        fn new() -> Self {
-            let name = format!("t3th3r run {}", std::process::id());
+        fn new(test: &str) -> Self {
+            let name = format!("t3th3r {test} {}", std::process::id());
             let home = Self(std::env::temp_dir().join(name));
             fs::create_dir_all(&home.0).unwrap();
             home
@@ -817,9 +827,52 @@ mod background {
         }
     }
 
+    /// It asks no server.
+    #[test]
+    fn a_port_stays_on_the_list_until_somebody_removes_it() {
+        let home = Home::new("ports");
+        let say = |verb: &str, port: u16| {
+            let mut command = Command::new(env!("CARGO_BIN_EXE_t3th3r"));
+            command.args(["agent", "servers", verb, &port.to_string()]);
+            command.env("HOME", &home.0).env("LOCALAPPDATA", &home.0);
+            let output = command.output().unwrap();
+            let text = |bytes| String::from_utf8(bytes).unwrap();
+            let code = output.status.code().unwrap();
+            (code, text(output.stdout), text(output.stderr))
+        };
+        let good = |text: &str| (0, format!("{text}\n"), String::new());
+        let is_on = |port| {
+            good(&format!(
+                "Port {port} is on the list.\n\
+                 A paired agent asks it from now on,\n\
+                 so far only for Ollama.\n\n\
+                 See what answers there:\n  \
+                 t3th3r agent servers {port}"
+            ))
+        };
+        for port in 1..=8 {
+            assert_eq!(say("add", port), is_on(port));
+        }
+        assert_eq!(say("add", 8), good("Port 8 is already on the list."));
+        let full = "8 ports are on the list, and no more fit.\n\
+                    Remove one first:\n  t3th3r agent servers remove PORT\n";
+        assert_eq!(say("add", 9), (1, String::new(), full.into()));
+        let gone = "Port 1 is no longer on the list.\n\
+                    A paired agent stops asking it\nin a few seconds.";
+        assert_eq!(say("remove", 1), good(gone));
+        assert_eq!(say("remove", 1), good("Port 1 was not on the list."));
+        assert_eq!(say("add", 9), is_on(9));
+        let file = home.path(
+            "Library/Application Support/T3TH3R/agent.ports",
+            "T3TH3R/agent.ports",
+        );
+        let text = fs::read_to_string(file).unwrap();
+        assert_eq!(text, "2\n3\n4\n5\n6\n7\n8\n9\n");
+    }
+
     #[test]
     fn a_second_agent_waits_and_takes_over_when_the_first_is_killed() {
-        let home = Home::new();
+        let home = Home::new("run");
         let mut first = Agent::start(&home.0, "first");
         let lines = home.wait_for_lines(1);
         let first_id = first.run_id(&lines[0]);

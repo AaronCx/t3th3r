@@ -90,6 +90,7 @@ fn frozen_servers_read_and_write_the_same_text() {
         kind: ServerKind::OLLAMA,
         port,
         state,
+        is_added: false,
         version: None,
         on_disk: None,
         observed_at_unix_ms: None,
@@ -120,6 +121,7 @@ fn frozen_servers_read_and_write_the_same_text() {
             ..quiet(11_434, ServerState::UP)
         },
         Server {
+            is_added: true,
             version: Some("0.41.0".into()),
             ..quiet(11_500, ServerState::LOADING)
         },
@@ -128,13 +130,18 @@ fn frozen_servers_read_and_write_the_same_text() {
             observed_at_unix_ms: Some(1_699_999_000_000),
             ..quiet(65_535, ServerState::BAD_ANSWER)
         },
+        Server {
+            kind: ServerKind::UNKNOWN,
+            is_added: true,
+            ..quiet(8_080, ServerState::NO_ANSWER)
+        },
     ];
     assert_eq!(list[..], expected);
     let off = Servers::Unavailable {
         reason: Reason::SWITCHED_OFF,
     };
     assert_eq!(snapshots[1].servers, Some(off));
-    assert_eq!(json!(ServerState::NO_ANSWER), "no_answer");
+    assert_eq!(json!(Reason::NOT_YET), "not_yet");
 }
 
 #[test]
@@ -271,6 +278,9 @@ fn a_bad_server_costs_only_itself() {
         with(bad.clone(), "port", json!(65_536)),
         with(bad.clone(), "port", json!("50")),
         with(bad.clone(), "port", json!(null)),
+        with(bad.clone(), "is_added", json!("true")),
+        with(bad.clone(), "is_added", json!(1)),
+        with(bad.clone(), "is_added", json!(null)),
         with(bad.clone(), "version", json!(41)),
         with(bad.clone(), "on_disk", json!(-1)),
         with(bad.clone(), "on_disk", json!("3")),
@@ -301,13 +311,16 @@ fn a_bad_server_costs_only_itself() {
         "observed_at_unix_ms": null, "models": []});
     let least = json!({"kind": "ollama", "port": 1, "state": "up", "models": []});
     let hidden = with(least.clone(), "version", json!(" \u{200b}"));
-    for quiet in [nulls, hidden, least.clone()] {
+    // Nobody added it, and then the field is absent.
+    let found = with(least.clone(), "is_added", json!(false));
+    for quiet in [nulls, hidden, found, least.clone()] {
         assert_eq!(kept_list(&json!([quiet])), json!([least]));
     }
     let version = |text: &str| with(least.clone(), "version", json!(text));
     let list = json!([version("0.41.0\u{1b}[2J")]);
     assert_eq!(kept_list(&list), json!([version("0.41.0[2J")]));
     let most = with(one(65_535), "observed_at_unix_ms", json!(MAX_WHOLE));
+    let most = with(most, "is_added", json!(true));
     let most = json!([with(most, "on_disk", json!(u32::MAX))]);
     assert_eq!(kept_list(&most), most);
 }
@@ -387,6 +400,7 @@ fn an_agent_makes_the_same_list_as_a_reader() {
         kind: ServerKind::OLLAMA,
         port,
         state: ServerState::UP,
+        is_added: port == 3,
         version: Some("0.41.0".into()),
         on_disk: Some(3),
         observed_at_unix_ms: Some(1),

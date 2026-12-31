@@ -1,7 +1,7 @@
 //! An invented server on this computer, for the tests of the connection and of the whole program. Its thread and
 //! its port end with it, also after a failure.
 
-use std::io::{ErrorKind, Read, Write};
+use std::io::{self, ErrorKind, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
@@ -33,8 +33,13 @@ pub struct FakeServer {
 impl FakeServer {
     /// On a free port of this address. `reply` gets the whole request.
     pub fn start(address: &str, reply: impl Fn(&str) -> Answer + Send + 'static) -> Self {
-        let listener = TcpListener::bind(format!("{address}:0")).unwrap();
-        let place = listener.local_addr().unwrap();
+        Self::at(&format!("{address}:0"), reply).unwrap()
+    }
+
+    /// At this place, if nobody else has it.
+    pub fn at(place: &str, reply: impl Fn(&str) -> Answer + Send + 'static) -> io::Result<Self> {
+        let listener = TcpListener::bind(place)?;
+        let place = listener.local_addr()?;
         let requests = Arc::<Mutex<Vec<_>>>::default();
         let is_over = Arc::<AtomicBool>::default();
         let (got, over) = (requests.clone(), is_over.clone());
@@ -64,12 +69,12 @@ impl FakeServer {
                 }
             }
         });
-        Self {
+        Ok(Self {
             place,
             requests,
             is_over,
             thread: Some(thread),
-        }
+        })
     }
 
     /// One text for each connection so far.

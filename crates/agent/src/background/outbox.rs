@@ -16,7 +16,7 @@ pub struct Outbox {
 
 #[derive(Default)]
 struct State {
-    /// The newest sample. In a pause it has no programs.
+    /// The newest sample. In a pause it has no programs and no model servers.
     live: Option<Arc<Snapshot>>,
     /// Whether the machine is in a pause, so that no newer sample comes.
     is_paused: bool,
@@ -42,8 +42,9 @@ impl Outbox {
         if let Some(live) = live {
             state.live = Some(live.into());
         } else if let Some(last) = &mut state.live {
-            // A pause can last for days, and the names of the programs say what somebody did before it.
-            Arc::make_mut(last).programs = None;
+            // A pause can last for days, and these names say what somebody did before it.
+            let last = Arc::make_mut(last);
+            (last.programs, last.servers) = (None, None);
         }
         if let Some(closed) = closed.filter(|_| state.paired) {
             state.bytes += closed.size();
@@ -79,6 +80,11 @@ impl Outbox {
             state.waiting = VecDeque::new();
             state.bytes = 0;
         }
+    }
+
+    /// Whether there is a hub, as the sender last said.
+    pub fn is_paired(&self) -> bool {
+        self.state.lock().unwrap().paired
     }
 
     /// The newest sample, whether there is a pause since then, and the oldest buckets. They stay here.
@@ -124,7 +130,7 @@ mod tests {
     use std::sync::mpsc;
     use std::thread;
     use std::time::Duration;
-    use t3th3r_proto::v2::{Programs, Reason, Source};
+    use t3th3r_proto::v2::{Programs, Reason, Servers, Source};
 
     /// Buckets of one sample each.
     fn bucket(machine: &mut Machine) -> Option<Closed> {
@@ -150,7 +156,9 @@ mod tests {
             (outbox.look(0).0.seq, outbox.waiting())
         };
         assert_eq!(put(3), (3, 0));
+        assert!(!outbox.is_paired());
         outbox.set_paired(true);
+        assert!(outbox.is_paired());
         assert_eq!(put(3), (6, 3));
         // At the beginning of a pause there is only a bucket.
         outbox.put(None, bucket(&mut machine));
@@ -172,7 +180,7 @@ mod tests {
     }
 
     #[test]
-    fn a_pause_takes_only_the_programs_out_of_the_last_sample() {
+    fn a_pause_takes_only_the_programs_and_the_servers_out_of_the_last_sample() {
         let outbox = Outbox::default();
         let mut machine = Machine::new();
         machine.0.programs = Some(Programs::Unavailable {
@@ -180,6 +188,7 @@ mod tests {
             attempted_at_unix_ms: 1,
             reason: Reason::NO_WINDOW,
         });
+        machine.0.servers = Some(Servers::Measured { list: Vec::new() });
         let sample = machine.next().clone();
         outbox.put(Some(Box::new(sample.clone())), None);
         // A request can be on its way when the pause begins.
@@ -188,6 +197,7 @@ mod tests {
             outbox.put(None, None);
             let expected = Snapshot {
                 programs: None,
+                servers: None,
                 ..sample.clone()
             };
             assert!(*outbox.look(0).0 == expected);

@@ -123,6 +123,15 @@ jobs:
             tee "$RUNNER_TEMP/servers.txt"
           # Cargo also succeeds when the name matches no test.
           grep -q '^test result: ok\. 1 passed;' "$RUNNER_TEMP/servers.txt"
+      - name: Let a real agent ask an invented model server
+        if: runner.os != 'Linux'
+        shell: bash
+        run: |
+          test=the_real_agent_asks_an_added_port_and_leaves_no_name_of_a_model_in_a_file
+          cargo +stable test --locked -p t3th3r --test hub -- --exact --ignored "$test" --color never |
+            tee "$RUNNER_TEMP/agent-servers.txt"
+          # Cargo also succeeds when the name matches no test.
+          grep -q '^test result: ok\. 1 passed;' "$RUNNER_TEMP/agent-servers.txt"
       - uses: actions/setup-node@v4
         with:
           node-version: '22'

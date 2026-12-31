@@ -2,6 +2,9 @@
 //! Every hub here listens only on 127.0.0.1, with a port that the system chooses.
 #![cfg(any(target_os = "macos", target_os = "windows"))]
 
+#[allow(dead_code)]
+#[path = "../../adapters/tests/fake/mod.rs"]
+mod fake;
 #[cfg(target_os = "macos")]
 #[allow(dead_code)]
 #[path = "terminal/pty.rs"]
@@ -11,6 +14,7 @@ mod pty;
 #[path = "terminal/screen.rs"]
 mod screen;
 
+use fake::{FakeServer, answer};
 use serde_json::{Value, json};
 use std::fs::{self, File};
 use std::io::{Read, Write};
@@ -95,6 +99,13 @@ impl Home {
 
     fn start(&self, output: &str, address: &str) -> Running {
         self.spawn(output, self.command(&["run", "--listen", address]))
+    }
+
+    /// Starts the paired agent of this home. It asks no model server, because otherwise it would ask the real ones
+    /// of this computer.
+    fn start_agent(&self, output: &str) -> Running {
+        fs::write(self.data("agent.no-servers"), "").unwrap();
+        self.spawn(output, self.command_of("agent", &["run"]))
     }
 
     /// The output goes into a file, because nobody can read a pipe with a time limit.
@@ -692,6 +703,35 @@ fn has(bytes: &[u8], word: &str) -> bool {
     texts.any(|text| bytes.windows(text.len()).any(|part| part == text))
 }
 
+/// Searches all that a hub and an agent have left behind.
+fn assert_in_no_file(home: &Home, words: &[&str]) {
+    let mut folders = vec![home.0.clone()];
+    let mut found = Vec::new();
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(folder).unwrap() {
+            let entry = entry.unwrap();
+            if entry.file_type().unwrap().is_dir() {
+                folders.push(entry.path());
+                continue;
+            }
+            let (name, bytes) = (entry.file_name(), fs::read(entry.path()).unwrap());
+            assert!(!words.iter().any(|word| has(&bytes, word)), "{name:?}");
+            if has(&bytes, "memory_used") || has(&bytes, "started version=") {
+                found.push(name);
+            }
+        }
+    }
+    // The search finds what is really there.
+    for file in ["hub.log", "agent.log"] {
+        assert!(found.iter().any(|name| name == file), "{file}");
+    }
+    assert!(
+        found
+            .iter()
+            .any(|name| name == "hub.db" || name == "hub.db-wal")
+    );
+}
+
 /// The names of programs are private. They are only in the memory of the hub and in the answers for browsers
 /// that are paired.
 #[test]
@@ -828,7 +868,7 @@ fn the_real_agent_leaves_no_name_of_a_program_in_a_file() {
     command.args(["--exact", "busy_program"]).env(BUSY, "");
     command.stdin(Stdio::piped());
     let mut busy = other.spawn("output", command);
-    let mut agent = home.spawn("agent output", home.command_of("agent", &["run"]));
+    let mut agent = home.start_agent("agent output");
 
     let answer = || {
         let (status, answer) = ask(port, "GET /v1/devices", &viewer, "");
@@ -866,31 +906,103 @@ fn the_real_agent_leaves_no_name_of_a_program_in_a_file() {
     agent.kill();
     hub.kill();
     busy.kill();
-    let mut folders = vec![home.0.clone()];
-    let mut found = Vec::new();
-    while let Some(folder) = folders.pop() {
-        for entry in fs::read_dir(folder).unwrap() {
-            let entry = entry.unwrap();
-            if entry.file_type().unwrap().is_dir() {
-                folders.push(entry.path());
-                continue;
-            }
-            let (name, bytes) = (entry.file_name(), fs::read(entry.path()).unwrap());
-            assert!(!has(&bytes, WORD) && !has(&bytes, FOLDER), "{name:?}");
-            if has(&bytes, "memory_used") || has(&bytes, "started version=") {
-                found.push(name);
-            }
-        }
-    }
-    // The search finds what is really there.
-    for file in ["hub.log", "agent.log"] {
-        assert!(found.iter().any(|name| name == file), "{file}");
-    }
-    assert!(
-        found
+    assert_in_no_file(&home, &[WORD, FOLDER]);
+}
+
+/// The agent and its commands with an invented server. They also ask the usual port.
+#[test]
+#[ignore = "asks port 11434, so only the CI runs it"]
+fn the_real_agent_asks_an_added_port_and_leaves_no_name_of_a_model_in_a_file() {
+    assert_eq!(std::env::var("CI").as_deref(), Ok("true"), "only in CI");
+    const MODEL: &str = "Markermodel";
+    let server = FakeServer::start("127.0.0.1", |request| {
+        let models = format!(r#"{{"models":[{{"name":"{MODEL}"}}]}}"#);
+        let body = match request.lines().next().unwrap_or_default() {
+            "GET / HTTP/1.1" => "Ollama is running",
+            "GET /api/version HTTP/1.1" => r#"{"version":"0.41.0"}"#,
+            "GET /api/ps HTTP/1.1" | "GET /api/tags HTTP/1.1" => &models,
+            _ => return answer(404, "404 page not found"),
+        };
+        answer(200, body)
+    });
+    let port = server.place.port();
+    let home = Home::new("real servers");
+    let mut hub = home.start("hub output", LOCAL);
+    let hub_port = home.port(1);
+    let url = format!("http://127.0.0.1:{hub_port}");
+    let code = home.code(hub_port, true);
+    let (exit, ..) = said(&mut home.command_of("agent", &["pair", &url, &code]));
+    assert_eq!(exit, 0);
+    let change = |verb: &str| {
+        let words = ["servers", verb, &port.to_string()];
+        let (exit, text, problem) = said(&mut home.command_of("agent", &words));
+        assert_eq!((exit, &*problem), (0, ""), "{text}");
+    };
+    change("add");
+
+    // It starts with the switch on.
+    let mut agent = home.start_agent("agent output");
+    let switch = home.data("agent.no-servers");
+    let is_connected = |line: &String| line.starts_with("hub connected ");
+    eventually(|| home.log_of("agent").iter().any(is_connected).then_some(()));
+    // Without the switch a question comes every 10 seconds.
+    let is_quiet = || {
+        let before = server.requests().len();
+        sleep(Duration::from_secs(12));
+        (server.requests().len() == before).then_some(())
+    };
+    eventually(is_quiet);
+    assert_eq!(server.requests(), [""; 0]);
+
+    let lists = || {
+        let requests = server.requests();
+        let lists = requests
             .iter()
-            .any(|name| name == "hub.db" || name == "hub.db-wal")
+            .filter(|one| one.starts_with("GET /api/ps "));
+        lists.count()
+    };
+    let wait_for_a_list = || {
+        let before = lists();
+        eventually(|| (lists() > before).then_some(()));
+    };
+    fs::remove_file(&switch).unwrap();
+    wait_for_a_list();
+    wait_for_a_list();
+
+    // The commands know the added port too. A busy computer can need more than their time limits.
+    let both = format!(
+        "Nothing answers on port 11434 (Ollama).\n\n\
+         Ollama 0.41.0, port {port}\n"
     );
+    eventually(|| {
+        let (exit, text, _) = said(&mut home.command_of("agent", &["servers"]));
+        (exit == 0 && text.starts_with(&both) && text.contains(MODEL)).then_some(())
+    });
+    eventually(|| {
+        let words = ["--once", "--json", "--servers"];
+        let (_, text, _) = said(&mut home.command_of("agent", &words));
+        let snapshot: Value = serde_json::from_str(&text).unwrap();
+        let list = snapshot["servers"]["list"].as_array().unwrap();
+        let is_it = |one: &Value| {
+            one["port"] == port
+                && one["is_added"] == json!(true)
+                && one["models"][0]["name"] == MODEL
+        };
+        (list.len() == 1 && is_it(&list[0])).then_some(())
+    });
+
+    // Only a question that is already on its way can still come.
+    fs::write(&switch, "").unwrap();
+    eventually(is_quiet);
+    fs::remove_file(&switch).unwrap();
+    wait_for_a_list();
+    change("remove");
+    eventually(is_quiet);
+
+    assert!(agent.process.try_wait().unwrap().is_none());
+    agent.kill();
+    hub.kill();
+    assert_in_no_file(&home, &[MODEL]);
 }
 
 /// The code says it and not the machine, so each pairing decides anew.
@@ -1355,7 +1467,7 @@ fn an_agent_and_a_hub_that_is_killed_lose_nothing_and_store_nothing_twice() {
     assert!(text == format!("{paired}Now run: t3th3r agent install\n"));
     let node = read("agent.node");
 
-    let mut agent = home.spawn("agent", home.command_of("agent", &["run"]));
+    let mut agent = home.start_agent("agent");
     // The first bucket needs up to 10 seconds.
     eventually(|| (proxy.state().starts == 3).then_some(()));
     // The agent runs now, and it sees the new token by itself.

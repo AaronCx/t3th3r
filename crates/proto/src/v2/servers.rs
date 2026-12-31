@@ -39,6 +39,15 @@ pub struct Server {
     #[serde(deserialize_with = "read_number")]
     pub port: u16,
     pub state: ServerState,
+    /// Whether somebody added this port, so that the entry stays also while nobody answers. Absent if not. A usual
+    /// port can be added too.
+    // It is no number, but it needs the same limit for a long text.
+    #[serde(
+        default,
+        deserialize_with = "read_number",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub is_added: bool,
     /// It has 64 characters at most. Absent if the server does not say it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]

@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 /// Every name contains the role, so that one role can be replaced or removed without the other.
 pub struct Files {
     pub program: PathBuf,
-    /// The folder of the next eight.
+    /// The folder of the next ten.
     pub data: PathBuf,
     pub lock: PathBuf,
     /// Only the hub has one.
@@ -16,6 +16,10 @@ pub struct Files {
     pub pause: PathBuf,
     /// The agent lists no programs while this file exists.
     pub no_programs: PathBuf,
+    /// The agent asks no model server while this file exists.
+    pub no_servers: PathBuf,
+    /// The ports of model servers that somebody added.
+    pub ports: PathBuf,
     /// Only a paired agent has this and the next one. This is the ID that the hub knows it by.
     pub node: PathBuf,
     /// Where the hub is, and the token for it.
@@ -55,6 +59,8 @@ impl Files {
             database: data.join(format!("{role}.db")),
             pause: data.join(format!("{role}.pause")),
             no_programs: data.join(format!("{role}.no-programs")),
+            no_servers: data.join(format!("{role}.no-servers")),
+            ports: data.join(format!("{role}.ports")),
             node: data.join(format!("{role}.node")),
             token: data.join(format!("{role}.token")),
             viewer: data.join(format!("{role}.viewer")),
@@ -77,6 +83,12 @@ impl Files {
             .map(|home| Self::new(role, &home))
             .ok_or("Could not find your home folder.")
     }
+}
+
+/// Whether there is surely no such file, and also no link to a missing one. Only then names may leave this machine.
+pub fn is_surely_missing(file: &Path) -> bool {
+    let found = fs::symlink_metadata(file);
+    found.is_err_and(|error| error.kind() == ErrorKind::NotFound)
 }
 
 /// Creates a folder that only this user can open, if it is missing. On Windows it gets the rights
@@ -231,6 +243,8 @@ pub mod tests {
                 &files.database,
                 &files.pause,
                 &files.no_programs,
+                &files.no_servers,
+                &files.ports,
                 &files.node,
                 &files.token,
                 &files.viewer,
@@ -248,6 +262,8 @@ pub mod tests {
                         "T3TH3R/ROLE.db",
                         "T3TH3R/ROLE.pause",
                         "T3TH3R/ROLE.no-programs",
+                        "T3TH3R/ROLE.no-servers",
+                        "T3TH3R/ROLE.ports",
                         "T3TH3R/ROLE.node",
                         "T3TH3R/ROLE.token",
                         "T3TH3R/ROLE.viewer",
@@ -266,6 +282,8 @@ pub mod tests {
                         "Library/Application Support/T3TH3R/ROLE.db",
                         "Library/Application Support/T3TH3R/ROLE.pause",
                         "Library/Application Support/T3TH3R/ROLE.no-programs",
+                        "Library/Application Support/T3TH3R/ROLE.no-servers",
+                        "Library/Application Support/T3TH3R/ROLE.ports",
                         "Library/Application Support/T3TH3R/ROLE.node",
                         "Library/Application Support/T3TH3R/ROLE.token",
                         "Library/Application Support/T3TH3R/ROLE.viewer",

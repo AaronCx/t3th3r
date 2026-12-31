@@ -3,6 +3,7 @@
 
 use serde::{Deserialize, Deserializer};
 use serde_json::value::RawValue;
+use std::fmt;
 use t3th3r_proto::v2::{MAX_WHOLE, ServerKind, clean_model, is_hidden};
 
 pub mod http;
@@ -65,13 +66,23 @@ pub struct Found {
     pub version: String,
 }
 
-#[derive(Debug, PartialEq)]
+/// Its own `Debug` leaves the name out, so that it cannot get into a log.
+#[derive(PartialEq)]
 pub struct LoadedModel {
     /// The one from `shown_name`.
     pub name: String,
     pub memory_bytes: Result<u64, NoSize>,
     /// The most tokens that fit in, not those that are in use.
     pub context: Option<u64>,
+}
+
+impl fmt::Debug for LoadedModel {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.debug_struct("LoadedModel")
+            .field("memory_bytes", &self.memory_bytes)
+            .field("context", &self.context)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Why there is no size.
@@ -179,6 +190,18 @@ mod tests {
         let path = |count| format!("/{}/{}", a(200), a(count));
         assert_eq!(shown_name(&path(128)), Some(a(128)));
         assert_eq!(shown_name(&path(129)), Some(a(125) + "…"));
+    }
+
+    #[test]
+    fn no_debug_text_has_the_name_of_a_model() {
+        let model = LoadedModel {
+            name: "example-chat:8b".into(),
+            memory_bytes: Ok(1_234),
+            context: Some(4_096),
+        };
+        let text = format!("{model:?} {model:#?}");
+        assert!(!text.contains("example-chat"), "{text}");
+        assert!(text.contains("1234") && text.contains("4096"), "{text}");
     }
 
     #[test]
