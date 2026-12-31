@@ -441,7 +441,10 @@ class MacTests(NativeCase, unittest.TestCase):
 
     def start(self, program):
         # A shell under the name of the program. It runs the file `agent` and waits for its input.
-        (program.parent / "agent").write_text("read line\n", encoding="utf-8")
+        # Only once, because writing empties it first, and a shell that reads it at that moment ends.
+        file = program.parent / "agent"
+        if not file.exists():
+            file.write_text("read line\n", encoding="utf-8")
         return self.spawn([str(program), "agent", "run"], executable="/bin/sh", cwd=program.parent)
 
     def test_the_same_program_with_another_command_is_not_the_agent(self):
