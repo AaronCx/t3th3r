@@ -33,8 +33,13 @@ test.describe('a hub that does not answer', () => {
     }
     const round = Array.from({ length: 10 }, (_, index) => `Next try in ${10 - index} s.`);
     expect(seen.join(' ')).toContain([...round, ...round.slice(0, 5)].join(' '));
+    // Right before a try. A longer jump of the clock would be a silence for a page that is live again.
+    await expect.poll(async () => {
+      await seconds(page, 1);
+      return told(page).locator('.next').textContent();
+    }, { intervals: [20] }).toBe('Next try in 1 s.');
     hub.back();
-    await seconds(page, 10);
+    await seconds(page, 1);
     await expect(chip(page)).toContainText('Live');
     await expect(told(page)).toHaveCount(0);
     await expect(page.locator('.card .on')).toHaveText(['online', 'online', 'offline']);
