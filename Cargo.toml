@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/agent", "crates/hub", "crates/proto", "crates/collect-macos", "crates/collect-windows", "crates/collect-linux"]
+members = ["crates/adapters", "crates/agent", "crates/hub", "crates/proto", "crates/collect-macos", "crates/collect-windows", "crates/collect-linux"]
 default-members = ["crates/agent"]
 
 [workspace.package]
@@ -10,6 +10,7 @@ license = "MIT"
 publish = false
 
 [workspace.dependencies]
+t3th3r-adapters = { path = "crates/adapters" }
 t3th3r-proto = { path = "crates/proto" }
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = { version = "1.0.157", features = ["float_roundtrip"] }

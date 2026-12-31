@@ -1,6 +1,6 @@
 # T3TH3R
 
-T3TH3R is an [MIT-licensed](LICENSE), local-first fleet monitor for people running models on their own machines. **The current build is a read-only Rust agent for one machine.** It prints hardware readings as JSON on macOS and Windows. It can also [run in the background](#run-it-in-the-background) all the time. If you [pair it with a hub](#pair-a-machine), it sends its readings there, and [the hub](#the-hub) stores the history of several machines. **On Apple Silicon and on 64-bit Windows it also sends [the names of the programs](#programs) that use the most,** unless you [stop that](#send-no-names-of-programs). [A paired browser](#pair-a-browser) shows [the newest readings of all machines, their last 5 minutes, their sums, the alerts and these programs](#the-page) live. **The rest of the dashboard is not there yet.** An agent without a hub uses no network, and no agent needs elevated privileges.
+T3TH3R is an [MIT-licensed](LICENSE), local-first fleet monitor for people running models on their own machines. **The current build is a read-only Rust agent for one machine.** It prints hardware readings as JSON on macOS and Windows. It can also [run in the background](#run-it-in-the-background) all the time. If you [pair it with a hub](#pair-a-machine), it sends its readings there, and [the hub](#the-hub) stores the history of several machines. **On Apple Silicon and on 64-bit Windows it also sends [the names of the programs](#programs) that use the most,** unless you [stop that](#send-no-names-of-programs). [A paired browser](#pair-a-browser) shows [the newest readings of all machines, their last 5 minutes, their sums, the alerts and these programs](#the-page) live. **The rest of the dashboard is not there yet.** An agent without a hub uses no network, and no agent needs elevated privileges. [`agent servers`](#model-servers-on-this-computer) lists the models that Ollama has loaded, and asks only this computer.
 
 ![The page of the hub in a wide window: the sums of all machines at the top, a card with a graph for each of three machines, and below them the table of their programs beside the details of one.](docs/images/page.png)
 
@@ -19,21 +19,21 @@ T3TH3R is an [MIT-licensed](LICENSE), local-first fleet monitor for people runni
 
 On Linux the agent runs and prints a snapshot, but there are no readings in it yet.
 
-Linux metrics, inference-server adapters, the rest of the fleet dashboard and optional local routing are planned. In the [M1 accuracy check](#m1-accuracy) the averages were within 5% of Activity Monitor and Task Manager, or within half of the last digit shown. Single CPU and GPU readings were not always.
+Linux metrics, adapters for more model servers and for their speed, the rest of the fleet dashboard and optional local routing are planned. In the [M1 accuracy check](#m1-accuracy) the averages were within 5% of Activity Monitor and Task Manager, or within half of the last digit shown. Single CPU and GPU readings were not always.
 
 ## Goals
 
-The plan is one dashboard that shows every machine you own, the models each one is serving and how much of your AI subscriptions you have used. **Most of this is planned.** Only the readings in the table above, the background agent and a hub with [a first page](#the-page) exist today.
+The plan is one dashboard that shows every machine you own, the models each one is serving and how much of your AI subscriptions you have used. **Most of this is planned.** Only the readings in the table above, the background agent, a hub with [a first page](#the-page) and [a look at Ollama](#model-servers-on-this-computer) exist today.
 
 1. One install per machine, with no required setup on a local or Tailscale network. *Planned.*
-2. Support for any inference server through adapters. *Planned.*
+2. Support for any inference server through adapters. *Begun: `agent servers` lists the models of Ollama.*
 3. Apple Silicon and Windows as equals, with Linux close behind. *In progress on macOS and Windows. Linux is planned.*
 4. Local hardware and cloud subscription usage side by side, read only through methods the vendors document. *Planned.*
 5. A stable, versioned API that other tools can build on. *Planned.*
 
 What should set it apart:
 
-- **Any inference server** (planned). One adapter interface, starting with oMLX, LM Studio, llama.cpp, Ollama and vLLM.
+- **Any inference server** (begun). One adapter interface, starting with Ollama. LM Studio, llama.cpp, vLLM and oMLX follow.
 - **Apple Silicon and Windows as equals** (in progress). Each system gets its own native collectors, not a Linux tool ported later.
 - **Local and subscription usage together** (planned). Claude and ChatGPT plan limits and API spending appear beside local tokens per second and watts.
 - **Cost per million tokens** (planned). Power use times your electricity rate, divided by tokens produced, for each machine and model. You can compare it with API list prices.
@@ -61,6 +61,43 @@ The first read only begins the windows, so the first output comes about one seco
 Sources that take long to open stay open for the whole run. If one fails in three samples in a row, the agent closes it and opens it again. It waits at least a minute between two openings, then twice as long each time, up to one hour. So a counter that is missing right after sign-in can still appear later. A read that only takes too long, because every processor is busy, does not count as a failure. Opening again needs much more computing than a read, so on a busy computer it could cost several samples.
 
 With `--once` and `--count` the agent stores and sends nothing. The background agent keeps [a small log](#the-log) without readings, and it sends snapshots only to [the hub that you paired it with](#what-an-agent-sends). **A snapshot names your hardware:** the model of the computer, the processor and the GPUs, the system version and, on Windows, the PCI address of each GPU. It has no computer name, account, serial number or network data. **What a paired agent sends also has [the names of up to ten programs](#programs) with their CPU usage and memory:** five by CPU and five by memory. It has no arguments, paths, window titles or names of documents. You can [stop these names](#send-no-names-of-programs). With `--once` and `--count` they are there only if you ask with `--programs`. The `run_id` of a snapshot is random and new at every start. The clocks still show when the machine was last started, so outputs of the same machine can be matched. Readings and timestamps can still reveal patterns of activity. Keep any redirected output private.
+
+## Model servers on this computer
+
+`agent servers` looks once for a model server on this computer. It says which models are loaded and how many are on the disk. **So far it knows only Ollama.** It works on macOS, Windows and Linux.
+
+```sh
+cargo run --locked -- agent servers
+```
+
+```
+Ollama 0.40.26, port 11434
+
+Loaded now: 2 models
+  llama3.2:3b
+    Memory:  —
+    Context: up to 4,096 tokens
+  gemma3:4b-mlx
+    Memory:  4.2 GB
+    Context: up to 131,072 tokens
+"—": this version of Ollama does not say
+reliably how much memory that model takes.
+On disk: 5 models
+```
+
+- **Loaded now** means that the model is in memory. Some versions of Ollama also list one that is still loading.
+- **Context** is the most text that the model can take into account at once, counted in tokens, which are pieces of words. It is a limit, not what is in use.
+- **`—` at the memory** means that this version of Ollama does not say it reliably. Most models are in the format GGUF, and they have a number only from version 0.41 on, which is a test version so far. Versions 0.30 to 0.40 can report far too little for them, and older ones only estimate it for many. Models in the format MLX have a number from version 0.33 on. `ollama ps` shows slightly other numbers, because it counts 1 GB as 1,000 MB, and T3TH3R as 1,024 MB.
+- **In the cloud** are models that Ollama lists but that run on other computers. The line is there only if you have some.
+- **Another port:** it looks on port 11434. If your Ollama uses another one, name it, for example `agent servers 11500`.
+
+**It only reads.** It asks four addresses with GET: `/`, `/api/version`, `/api/ps` and `/api/tags`. It loads no model and keeps none loaded. Up to version 0.32.3, Ollama can crash if it is asked for its loaded models at the very moment in which one is loaded or removed. That is rare, and `ollama ps` has the same risk. It connects only to this computer, first to `127.0.0.1` and, if nobody listens there, to `[::1]`. It uses no proxy, stores nothing and sends nothing to a hub. Ollama writes a line into its log for each question.
+
+**What it cannot do yet:** it shows no speed, no running answers and no other servers. The background agent does not ask model servers, and the hub and its page do not show them. If a tunnel or a container brings the Ollama of another computer to this port, the command cannot tell.
+
+The exit code is 0 if the look was complete, also if it found no server. It is 1 if a program did not give all answers, and 2 for wrong arguments.
+
+**It was checked only with invented answers,** in the shape of Ollama 0.24.0, 0.40.26 and the test version 0.41.0-rc1. No test asks a real Ollama.
 
 ## Run it in the background
 
@@ -934,9 +971,9 @@ On Windows, run `py -3.12 -B scripts/capture_m1_accuracy.py --gpu-temperature` s
 
 ## What’s next
 
-M1, the agent for one machine, is finished, and M2, a hub with one dashboard for several machines, has passed [its check of 24 hours](#check-a-run-of-24-hours). The agent can already run in the background. It prints snapshot format 2 and can send it to a hub. The types of that format are in `crates/proto`. The hub is in `crates/hub`. It can pair machines, store what they send, and give the newest readings, the programs that use the most, alerts, the energy of today, the price of electricity and the history to a paired browser as JSON. Its page shows the newest readings of each machine, their last 5 minutes as a graph, the sums with their cost, the alerts, the programs that use the most, and where each reading comes from and how old it is. A terminal shows the state [in one line](#in-the-terminal), also [in tmux and Claude Code](#in-tmux-and-claude-code), and [all machines live](#watch-live) with the same graphs and programs.
+M1, the agent for one machine, is finished, and M2, a hub with one dashboard for several machines, has passed [its check of 24 hours](#check-a-run-of-24-hours). The agent can already run in the background. It prints snapshot format 2 and can send it to a hub. The types of that format are in `crates/proto`. What the agent asks model servers is in `crates/adapters`. The hub is in `crates/hub`. It can pair machines, store what they send, and give the newest readings, the programs that use the most, alerts, the energy of today, the price of electricity and the history to a paired browser as JSON. Its page shows the newest readings of each machine, their last 5 minutes as a graph, the sums with their cost, the alerts, the programs that use the most, and where each reading comes from and how old it is. A terminal shows the state [in one line](#in-the-terminal), also [in tmux and Claude Code](#in-tmux-and-claude-code), and [all machines live](#watch-live) with the same graphs and programs.
 
-Linux collectors and adapters for oMLX, LM Studio, llama.cpp, Ollama and vLLM follow. Other planned work includes optional local inference routing, vendor API spending and estimates of the electricity cost per million tokens where measured power and throughput are available. The standalone agent has no provider or account integration. Planned subscription readings would use documented Claude Code and Codex interfaces. A versioned API for optional consumers is planned for M5.
+Linux collectors, adapters for LM Studio, llama.cpp, vLLM and oMLX, and the speed of model servers follow. Other planned work includes optional local inference routing, vendor API spending and estimates of the electricity cost per million tokens where measured power and throughput are available. The standalone agent has no provider or account integration. Planned subscription readings would use documented Claude Code and Codex interfaces. A versioned API for optional consumers is planned for M5.
 
 ## Prior art
 

@@ -39,7 +39,7 @@ mod themes;
 mod totals;
 #[cfg(target_os = "macos")]
 pub mod watch;
-mod words;
+pub mod words;
 
 use crate::background::HUB;
 use crate::background::files::Files;

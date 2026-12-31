@@ -1,0 +1,44 @@
+{
+  "models": [
+    {
+      "name": "example/speech:latest",
+      "model": "example/speech:latest",
+      "size": 1503238553,
+      "digest": "7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a",
+      "details": {
+        "parent_model": "",
+        "format": "gguf",
+        "family": "example",
+        "families": [
+          "example"
+        ],
+        "parameter_size": "1.7B",
+        "quantization_level": "F16"
+      },
+      "expires_at": "2026-12-30T12:05:00.123456Z",
+      "size_vram": 1503238553,
+      "context_length": 0,
+      "runner": "llamacpp"
+    },
+    {
+      "name": "llama3.2:3b",
+      "model": "llama3.2:3b",
+      "size": 3650722201,
+      "digest": "1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a",
+      "details": {
+        "parent_model": "",
+        "format": "gguf",
+        "family": "llama",
+        "families": [
+          "llama"
+        ],
+        "parameter_size": "3.2B",
+        "quantization_level": "Q4_K_M"
+      },
+      "expires_at": "2026-12-30T12:01:00.123456Z",
+      "size_vram": 3650722201,
+      "context_length": 4096,
+      "runner": "llamacpp"
+    }
+  ]
+}

@@ -1,9 +1,16 @@
+use fake::{Answer, FakeServer, answer};
 use serde_json::{Value, json};
+use std::io::ErrorKind;
+use std::net::{TcpListener, TcpStream};
 use std::process::{Command, Output};
 use std::time::{Duration, Instant};
 use t3th3r_proto::v2::{
     Programs, Reason, Scope, Snapshot, Source, checked, schema, unix_ms, violations,
 };
+
+#[allow(dead_code)]
+#[path = "../../adapters/tests/fake/mod.rs"]
+mod fake;
 
 /// Whether this agent can list programs.
 const LISTS_PROGRAMS: bool = cfg!(any(
@@ -450,6 +457,99 @@ fn count_accepts_json_before_the_count_flag() {
     snapshots(&["agent", "--json", "--count", "1"], 1);
 }
 
+/// Runs `agent servers` for this port until it ends with this code and this text. A busy computer can need more
+/// than its real time limits. It needs no home folder, and no run may use a proxy.
+fn assert_servers(port: u16, code: i32, expected: &str) {
+    let proxy = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}", proxy.local_addr().unwrap());
+    let start = Instant::now();
+    loop {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_t3th3r"));
+        for name in ["HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"] {
+            command.env(name, &address);
+        }
+        for name in ["HOME", "LOCALAPPDATA"] {
+            command.env(name, "relative");
+        }
+        let port = port.to_string();
+        let output = command.args(["agent", "servers", &port]).output();
+        let output = output.unwrap();
+        assert!(output.stderr.is_empty(), "stderr");
+        let text = String::from_utf8(output.stdout).unwrap();
+        if output.status.code() == Some(code) && text == expected {
+            break;
+        }
+        let is_late = start.elapsed() > Duration::from_secs(60);
+        assert!(!is_late, "{:?}: {text}", output.status.code());
+    }
+    proxy.set_nonblocking(true).unwrap();
+    let nobody = proxy.accept().map(|_| ()).unwrap_err();
+    assert_eq!(nobody.kind(), ErrorKind::WouldBlock);
+}
+
+#[test]
+fn servers_prints_the_loaded_models_of_an_ollama_on_this_computer() {
+    let server = FakeServer::start("127.0.0.1", |request| {
+        let line = request.lines().next().unwrap_or_default();
+        let body = match line {
+            "GET / HTTP/1.1" => "Ollama is running",
+            "GET /api/version HTTP/1.1" => r#"{"version":"0.40.26"}"#,
+            "GET /api/ps HTTP/1.1" => {
+                include_str!("../../adapters/tests/fixtures/ollama/0.40.26/ps.json")
+            }
+            "GET /api/tags HTTP/1.1" => {
+                include_str!("../../adapters/tests/fixtures/ollama/0.40.26/tags.json")
+            }
+            _ => return answer(404, "404 page not found"),
+        };
+        answer(200, body)
+    });
+    let port = server.place.port();
+    let expected = format!(
+        "\
+Ollama 0.40.26, port {port}
+
+Loaded now: 2 models
+  llama3.2:3b
+    Memory:  —
+    Context: up to 4,096 tokens
+  gemma3:4b-mlx
+    Memory:  4.2 GB
+    Context: up to 131,072 tokens
+\"—\": this version of Ollama does not say
+reliably how much memory that model takes.
+On disk: 2 models
+In the cloud: 2 models
+"
+    );
+    assert_servers(port, 0, &expected);
+    let asked = ["/", "/api/version", "/api/ps", "/api/tags"].map(|path| {
+        format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n")
+    });
+    // Only an earlier try can have asked more.
+    assert!(
+        server.requests().ends_with(&asked),
+        "{:?}",
+        server.requests()
+    );
+}
+
+#[test]
+fn servers_says_if_nobody_answers_on_a_port() {
+    // Nobody listens on this port, and nobody else can get it.
+    let other = TcpListener::bind("127.0.0.1:0").unwrap();
+    let taken = TcpStream::connect(other.local_addr().unwrap()).unwrap();
+    let port = taken.local_addr().unwrap().port();
+    let nobody = format!("No model server found.\nNothing answers on port {port} (Ollama).\n");
+    assert_servers(port, 0, &nobody);
+
+    let server = FakeServer::start("127.0.0.1", |_| Answer::Silence);
+    let port = server.place.port();
+    let silent =
+        format!("Port {port} has a program, but it did not\nanswer within 2 seconds. Try again.\n");
+    assert_servers(port, 1, &silent);
+}
+
 #[test]
 fn rejected_arguments_emit_only_usage() {
     let help = run(&["--help"]);
@@ -485,6 +585,11 @@ fn rejected_arguments_emit_only_usage() {
         &["agent", "--once", "run"],
         &["agent", "install", "--force"],
         &["agent", "uninstall", "uninstall"],
+        // Never "servers" alone: that asks a real Ollama on this computer.
+        &["agent", "servers", "0"],
+        &["agent", "servers", "65536"],
+        &["agent", "servers", "synthetic-sensitive-input"],
+        &["agent", "servers", "1", "2"],
         &["agent", "pair"],
         &["agent", "pair", "http://127.0.0.1:1"],
         &[

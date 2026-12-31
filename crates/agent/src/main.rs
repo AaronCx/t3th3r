@@ -10,6 +10,7 @@ mod background;
 #[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
 mod net;
 mod sampling;
+mod servers;
 #[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
 mod view;
 
@@ -20,6 +21,7 @@ const USAGE: &str = "Usage: t3th3r agent --once --json [--programs]
        t3th3r agent install
        t3th3r agent uninstall
        t3th3r agent pair URL CODE
+       t3th3r agent servers [PORT]
        t3th3r hub run [--listen IP:PORT]...  (at most 3)
        t3th3r hub install
        t3th3r hub uninstall
@@ -52,14 +54,16 @@ fn sample_count(options: &[OsString]) -> Option<u16> {
         [flag, n, format] | [format, flag, n] if flag == "--count" && format == "--json" => n,
         _ => return None,
     };
-    let digits = raw.to_str()?;
+    digits(raw).filter(|n| (1..=MAX_SAMPLES).contains(n))
+}
+
+/// A number without a sign.
+fn digits(word: &OsString) -> Option<u16> {
+    let digits = word.to_str()?;
     if !digits.bytes().all(|byte| byte.is_ascii_digit()) {
         return None;
     }
-    digits
-        .parse()
-        .ok()
-        .filter(|n| (1..=MAX_SAMPLES).contains(n))
+    digits.parse().ok()
 }
 
 /// Takes `--programs` out of the options and says whether it was there. A second one stays, and then it is an
@@ -71,6 +75,15 @@ fn take_programs(options: &[OsString]) -> (Vec<OsString>, bool) {
         options.remove(place);
     }
     (options, place.is_some())
+}
+
+/// What can follow `agent servers`: nothing, or a port.
+fn server_port(words: &[OsString]) -> Option<Option<u16>> {
+    match words {
+        [] => Some(None),
+        [port] => digits(port).filter(|port| *port > 0).map(Some),
+        _ => None,
+    }
 }
 
 /// What can follow `hub`.
@@ -340,6 +353,17 @@ fn main() -> ExitCode {
                 return ExitCode::from(2);
             }
         }
+        [mode, command, words @ ..] if mode == "agent" && command == "servers" => {
+            let Some(port) = server_port(words) else {
+                return usage_error();
+            };
+            let (text, is_complete) = servers::look(port);
+            let written = writeln!(io::stdout().lock(), "{text}").map_err(|_| NO_OUTPUT);
+            if written.is_ok() && !is_complete {
+                return ExitCode::FAILURE;
+            }
+            written
+        }
         [mode, options @ ..] if mode == "agent" => {
             let (options, programs) = take_programs(options);
             let Some(count) = sample_count(&options) else {
@@ -435,6 +459,33 @@ mod tests {
             &["--theme", "soft"],
             &["--scheme", "soft", "lime"],
             &["--scheme", "soft", "--scheme", "lime"],
+        ] {
+            assert_eq!(of(words), None, "{words:?}");
+        }
+    }
+
+    #[test]
+    fn a_model_server_has_one_port_or_the_usual_one() {
+        let of = |words: &[&str]| {
+            let words: Vec<_> = words.iter().map(OsString::from).collect();
+            server_port(&words)
+        };
+        assert_eq!(of(&[]), Some(None));
+        for (word, port) in [("1", 1), ("11500", 11_500), ("65535", 65_535)] {
+            assert_eq!(of(&[word]), Some(Some(port)));
+        }
+        for words in [
+            &[""][..],
+            &["0"],
+            &["65536"],
+            &["+1"],
+            &["-1"],
+            &["1.5"],
+            &[" 1"],
+            &["localhost:1"],
+            &["add"],
+            &["1", "2"],
+            &["1", ""],
         ] {
             assert_eq!(of(words), None, "{words:?}");
         }
