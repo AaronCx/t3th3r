@@ -143,7 +143,7 @@ pub fn clean_name(name: &str) -> Option<String> {
 /// and Khitan, and the signs that are empty: a Braille pattern, a note, two Egyptian blanks and the sign
 /// for an object (U+FFFC). The invisible signs that join two letters stay, because languages such as Khmer
 /// need them. What a single font draws as nothing is not in this list.
-fn is_hidden(letter: char) -> bool {
+pub fn is_hidden(letter: char) -> bool {
     letter.is_control()
         || matches!(letter,
             '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}'..='\u{1160}' | '\u{17b4}'..='\u{17b5}'

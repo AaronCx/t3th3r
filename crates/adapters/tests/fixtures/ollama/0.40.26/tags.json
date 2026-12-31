@@ -1,0 +1,95 @@
+{
+  "models": [
+    {
+      "name": "gemma3:4b-mlx",
+      "model": "gemma3:4b-mlx",
+      "modified_at": "2026-01-02T03:04:05.678901234Z",
+      "size": 3300000000,
+      "digest": "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e",
+      "details": {
+        "parent_model": "",
+        "format": "safetensors",
+        "family": "gemma3",
+        "families": null,
+        "parameter_size": "4.3B",
+        "quantization_level": "int4",
+        "context_length": 131072,
+        "embedding_length": 2560,
+        "runner": "mlx"
+      },
+      "capabilities": [
+        "completion",
+        "vision"
+      ]
+    },
+    {
+      "name": "llama3.2:3b",
+      "model": "llama3.2:3b",
+      "modified_at": "2026-01-02T03:04:05.678901234Z",
+      "size": 2019393189,
+      "digest": "1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a",
+      "details": {
+        "parent_model": "",
+        "format": "gguf",
+        "family": "llama",
+        "families": [
+          "llama"
+        ],
+        "parameter_size": "3.2B",
+        "quantization_level": "Q4_K_M",
+        "context_length": 131072,
+        "embedding_length": 3072,
+        "runner": "llamacpp"
+      },
+      "capabilities": [
+        "completion",
+        "tools"
+      ]
+    },
+    {
+      "name": "gpt-oss:120b-cloud",
+      "model": "gpt-oss:120b-cloud",
+      "remote_model": "gpt-oss:120b",
+      "remote_host": "https://ollama.com:443",
+      "modified_at": "2026-01-02T03:04:05.678901234Z",
+      "size": 384,
+      "digest": "3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c",
+      "details": {
+        "parent_model": "",
+        "format": "",
+        "family": "gptoss",
+        "families": null,
+        "parameter_size": "116.8B",
+        "quantization_level": "MXFP4",
+        "context_length": 131072
+      },
+      "capabilities": [
+        "completion",
+        "tools",
+        "thinking"
+      ]
+    },
+    {
+      "name": "qwen3-coder:480b-cloud",
+      "model": "qwen3-coder:480b-cloud",
+      "remote_model": "qwen3-coder:480b",
+      "remote_host": "https://ollama.com:443",
+      "modified_at": "2026-01-02T03:04:05.678901234Z",
+      "size": 384,
+      "digest": "6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f",
+      "details": {
+        "parent_model": "",
+        "format": "",
+        "family": "qwen3",
+        "families": null,
+        "parameter_size": "480B",
+        "quantization_level": "BF16",
+        "context_length": 262144
+      },
+      "capabilities": [
+        "completion",
+        "tools"
+      ]
+    }
+  ]
+}

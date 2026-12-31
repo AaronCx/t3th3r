@@ -22,7 +22,9 @@ mod sampling;
 mod table;
 
 pub use ingest::{Agg, Bucket, Ingest, PairRequest, Paired, Problem, Status, Stored};
-pub use programs::{MAX_PROGRAMS, Pass, Process, ProgramList, Programs, checked, clean_name};
+pub use programs::{
+    MAX_PROGRAMS, Pass, Process, ProgramList, Programs, checked, clean_name, is_hidden,
+};
 pub use sampling::{Clocks, Collected, Collector, Held, Moment, Previous, SampleWindow};
 pub use table::{Entry, GpuMetrics, MAX_WHOLE, Metrics, Reading, WITHOUT_HISTORY, violations};
 
@@ -418,12 +420,12 @@ impl std::error::Error for ReadError {}
 
 // Two habits of serde could fill the memory of a reader. It also takes an object without its names,
 // as a list of values, so a short message can hold very many good items. And its error repeats a
-// text that stands in the wrong place, up to six times as long. So a snapshot and an ingest are only
-// read with these functions.
+// text that stands in the wrong place, up to six times as long. So a snapshot, an ingest and the
+// answers of model servers are only read with these functions.
 
 /// Reads an object only with the names of its fields. The object can be long, so a field for a
 /// number needs `read_number`.
-fn read_object<'a, T: Deserialize<'a>>(json: &'a [u8]) -> Result<T, ReadError> {
+pub fn read_object<'a, T: Deserialize<'a>>(json: &'a [u8]) -> Result<T, ReadError> {
     if !json.trim_ascii_start().starts_with(b"{") {
         return Err(ReadError::Invalid);
     }
@@ -431,7 +433,7 @@ fn read_object<'a, T: Deserialize<'a>>(json: &'a [u8]) -> Result<T, ReadError> {
 }
 
 /// The same with a limit, so that no error can get long.
-fn read_short_object<'a, T: Deserialize<'a>>(json: &'a [u8]) -> Result<T, ReadError> {
+pub fn read_short_object<'a, T: Deserialize<'a>>(json: &'a [u8]) -> Result<T, ReadError> {
     if json.len() > MAX_SNAPSHOT_BYTES {
         return Err(ReadError::Invalid);
     }
@@ -449,7 +451,7 @@ fn read_number<'de, D: Deserializer<'de>, T: Deserialize<'de>>(json: D) -> Resul
 
 /// Gives each item of a list to `take`, and keeps none. So a list with a million of them cannot fill the
 /// memory of the reader.
-fn read_items<'de, D: Deserializer<'de>>(
+pub fn read_items<'de, D: Deserializer<'de>>(
     json: D,
     take: impl FnMut(&'de [u8]),
 ) -> Result<(), D::Error> {

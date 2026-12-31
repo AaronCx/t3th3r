@@ -1,0 +1,42 @@
+{
+  "models": [
+    {
+      "name": "llama3.2:3b",
+      "model": "llama3.2:3b",
+      "size": 301234567,
+      "digest": "1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a",
+      "details": {
+        "parent_model": "",
+        "format": "gguf",
+        "family": "llama",
+        "families": [
+          "llama"
+        ],
+        "parameter_size": "3.2B",
+        "quantization_level": "Q4_K_M"
+      },
+      "expires_at": "2318-04-11T09:51:15.123456Z",
+      "size_vram": 301234567,
+      "context_length": 4096,
+      "runner": "llamacpp"
+    },
+    {
+      "name": "gemma3:4b-mlx",
+      "model": "gemma3:4b-mlx",
+      "size": 4509715660,
+      "digest": "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e",
+      "details": {
+        "parent_model": "",
+        "format": "safetensors",
+        "family": "gemma3",
+        "families": null,
+        "parameter_size": "4.3B",
+        "quantization_level": "int4"
+      },
+      "expires_at": "2026-01-31T12:00:00.123456Z",
+      "size_vram": 4509715660,
+      "context_length": 131072,
+      "runner": "mlx"
+    }
+  ]
+}

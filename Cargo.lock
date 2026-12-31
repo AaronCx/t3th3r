@@ -548,12 +548,23 @@ dependencies = [
  "libc",
  "serde",
  "serde_json",
+ "t3th3r-adapters",
  "t3th3r-collect-linux",
  "t3th3r-collect-macos",
  "t3th3r-collect-windows",
  "t3th3r-hub",
  "t3th3r-proto",
  "unicode-width",
+]
+
+[[package]]
+name = "t3th3r-adapters"
+version = "0.1.0"
+dependencies = [
+ "httparse",
+ "serde",
+ "serde_json",
+ "t3th3r-proto",
 ]
 
 [[package]]
