@@ -345,12 +345,12 @@ What `watch` shows of invented machines, without the colors.
 |│              an alert                                                       them.                                    │|
 |│ pale         An old number: its machine or the hub is      Programs         The largest, not all. On a Mac only      │|
 |│              silent                                                         those of one account.                    │|
-|│ — dash       No value, and never a 0                       Alert            A desktop is silent, or a Mac is hot or  │|
-|│ est.         The real one can differ                                        short of memory. It ends when that is    │|
-|│ ███░░ bar    Full part: this value. Dots: the rest                          over.                                    │|
-|│ ▃▃  ▃ gap    No reading for over 5 s                       More             The page has more: where each number     │|
+|│ — dash       No value, and never a 0                       Alert            A desktop is silent, a Mac is hot or     │|
+|│ est.         The real one can differ                                        short of memory, or a model server that  │|
+|│ ███░░ bar    Full part: this value. Dots: the rest                          you added does not answer. It ends when  │|
+|│ ▃▃  ▃ gap    No reading for over 5 s                                        that is over.                            │|
+|│                                                            More             The page has more: where each number     │|
 |│                                                                             comes from and how old it is.            │|
-|│                                                                                                                      │|
 |╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯|
 | q Quit    ? Close                                                                                                      |
 
@@ -377,7 +377,7 @@ What `watch` shows of invented machines, without the colors.
 |│ ▲ alert      Something to look at. A     How short of memory a Mac is, as    │|
 |│              frame in this color: an     macOS says it: normal, raised or    │|
 |│              alert                       high.                               │|
-|╰───────────────────────────────────────────────────────────── 1–20 of 39, ↑↓ ─╯|
+|╰───────────────────────────────────────────────────────────── 1–20 of 40, ↑↓ ─╯|
 | q Quit    ? Close    ↑↓ More                                                   |
 
 # Explained, further down, 45 x 24
@@ -393,15 +393,15 @@ What `watch` shows of invented machines, without the colors.
 |│   The largest, not all. On a Mac only     │|
 |│   those of one account.                   │|
 |│ Alert                                     │|
-|│   A desktop is silent, or a Mac is hot or │|
-|│   short of memory. It ends when that is   │|
-|│   over.                                   │|
+|│   A desktop is silent, a Mac is hot or    │|
+|│   short of memory, or a model server that │|
+|│   you added does not answer. It ends when │|
+|│   that is over.                           │|
 |│ More                                      │|
 |│   The page has more: where each number    │|
 |│   comes from and how old it is.           │|
 |│                                           │|
 |│ Signs and colors                          │|
 |│ ● online     Sends readings               │|
-|│ ◐ waiting    No reading since the hub     │|
-|╰───────────────────────── 21–39 of 62, ↑↓ ─╯|
+|╰───────────────────────── 21–39 of 63, ↑↓ ─╯|
 | q Quit    ? Close    ↑↓ More                |

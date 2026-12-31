@@ -196,7 +196,8 @@ test('what the explanation says', async ({ page, hub }) => {
     'Thermal state', 'How hot a Mac is, as macOS says it: normal, warm, hot or very hot.',
     'Memory pressure', 'How short of memory a Mac is, as macOS says it: normal, raised or high.',
     'W, kWh', 'Watts are what is used now, and kWh add up: 100 W for 10 hours are 1 kWh.',
-    'Alert', 'A desktop is silent, or a Mac is hot or short of memory. It ends when that is over.',
+    'Alert', 'A desktop is silent, a Mac is hot or short of memory, or a model server that you added does not answer. '
+      + 'It ends when that is over.',
   ]);
 });
 

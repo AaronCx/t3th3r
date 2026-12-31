@@ -144,14 +144,29 @@ export interface components {
              *     `heat`: `thermal_state` is 2 or more. `memory_pressure`: the metric with this name is 2 or more. Both
              *     last until all samples of 60 seconds were lower, until nobody knows a value for 60 seconds, or until
              *     a pause.
+             *
+             *     `server_down`: at least one model server whose port somebody has added on this machine has had the
+             *     state `no_answer` for 5 minutes. It is one alert for all of them. It ends as soon as they have another
+             *     state, with a pause, if the machine says `switched_off`, and if the hub has heard nothing about the port
+             *     for 60 seconds.
              */
             kind: string;
             /**
+             * @description Only for `server_down`: the ports of the servers that are down. One of them can be missing in `servers`
+             *     of the machine for up to a minute, for example after its agent has started again.
+             */
+            ports?: number[];
+            /**
              * Format: int64
              * @description `last_seen_ms` of the machine for `stale` and `offline`, or the last message of a pause if it became
-             *     silent in it. For the others the first sample that was so high. It is null if that was the
-             *     first one that the hub got at all, or the first one after a minute without a value or after a pause.
+             *     silent in it. For `heat` and `memory_pressure` the first sample that was so high. It is null if that was
+             *     the first one that the hub got at all, or the first one after a minute without a value or after a pause.
              *     Then it began at an unknown time before.
+             *
+             *     For `server_down` it is the earliest of these times: for each server when it last said which models are
+             *     loaded, or its first sample with `no_answer` if it never did. It is null if the hub knew nothing about
+             *     such a port before that sample, as after a start of the hub, after a pause, or after a minute without a
+             *     word about the port.
              */
             since_ms: number | null;
         };
@@ -180,6 +195,12 @@ export interface components {
             ms: number;
             /** Format: int64 */
             to_ms: number;
+        };
+        Count: {
+            /** @description Whether there can be more, because a server does not say it. */
+            at_least?: boolean;
+            /** Format: int64 */
+            value: number;
         };
         Device: {
             agent_version: string | null;
@@ -212,6 +233,7 @@ export interface components {
              */
             problems: string[];
             programs: components["schemas"]["Programs"] | null;
+            servers: components["schemas"]["Servers"] | null;
             /**
              * @description `paused`: somebody has paused the agent, and it said so less than 5 seconds ago. `online`: the newest
              *     sample is less than 5 seconds old. `stale`: less than 60 seconds, or the hub could not hear the
@@ -224,8 +246,8 @@ export interface components {
         /** @description All machines that are paired, and what they have together. */
         Devices: {
             /**
-             * @description What somebody should look at now. They are in the order of `devices`, and at most three are of one
-             *     machine: `stale` or `offline`, then `heat`, then `memory_pressure`.
+             * @description What somebody should look at now. They are in the order of `devices`, and at most four are of one
+             *     machine: `stale` or `offline`, then `heat`, then `memory_pressure`, then `server_down`.
              */
             alerts: components["schemas"]["Alert"][];
             /** @description In the order in which they were paired. */
@@ -392,6 +414,22 @@ export interface components {
              */
             value?: number;
         };
+        /** @description A model that is loaded. */
+        Model: {
+            /**
+             * Format: int64
+             * @description The most tokens that fit into it, not those that are in use.
+             */
+            context?: number;
+            /**
+             * Format: int64
+             * @description It is absent if the server does not say it, or not reliably. A part of it can lie outside of the graphics
+             *     memory.
+             */
+            memory_bytes?: number;
+            /** @description It has 1 to 128 bytes and no invisible letters. Of a path it is only the last part. */
+            name: string;
+        };
         /** @description One machine of `Devices`. */
         OneDevice: {
             device: components["schemas"]["Device"];
@@ -503,6 +541,109 @@ export interface components {
             /** @description See `unit` of `Metric`. */
             unit: string;
         };
+        /** @description One port of a machine on which a model server is, or should be. */
+        Server: {
+            /**
+             * Format: int64
+             * @description The time since it last said which models are loaded. It is absent if it never said it.
+             */
+            age_ms?: number;
+            /**
+             * @description Whether somebody should look at it. The hub decides that: now with the states `no_answer` and
+             *     `bad_answer`. It is no alert.
+             */
+            attention?: boolean;
+            /** @description Whether somebody has put this port on the list of the agent. */
+            is_added?: boolean;
+            /**
+             * @description Whether answers can run there of which nobody knows. That is so for each server that does not say
+             *     `streams`, but not for one that is `up` without a model, and not for the kind `unknown`. It does not mean
+             *     that the server is down.
+             */
+            is_silent?: boolean;
+            /** @description `ollama`. `unknown`: somebody has added this port, and no server there has said who it is. */
+            kind: string;
+            /**
+             * @description The models that are loaded, in the order of the server. An empty list says that none is. But if all
+             *     servers of the machine together have 32 here, more can be loaded, also on one with an empty list. It is
+             *     null if nobody knows it: with `up` they are always here, and with any other state for a minute after the
+             *     server last named one.
+             */
+            models: components["schemas"]["Model"][] | null;
+            /**
+             * @description The version from which on this kind of server says more, if this one is older and one of `models` has no
+             *     `memory_bytes`.
+             */
+            more_from?: string;
+            /**
+             * Format: int64
+             * @description How many models are on the disk. It is absent if the server does not say it, and with any other state
+             *     than `up` if `age_ms` is 60,000 or more.
+             */
+            on_disk?: number;
+            /** Format: int32 */
+            port: number;
+            /**
+             * @description `up`: it says which models are loaded. `loading`: it does not say it now, because it loads a model or is
+             *     busy with one. `no_answer`: it does not answer, or it was `loading` for 5 minutes. `bad_answer`: it
+             *     answers with an error, or in a way that the agent cannot read. Any other word: it is there.
+             */
+            state: string;
+            /**
+             * Format: int64
+             * @description How many answers run now. It is null if the server does not say it. No agent sends it yet.
+             */
+            streams: number | null;
+            /** @description It is absent if the server does not say it. */
+            version?: string;
+        };
+        /**
+         * @description What several model servers do together. A server that does not say something is never a 0 in it. A port of
+         *     the kind `unknown` is not in it.
+         */
+        ServerSum: {
+            models: components["schemas"]["Count"] | null;
+            on_disk: components["schemas"]["Count"] | null;
+            /**
+             * Format: int64
+             * @description How many servers are `is_silent`.
+             */
+            silent: number;
+            /** @description The kinds of those servers, each one once and in the order of the list. */
+            silent_kinds: string[];
+            streams: components["schemas"]["Count"] | null;
+            /**
+             * @description `busy`: at least one answer runs. `idle`: every server with a loaded model says that none runs.
+             *     `unknown`: a server does not say it, or none has a model.
+             */
+            work: string;
+        };
+        /** @description The model servers of all machines that are online. */
+        ServerTotal: {
+            /**
+             * Format: int64
+             * @description How many of these machines have a list. The sum says nothing about the others.
+             */
+            machines: number;
+            sum: components["schemas"]["ServerSum"];
+        };
+        /**
+         * @description The model servers of a machine, or the reason why there is no list. The names of the models can tell what
+         *     somebody works on.
+         */
+        Servers: {
+            /** @description In the order of the agent, 16 at most. No server moves because its state changes. */
+            list: components["schemas"]["Server"][];
+            /**
+             * @description `switched_off`: somebody does not want to send them. `not_yet`: the agent has just started, or is just
+             *     back from a sleep or a pause. `read_failed`: the part of the agent that asks has ended.
+             */
+            reason?: string;
+            /** @description `measured` has a list. If that is empty, the agent looked and found none. `unavailable` has a reason. */
+            status: string;
+            /** @description What these servers do together. */
+            sum: components["schemas"]["ServerSum"];
+        };
         Total: {
             /**
              * Format: int64
@@ -538,6 +679,8 @@ export interface components {
             memory: components["schemas"]["Total"] | null;
             other_gpus: components["schemas"]["Total"] | null;
             power: components["schemas"]["Total"] | null;
+            /** @description What the model servers do together. Without it the hub is older than this field. */
+            servers: components["schemas"]["ServerTotal"];
             vram: components["schemas"]["Total"] | null;
         };
     };

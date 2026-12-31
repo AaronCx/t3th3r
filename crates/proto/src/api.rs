@@ -32,8 +32,8 @@ pub struct Devices {
     /// `measured`,** because the loss in the power supply is not in it.
     #[schema(required = true)]
     pub price: Option<Price>,
-    /// What somebody should look at now. They are in the order of `devices`, and at most three are of one
-    /// machine: `stale` or `offline`, then `heat`, then `memory_pressure`.
+    /// What somebody should look at now. They are in the order of `devices`, and at most four are of one
+    /// machine: `stale` or `offline`, then `heat`, then `memory_pressure`, then `server_down`.
     #[serde(default)]
     #[schema(required = true)]
     pub alerts: Vec<Alert>,
@@ -62,15 +62,30 @@ pub struct Alert {
     /// `heat`: `thermal_state` is 2 or more. `memory_pressure`: the metric with this name is 2 or more. Both
     /// last until all samples of 60 seconds were lower, until nobody knows a value for 60 seconds, or until
     /// a pause.
+    ///
+    /// `server_down`: at least one model server whose port somebody has added on this machine has had the
+    /// state `no_answer` for 5 minutes. It is one alert for all of them. It ends as soon as they have another
+    /// state, with a pause, if the machine says `switched_off`, and if the hub has heard nothing about the port
+    /// for 60 seconds.
     pub kind: Cow<'static, str>,
     /// The `id` of the machine.
     pub device: String,
     /// `last_seen_ms` of the machine for `stale` and `offline`, or the last message of a pause if it became
-    /// silent in it. For the others the first sample that was so high. It is null if that was the
-    /// first one that the hub got at all, or the first one after a minute without a value or after a pause.
+    /// silent in it. For `heat` and `memory_pressure` the first sample that was so high. It is null if that was
+    /// the first one that the hub got at all, or the first one after a minute without a value or after a pause.
     /// Then it began at an unknown time before.
+    ///
+    /// For `server_down` it is the earliest of these times: for each server when it last said which models are
+    /// loaded, or its first sample with `no_answer` if it never did. It is null if the hub knew nothing about
+    /// such a port before that sample, as after a start of the hub, after a pause, or after a minute without a
+    /// word about the port.
     #[schema(required = true)]
     pub since_ms: Option<u64>,
+    /// Only for `server_down`: the ports of the servers that are down. One of them can be missing in `servers`
+    /// of the machine for up to a minute, for example after its agent has started again.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schema(max_items = 16)]
+    pub ports: Vec<u16>,
 }
 
 /// One machine of `Devices`.
@@ -114,6 +129,9 @@ pub struct Totals {
     pub vram: Option<Total>,
     #[schema(required = true)]
     pub memory: Option<Total>,
+    /// What the model servers do together. Without it the hub is older than this field.
+    #[schema(required = true, nullable = false)]
+    pub servers: Option<ServerTotal>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
@@ -175,6 +193,11 @@ pub struct Device {
     /// as an older agent.
     #[schema(required = true)]
     pub programs: Option<Programs>,
+    /// The model servers of the machine. It is null while the machine is offline or paused, until its first sample
+    /// after a start of the hub, and if its agent sends no list that the hub can read, such as an older one. So
+    /// only a machine that has readings here and no servers needs a newer agent.
+    #[schema(required = true)]
+    pub servers: Option<Servers>,
 }
 
 /// What the machine is. A fact is null when nobody knows it.
@@ -341,6 +364,141 @@ impl fmt::Debug for Program {
         f.debug_struct("Program")
             .field("cpu_percent", &self.cpu_percent)
             .field("memory_bytes", &self.memory_bytes)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The model servers of all machines that are online.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct ServerTotal {
+    /// How many of these machines have a list. The sum says nothing about the others.
+    pub machines: u64,
+    pub sum: ServerSum,
+}
+
+/// The model servers of a machine, or the reason why there is no list. The names of the models can tell what
+/// somebody works on.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct Servers {
+    /// `measured` has a list. If that is empty, the agent looked and found none. `unavailable` has a reason.
+    pub status: Cow<'static, str>,
+    /// `switched_off`: somebody does not want to send them. `not_yet`: the agent has just started, or is just
+    /// back from a sleep or a pause. `read_failed`: the part of the agent that asks has ended.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub reason: Option<Cow<'static, str>>,
+    /// What these servers do together.
+    pub sum: ServerSum,
+    /// In the order of the agent, 16 at most. No server moves because its state changes.
+    #[schema(max_items = 16)]
+    pub list: Vec<Server>,
+}
+
+/// What several model servers do together. A server that does not say something is never a 0 in it. A port of
+/// the kind `unknown` is not in it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct ServerSum {
+    /// `busy`: at least one answer runs. `idle`: every server with a loaded model says that none runs.
+    /// `unknown`: a server does not say it, or none has a model.
+    pub work: Cow<'static, str>,
+    /// How many answers run now. It is null with `unknown`.
+    #[schema(required = true)]
+    pub streams: Option<Count>,
+    /// How many models are loaded. An agent sends 32 for its machine at most. It is null if nobody knows one
+    /// and a server does not say it, and without a server. Then a port of the kind `unknown` can still be in a
+    /// list.
+    #[schema(required = true)]
+    pub models: Option<Count>,
+    /// How many models are on the disks. It is null as `models` is.
+    #[schema(required = true)]
+    pub on_disk: Option<Count>,
+    /// How many servers are `is_silent`.
+    pub silent: u64,
+    /// The kinds of those servers, each one once and in the order of the list.
+    pub silent_kinds: Vec<Cow<'static, str>>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct Count {
+    pub value: u64,
+    /// Whether there can be more, because a server does not say it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub at_least: bool,
+}
+
+/// One port of a machine on which a model server is, or should be.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct Server {
+    /// `ollama`. `unknown`: somebody has added this port, and no server there has said who it is.
+    pub kind: Cow<'static, str>,
+    pub port: u16,
+    /// `up`: it says which models are loaded. `loading`: it does not say it now, because it loads a model or is
+    /// busy with one. `no_answer`: it does not answer, or it was `loading` for 5 minutes. `bad_answer`: it
+    /// answers with an error, or in a way that the agent cannot read. Any other word: it is there.
+    pub state: Cow<'static, str>,
+    /// Whether somebody has put this port on the list of the agent.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_added: bool,
+    /// Whether somebody should look at it. The hub decides that: now with the states `no_answer` and
+    /// `bad_answer`. It is no alert.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub attention: bool,
+    /// Whether answers can run there of which nobody knows. That is so for each server that does not say
+    /// `streams`, but not for one that is `up` without a model, and not for the kind `unknown`. It does not mean
+    /// that the server is down.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_silent: bool,
+    /// It is absent if the server does not say it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub version: Option<String>,
+    /// The version from which on this kind of server says more, if this one is older and one of `models` has no
+    /// `memory_bytes`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub more_from: Option<Cow<'static, str>>,
+    /// The time since it last said which models are loaded. It is absent if it never said it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub age_ms: Option<u64>,
+    /// How many models are on the disk. It is absent if the server does not say it, and with any other state
+    /// than `up` if `age_ms` is 60,000 or more.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub on_disk: Option<u64>,
+    /// How many answers run now. It is null if the server does not say it. No agent sends it yet.
+    #[schema(required = true)]
+    pub streams: Option<u64>,
+    /// The models that are loaded, in the order of the server. An empty list says that none is. But if all
+    /// servers of the machine together have 32 here, more can be loaded, also on one with an empty list. It is
+    /// null if nobody knows it: with `up` they are always here, and with any other state for a minute after the
+    /// server last named one.
+    #[schema(required = true, max_items = 32)]
+    pub models: Option<Vec<Model>>,
+}
+
+/// A model that is loaded.
+// Its own `Debug` leaves the name out, so that it cannot get into a log.
+#[derive(Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct Model {
+    /// It has 1 to 128 bytes and no invisible letters. Of a path it is only the last part.
+    pub name: String,
+    /// It is absent if the server does not say it, or not reliably. A part of it can lie outside of the graphics
+    /// memory.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub memory_bytes: Option<u64>,
+    /// The most tokens that fit into it, not those that are in use.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub context: Option<u64>,
+}
+
+impl fmt::Debug for Model {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.debug_struct("Model")
+            .field("memory_bytes", &self.memory_bytes)
+            .field("context", &self.context)
             .finish_non_exhaustive()
     }
 }

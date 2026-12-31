@@ -346,6 +346,7 @@ pub fn alert(kind: &str, machine: &str) -> String {
         "heat" => format!("{machine} is hot"),
         "memory_pressure" => format!("Memory tight on {machine}"),
         "stale" => format!("{machine} does not answer"),
+        "server_down" => format!("Models down on {machine}"),
         _ => format!("{}: {machine}", visible(kind).trim()),
     }
 }
@@ -359,6 +360,7 @@ pub fn short_alert(kind: &str, machine: &str, value: Option<&str>) -> String {
         ("memory_pressure", Some(percent)) => format!("{machine} RAM {percent}"),
         ("memory_pressure", None) => format!("{machine} RAM tight"),
         ("offline" | "stale", _) => format!("{machine} {kind}"),
+        ("server_down", _) => format!("{machine} models down"),
         _ => format!("{}: {machine}", cut(visible(kind).trim(), 9)),
     }
 }
@@ -391,6 +393,8 @@ mod tests {
             ("heat", None, "Desk hot"),
             ("memory_pressure", Some("93%"), "Desk RAM 93%"),
             ("memory_pressure", None, "Desk RAM tight"),
+            // "Desk down" would be the machine.
+            ("server_down", None, "Desk models down"),
             ("fan", None, "fan: Desk"),
             ("\u{1b}[2Jdisk almost full\n", None, "[2Jdisk…: Desk"),
         ] {

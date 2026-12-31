@@ -6,19 +6,22 @@ use crate::history::{Key as SeriesKey, Latest, Question, Recent};
 use crate::ingest::{MAX_NUMBER, MAX_SERIES};
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
+use servers::{Down, Seen};
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Display;
 use std::iter::once;
 use std::mem;
 use t3th3r_proto::api::{
-    Alert, Device, Devices, Energy, Fact, Facts, Gpu, Machines, Metric, Power, Programs, Total,
-    Totals, Value, Word,
+    Alert, Device, Devices, Energy, Fact, Facts, Gpu, Machines, Metric, Power, Programs,
+    ServerTotal, Total, Totals, Value, Word,
 };
 use t3th3r_proto::v2::{
     self, DeviceFacts, Entry, Ingest, MAX_WHOLE, Reason, Snapshot, Status, Unit, WITHOUT_HISTORY,
     clean_name,
 };
+
+mod servers;
 
 /// So long a machine is online after its newest sample or paused after its last word, and a reading counts
 /// after its last value.
@@ -43,8 +46,8 @@ const SUM_MS: u64 = 60_000;
 /// A clock that is wrong by more is a problem.
 const MAX_WRONG_MS: u64 = 60_000;
 // A machine can send any text, and everybody gets the answer again each second. With these limits,
-// `MAX_SERIES` and ten programs one machine adds 64 KB at most. A PC with 16 GPUs needs less than half of
-// that.
+// `MAX_SERIES`, ten programs and the limits of the format for servers and models one machine adds 80 KB at most.
+// A PC with 16 GPUs needs less than half of that.
 /// The most GPUs of one machine. A snapshot can have twice as many.
 const MAX_GPUS: usize = 32;
 /// The longest text, such as the name of a processor, in bytes of the JSON.
@@ -61,6 +64,8 @@ const LEVELS: [(&str, &str); 2] = [
     ("thermal_state", "heat"),
     ("memory_pressure", "memory_pressure"),
 ];
+/// The kind of the alert for the model servers that somebody has added.
+const SERVER_DOWN: &str = "server_down";
 pub(crate) const MEASURED: &str = "measured";
 const ESTIMATED: &str = "estimated";
 const UNAVAILABLE: &str = "unavailable";
@@ -98,6 +103,15 @@ impl Age {
 
     fn is_current(self, now: Now) -> bool {
         self.at(now) < CURRENT_MS
+    }
+
+    /// The age of a part of the sample with this age. Both times are of the machine, so it does not matter
+    /// whether its clock is right. No part is younger than its sample.
+    fn of_part(self, taken_at_unix_ms: u64, at_unix_ms: u64) -> Self {
+        Self {
+            ms: self.ms + taken_at_unix_ms.saturating_sub(at_unix_ms),
+            ..self
+        }
     }
 
     /// When it was, by the clock of the hub. This number stays the same from one answer to the next, unless
@@ -362,6 +376,8 @@ struct Machine {
     paused: Option<Age>,
     /// In the order of `LEVELS`. None if nobody knows the level, also in a pause.
     levels: [Option<Level>; LEVELS.len()],
+    /// The model servers that somebody has added. None in a pause.
+    down: Down,
     recent: Recent,
     way: Option<Way>,
     has_other_version: bool,
@@ -385,6 +401,8 @@ struct Sample {
     /// Only from this sample. One without a list ends the one before. The names in it are private, so
     /// they are only here and in the answer.
     programs: Option<(Programs, Age)>,
+    /// The same for the model servers.
+    servers: Option<Seen>,
 }
 
 /// The key of the GPU and the metric. A metric of the whole machine has no GPU.
@@ -480,6 +498,7 @@ impl Machine {
             newest: None,
             paused: None,
             levels: [None; LEVELS.len()],
+            down: Down::default(),
             recent: Recent::default(),
             way: None,
             has_other_version: false,
@@ -538,6 +557,7 @@ impl Machine {
             readings: BTreeMap::new(),
             powers,
             programs: programs(live, age),
+            servers: Seen::of(live, age),
         };
         let mut hardware = Hardware {
             agent_version: Some(cut(&live.agent_version, MAX_TEXT)),
@@ -597,6 +617,11 @@ impl Machine {
             } else if let Some(is_high) = sample.is_high(metric) {
                 *level = Some(Level::next(*level, age, is_high));
             }
+        }
+        if ingest.paused {
+            self.down = Down::default();
+        } else {
+            self.down.add(live, age);
         }
         self.hardware = hardware;
         self.newest = Some(sample);
@@ -690,6 +715,7 @@ impl Machine {
             power: live.and_then(|newest| newest.power(now)),
             energy_today,
             programs: live.and_then(|newest| newest.programs(now)),
+            servers: live.and_then(|newest| Some(newest.servers.as_ref()?.at(now))),
         }
     }
 
@@ -699,6 +725,7 @@ impl Machine {
             kind: kind.clone(),
             device: device.id.clone(),
             since_ms,
+            ports: Vec::new(),
         };
         let mut alerts = Vec::new();
         let form_factor = device.facts.form_factor.as_ref();
@@ -717,6 +744,13 @@ impl Machine {
                 let since_ms = high.since.map(|since| since.unix_ms(now));
                 alerts.push(alert(&kind.into(), since_ms));
             }
+        }
+        if let Some((ports, since)) = self.down.at(now) {
+            let since_ms = since.map(|since| since.unix_ms(now));
+            alerts.push(Alert {
+                ports,
+                ..alert(&SERVER_DOWN.into(), since_ms)
+            });
         }
         alerts
     }
@@ -773,11 +807,7 @@ impl Sample {
                 continue;
             }
             let key = (gpu.map(String::from), entry.metric);
-            // Both times are of one clock, so it does not matter whether that is right.
-            let age = Age {
-                ms: self.age.ms + taken_at_unix_ms.saturating_sub(entry.at_unix_ms),
-                ..self.age
-            };
+            let age = self.age.of_part(taken_at_unix_ms, entry.at_unix_ms);
             let before = before.remove(&key);
             let is_newest = entry.value.is_ok();
             let (last, failure) = if is_newest {
@@ -985,6 +1015,9 @@ fn totals(devices: &[Device]) -> Totals {
         let is_mac = device.platform.as_deref() == Some("macos");
         of("gpu_count")(device).filter(|_| !is_mac)
     };
+    let online = devices.iter().filter(|device| device.state == ONLINE);
+    let lists = online.filter_map(|device| device.servers.as_ref());
+    let lists = lists.filter(|servers| servers.status == MEASURED);
     Totals {
         power: total(devices, Unit::Watts, power),
         energy_today: total_energy(devices),
@@ -993,6 +1026,10 @@ fn totals(devices: &[Device]) -> Totals {
         other_gpus: total(devices, Unit::Count, other_gpus),
         vram: total(devices, Unit::Bytes, of_gpus("vram_total")),
         memory: total(devices, Unit::Bytes, of("memory_total")),
+        servers: Some(ServerTotal {
+            machines: lists.clone().count() as u64,
+            sum: servers::sum(lists.flat_map(|servers| &servers.list)),
+        }),
     }
 }
 
@@ -1098,8 +1135,6 @@ fn metric(entry: &Entry) -> Metric {
 /// The list of a sample of this age. None if there is no list, or if its times cannot be true. The reader of
 /// the request has cut the lists and the names already.
 fn programs(live: &Snapshot, age: Age) -> Option<(Programs, Age)> {
-    // `word` cuts every text of a machine, but it does not look for letters that nobody can see.
-    let visible = |text: &dyn Display| word(clean_name(&text.to_string()).unwrap_or_default());
     let (at_unix_ms, programs) = match live.programs.as_ref()? {
         v2::Programs::Measured {
             source,
@@ -1140,11 +1175,7 @@ fn programs(live: &Snapshot, age: Age) -> Option<(Programs, Age)> {
             (*attempted_at_unix_ms, programs)
         }
     };
-    // Both times are of one clock, so it does not matter whether that is right.
-    let age = Age {
-        ms: age.ms + live.taken_at_unix_ms.saturating_sub(at_unix_ms),
-        ..age
-    };
+    let age = age.of_part(live.taken_at_unix_ms, at_unix_ms);
     (at_unix_ms <= MAX_WHOLE).then_some((programs, age))
 }
 
@@ -1171,6 +1202,11 @@ fn fact<T: Display>(fact: &Option<v2::Fact<T>>) -> Option<Fact> {
 
 pub(crate) fn word(text: impl Display) -> Word {
     cut(&text.to_string(), MAX_WORD).into()
+}
+
+/// The same without letters that nobody can see, for a text that the reader of the request does not check.
+fn visible(text: impl Display) -> Word {
+    word(clean_name(&text.to_string()).unwrap_or_default())
 }
 
 /// The beginning of a text that needs so many bytes in JSON at most. Control characters need six bytes

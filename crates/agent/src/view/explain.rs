@@ -62,7 +62,7 @@ pub const WORDS: [(&str, &str); 10] = [
     ),
     (
         "Alert",
-        "A desktop is silent, or a Mac is hot or short of memory. It ends when that is over.",
+        "A desktop is silent, a Mac is hot or short of memory, or a model server that you added does not answer. It ends when that is over.",
     ),
     (
         "More",

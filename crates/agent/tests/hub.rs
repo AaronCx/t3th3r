@@ -732,10 +732,10 @@ fn assert_in_no_file(home: &Home, words: &[&str]) {
     );
 }
 
-/// The names of programs are private. They are only in the memory of the hub and in the answers for browsers
-/// that are paired.
+/// The names of programs and models are private. They are only in the memory of the hub and in the answers for
+/// browsers that are paired.
 #[test]
-fn the_names_of_programs_are_in_no_file() {
+fn the_names_of_programs_and_models_are_in_no_file() {
     // No other text of this test has this word.
     const WORD: &str = "Markerword";
     let home = Home::new("programs");
@@ -748,36 +748,49 @@ fn the_names_of_programs_are_in_no_file() {
     let row = json!({"name": WORD, "cpu_percent": 1.5, "memory_bytes": 1024});
     let list = json!({"status": "measured", "source": "macos_libproc", "scope": "account",
         "window_start_unix_ms": 1, "observed_at_unix_ms": 2, "by_cpu": [row], "by_memory": [row]});
-    let send = |port, token: &str, run: u32, programs: Option<&Value>| {
+    let server = json!({"kind": "ollama", "port": 11434, "state": "up", "observed_at_unix_ms": 2,
+        "models": [{"name": WORD}]});
+    let servers = json!({"status": "measured", "list": [server]});
+    let send = |port, token: &str, run: u32, lists: Option<[&Value; 2]>| {
         let mut body: Value = serde_json::from_str(EXAMPLE).unwrap();
         let live = &mut body["live"];
         live["run_id"] = json!(format!("{run:032x}"));
         live["device"]["cpu_name"] = json!({"value": "Example CPU", "source": "macos_sysctl"});
-        if let Some(programs) = programs {
+        if let Some([programs, servers]) = lists {
             live["programs"] = programs.clone();
+            live["servers"] = servers.clone();
         }
         ask(port, "POST /v1/ingest", token, &body.to_string())
     };
-    let shows_it = |port| {
+    let count = |port| {
         let (status, answer) = ask(port, "GET /v1/devices", &viewer, "");
         assert_eq!(status, 200);
-        answer.contains(WORD)
+        answer.matches(WORD).count()
     };
-    // One machine has a list and the other one has none.
-    assert_eq!(send(port, &first, 1, Some(&list)), stored());
+    // Twice as a program and once as a model.
+    const ALL: usize = 3;
+    // One machine has the lists and the other one has none.
+    let both = Some([&list, &servers]);
+    assert_eq!(send(port, &first, 1, both), stored());
     assert_eq!(send(port, &second, 1, None), stored());
-    assert!(shows_it(port));
+    assert_eq!(count(port), ALL);
     // The name stands where it does not belong, and the last one of these is no whole snapshot.
     let mut wrong = list.clone();
     wrong["by_cpu"][0]["cpu_percent"] = json!(WORD);
     wrong["by_memory"] = json!(WORD);
-    assert_eq!(send(port, &first, 2, Some(&wrong)), stored());
-    assert_eq!(send(port, &first, 3, Some(&json!(WORD))), stored());
-    let broken = json!({"live": {"version": 2, "programs": list}, "buckets": []}).to_string();
+    let mut wrong_servers = servers.clone();
+    wrong_servers["list"][0]["port"] = json!(WORD);
+    let word = json!(WORD);
+    for (run, wrong) in [(2, [&wrong, &wrong_servers]), (3, [&word, &word])] {
+        assert_eq!(send(port, &first, run, Some(wrong)), stored());
+        assert_eq!(count(port), 0);
+    }
+    let live = json!({"version": 2, "programs": list, "servers": servers});
+    let broken = json!({"live": live, "buckets": []}).to_string();
     let refused = (400, r#"{"error":"bad_request"}"#.into());
     assert_eq!(ask(port, "POST /v1/ingest", &first, &broken), refused);
-    assert_eq!(send(port, &first, 4, Some(&list)), stored());
-    assert!(shows_it(port));
+    assert_eq!(send(port, &first, 4, both), stored());
+    assert_eq!(count(port), ALL);
 
     // Every byte that the hub leaves behind, after a kill and after its next start.
     let search = |output: &str| {
@@ -803,14 +816,14 @@ fn the_names_of_programs_are_in_no_file() {
     search("first");
     let mut hub = home.start("second", LOCAL);
     let port = home.port(2);
-    // The new hub knows the machine, but not its programs.
-    assert_eq!(
-        devices(port, &viewer)["devices"][0]["programs"],
-        Value::Null
-    );
-    assert!(!shows_it(port));
-    assert_eq!(send(port, &first, 5, Some(&list)), stored());
-    assert!(shows_it(port));
+    // The new hub knows the machine, but neither its programs nor its models.
+    let machine = &devices(port, &viewer)["devices"][0];
+    for list in ["programs", "servers"] {
+        assert_eq!(machine.get(list), Some(&Value::Null));
+    }
+    assert_eq!(count(port), 0);
+    assert_eq!(send(port, &first, 5, both), stored());
+    assert_eq!(count(port), ALL);
     let [with, without] = &facts()[..] else {
         panic!("there are two machines");
     };

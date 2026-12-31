@@ -93,6 +93,43 @@ fn change_list(live: &Snapshot, change: impl Fn(&mut Json)) -> Snapshot {
     Snapshot::read(json.to_string().as_bytes()).unwrap()
 }
 
+/// An Ollama that last said at this time after the start of the hub which models are loaded, if it ever did.
+/// Then it has 7 on its disk.
+fn server(port: u16, state: &str, listed: Option<u64>, models: &[&str]) -> Json {
+    let models: Vec<_> = models.iter().map(|name| json!({"name": name})).collect();
+    json!({"kind": "ollama", "port": port, "state": state, "version": "0.41.0", "models": models,
+        "observed_at_unix_ms": listed.map(|ms| START + ms), "on_disk": listed.map(|_| 7)})
+}
+
+/// The same on a port that somebody added, without a model.
+fn added(port: u16, state: &str, listed: Option<u64>) -> Json {
+    let mut server = server(port, state, listed, &[]);
+    server["is_added"] = json!(true);
+    server
+}
+
+/// A port that somebody added, and on which no server has said who it is.
+fn unknown(port: u16, state: &str) -> Json {
+    json!({"kind": "unknown", "port": port, "state": state, "is_added": true, "models": []})
+}
+
+fn measured(list: &[Json]) -> Json {
+    json!({"status": "measured", "list": list})
+}
+
+fn without_list(reason: &str) -> Json {
+    json!({"status": "unavailable", "reason": reason})
+}
+
+/// The same snapshot with this in its field `servers`. With null it has none.
+fn with_servers(live: &Snapshot, servers: &Json) -> Snapshot {
+    let mut json = json!(live);
+    json["servers"] = servers.clone();
+    let live = Snapshot::read(json.to_string().as_bytes()).unwrap();
+    assert_eq!(live.servers.is_some(), !servers.is_null());
+    live
+}
+
 fn request(live: Snapshot) -> Ingest {
     Ingest {
         sent_at_unix_ms: live.taken_at_unix_ms,
@@ -112,6 +149,8 @@ fn watts(value: f64, ms: u64) -> Option<Metric<f64>> {
     let source = Source::WINDOWS_NVML;
     Some(Metric::measured(value, Unit::Watts, source, START + ms))
 }
+
+type Down = Option<(Vec<u16>, Option<i64>)>;
 
 struct Hub(Fleet);
 
@@ -165,6 +204,36 @@ impl Hub {
             (one.kind.into(), node, since)
         };
         answer.alerts.iter().cloned().map(alert).collect()
+    }
+
+    /// The ports of the servers of machine 1 that are down, and since when after the start of the hub.
+    fn down(&self, ms: u64) -> Down {
+        let answer = self.0.devices(at(ms));
+        let down = answer.alerts.iter().filter(|one| one.kind == "server_down");
+        let down: Vec<_> = down.collect();
+        assert!(down.len() < 2);
+        let one = down.first()?;
+        assert_eq!(one.device, machine(1).id);
+        let since = one.since_ms.map(|since| since as i64 - START as i64);
+        Some((one.ports.clone(), since))
+    }
+
+    /// Machine 1 sends one sample in each of these seconds with this in its field `servers`, and each time the hub
+    /// says this about those that are down. The hub does what the real one does each second and every 5 seconds.
+    fn say(&mut self, seconds: impl IntoIterator<Item = u64>, servers: &Json, expected: &Down) {
+        // Only these times count here, and reading a new example each time is slow.
+        let mut live = with_servers(&mac_at(0), servers);
+        for second in seconds {
+            let ms = second * 1_000;
+            live.taken_at_unix_ms = START + ms;
+            (live.seq, live.boot_ms, live.awake_ms) = (ms, BOOT + ms, BOOT + ms);
+            self.0.beat(at(ms));
+            if second % 5 == 0 {
+                self.0.look(at(ms), vec![machine(1)]);
+            }
+            self.send(1, live.clone());
+            assert_eq!(&self.down(ms), expected, "{second} {servers}");
+        }
     }
 
     fn device(&self, node: i64, now: Now) -> Device {
@@ -879,6 +948,21 @@ fn a_list_that_lies_harms_only_itself() {
         // Everything else is as without the list, also of this machine.
         assert_eq!(answer, good);
     }
+
+    // The reader takes each reason of the model servers, and it cuts a version by its letters.
+    let live = with_servers(&pc_at(100_000), &without_list(&long));
+    let mut answer = hub(live);
+    let shown = answer.devices[0].servers.take().unwrap();
+    assert!(shown.reason.as_deref() == Some(&*"é".repeat(16)));
+    assert_eq!((&*shown.status, shown.list), ("unavailable", vec![]));
+    assert_eq!(answer, good);
+    let mut wide = chat(100_000);
+    wide["version"] = json!("𝄞".repeat(20_000));
+    let answer = hub(with_servers(&pc_at(100_000), &measured(&[wide])));
+    let version = answer.devices[0].servers.as_ref().unwrap().list[0]
+        .version
+        .clone();
+    assert!(version == Some("𝄞".repeat(32)));
 }
 
 /// The database keeps the hardware, so nothing of the list may be in there.
@@ -899,7 +983,703 @@ fn the_database_gets_nothing_of_the_list() {
         assert_eq!(hub.0.new_facts(1, at(200_000)), None);
         facts
     };
+    let both = |ms| with_servers(&mac_with_programs(ms), &measured(&[chat(ms)]));
     assert_eq!(facts(&mac_with_programs), facts(&mac_at));
+    assert_eq!(facts(&both), facts(&mac_at));
+}
+
+/// An Ollama that says at this time that one model is loaded.
+fn chat(ms: u64) -> Json {
+    server(11434, "up", Some(ms), &["example-chat:8b"])
+}
+
+/// The names of the models of each server and the age of its list.
+type Lists<'a> = Vec<(Option<Vec<&'a str>>, Option<u64>)>;
+
+fn servers(device: &Device) -> Option<Lists<'_>> {
+    let servers = device.servers.as_ref()?;
+    assert_eq!((&*servers.status, &servers.reason), ("measured", &None));
+    let servers = servers.list.iter().map(|one| {
+        let models = one.models.as_ref();
+        let names = models.map(|all| all.iter().map(|one| &*one.name).collect());
+        (names, one.age_ms)
+    });
+    Some(servers.collect())
+}
+
+#[test]
+fn each_state_of_a_server_says_what_is_known() {
+    // The state, the loaded models in the sample, the age of the list, then the models and those on the disk in the
+    // answer, and whether answers can run there of which nobody knows.
+    let up = [
+        ("up", 1, 59_999, Some(1), Some(7), true),
+        ("up", 1, 60_000, Some(1), Some(7), true),
+        ("up", 0, 59_999, Some(0), Some(7), false),
+        ("up", 0, 60_000, Some(0), Some(7), false),
+    ];
+    let others = ["no_answer", "bad_answer", "loading", "future"].map(|state| {
+        [
+            (state, 1, 59_999, Some(1), Some(7), true),
+            (state, 1, 60_000, None, None, true),
+            (state, 0, 59_999, None, Some(7), true),
+            (state, 0, 60_000, None, None, true),
+        ]
+    });
+    for row in up.into_iter().chain(others.into_iter().flatten()) {
+        let (state, count, age_ms, models, on_disk, is_silent) = row;
+        let names = &["example-chat:8b"][..count];
+        let mut hub = Hub::new(1);
+        let list = [server(11434, state, Some(100_000), names)];
+        // Also with a list that is older than its sample.
+        hub.send(1, with_servers(&mac_at(159_000), &measured(&list)));
+        let shown = hub.device(1, at(100_000 + age_ms)).servers.unwrap();
+        let one = &shown.list[0];
+        assert_eq!(one.models.as_ref().map(Vec::len), models, "{row:?}");
+        assert_eq!(
+            (one.on_disk, one.age_ms),
+            (on_disk, Some(age_ms)),
+            "{row:?}"
+        );
+        let attention = ["no_answer", "bad_answer"].contains(&state);
+        assert_eq!(
+            (one.is_silent, one.attention),
+            (is_silent, attention),
+            "{row:?}"
+        );
+        assert_eq!((&*one.state, one.streams), (state, None));
+
+        // Without a time nobody knows how old it is.
+        let mut without = list[0].clone();
+        without["observed_at_unix_ms"] = Json::Null;
+        hub.send(1, with_servers(&mac_at(160_000), &measured(&[without])));
+        let shown = hub.device(1, at(160_000)).servers.unwrap();
+        let one = &shown.list[0];
+        assert_eq!(
+            (&one.models, one.on_disk, one.age_ms),
+            (&None, None, None),
+            "{row:?}"
+        );
+        assert!(one.is_silent, "{row:?}");
+    }
+
+    let mut both = server(
+        11434,
+        "up",
+        Some(95_600),
+        &["example-chat:8b", "example-small:3b"],
+    );
+    both["version"] = json!("0.40.26");
+    both["models"][0]["memory_bytes"] = json!(6_549_825_126_u64);
+    both["models"][0]["context"] = json!(32_768);
+    let list = [
+        both,
+        unknown(8080, "no_answer"),
+        unknown(1234, "bad_answer"),
+    ];
+    let mut hub = Hub::new(1);
+    hub.send(1, with_servers(&mac_at(99_000), &measured(&list)));
+    let expected = json!({
+        "status": "measured",
+        "sum": {
+            "work": "unknown", "streams": null, "models": {"value": 2}, "on_disk": {"value": 7},
+            "silent": 1, "silent_kinds": ["ollama"],
+        },
+        "list": [
+            {"kind": "ollama", "port": 11434, "state": "up", "is_silent": true, "version": "0.40.26",
+                "more_from": "0.41", "age_ms": 4_400, "on_disk": 7, "streams": null, "models": [
+                    {"name": "example-chat:8b", "memory_bytes": 6_549_825_126_u64, "context": 32_768},
+                    {"name": "example-small:3b"},
+                ]},
+            {"kind": "unknown", "port": 8080, "state": "no_answer", "is_added": true, "attention": true,
+                "streams": null, "models": null},
+            {"kind": "unknown", "port": 1234, "state": "bad_answer", "is_added": true, "attention": true,
+                "streams": null, "models": null},
+        ],
+    });
+    assert_eq!(json!(hub.device(1, at(100_000)).servers), expected);
+}
+
+#[test]
+fn the_servers_are_as_old_as_their_machine_says() {
+    let mut hub = Hub::new(1);
+    let names = ["example-chat:8b"];
+    let list = [
+        server(11434, "up", Some(97_000), &names),
+        server(1234, "no_answer", Some(60_000), &names),
+    ];
+    let last = with_servers(&mac_at(100_000), &measured(&list));
+    hub.send(1, last.clone());
+    for (ms, state) in [
+        (0, "online"),
+        (4_999, "online"),
+        (5_000, "stale"),
+        (19_999, "stale"),
+        (20_000, "stale"),
+        (59_999, "stale"),
+        (60_000, "offline"),
+    ] {
+        let mac = hub.device(1, at(100_000 + ms));
+        let old = (ms < 20_000).then_some(names.to_vec());
+        let both = vec![
+            (Some(names.to_vec()), Some(3_000 + ms)),
+            (old, Some(40_000 + ms)),
+        ];
+        let expected = (state != "offline").then_some(both);
+        assert_eq!((&*mac.state, servers(&mac)), (state, expected), "{ms}");
+    }
+    // The hub slept for an hour.
+    hub.0.look(at(100_000), vec![machine(1)]);
+    hub.0.notice(at(100_000 + HOUR));
+    let mac = hub.device(1, at(100_000 + HOUR));
+    let both = vec![
+        (Some(names.to_vec()), Some(3_000 + HOUR)),
+        (None, Some(40_000 + HOUR)),
+    ];
+    assert_eq!((&*mac.state, servers(&mac)), ("stale", Some(both)));
+
+    // In a pause nobody sees a list, also if the agent still sends it, and also while nobody knows whether the pause
+    // goes on.
+    let mut hub = Hub::new(1);
+    hub.send(1, last.clone());
+    hub.send_paused(1, &last, 101_000, 101_000);
+    for (ms, state) in [
+        (101_000, "paused"),
+        (106_000, "stale"),
+        (161_000, "offline"),
+    ] {
+        let mac = hub.device(1, at(ms));
+        assert_eq!((&*mac.state, &mac.servers), (state, &None));
+    }
+    hub.send(
+        1,
+        with_servers(&mac_at(162_000), &measured(&[chat(162_000)])),
+    );
+    let expected = vec![(Some(names.to_vec()), Some(0))];
+    assert_eq!(servers(&hub.device(1, at(162_000))), Some(expected));
+}
+
+#[test]
+fn only_the_servers_of_the_newest_sample_count() {
+    let mut hub = Hub::new(1);
+    // Right after its start the hub waits for the machine and knows nothing about it.
+    let mac = hub.device(1, at(500));
+    assert_eq!((&*mac.state, &mac.servers), ("stale", &None));
+    assert!(mac.metrics.is_empty());
+
+    let ages = |hub: &Hub, ms| servers(&hub.device(1, at(ms))).map(|all| all[0].1);
+    hub.send(
+        1,
+        with_servers(&mac_at(100_000), &measured(&[chat(99_000)])),
+    );
+    // An older sample that comes later changes nothing.
+    hub.send_late(1, mac_at(99_000), 99_000, 100_100);
+    assert_eq!(ages(&hub, 100_100), Some(Some(1_100)));
+    // An agent from before the servers sends none.
+    hub.send(1, mac_at(101_000));
+    let mac = hub.device(1, at(101_000));
+    assert_eq!(mac.servers, None);
+    assert!(mac.metrics.contains_key("cpu_usage"));
+    // One that finds none says so.
+    hub.send(1, with_servers(&mac_at(102_000), &measured(&[])));
+    assert_eq!(servers(&hub.device(1, at(102_000))), Some(vec![]));
+
+    let reasons = ["switched_off", "not_yet", "read_failed", "future"];
+    for (reason, ms) in reasons.into_iter().zip((103_000..).step_by(2_000)) {
+        hub.send(1, with_servers(&mac_at(ms), &measured(&[chat(ms)])));
+        assert_eq!(ages(&hub, ms), Some(Some(0)));
+        let next = with_servers(&mac_at(ms + 1_000), &without_list(reason));
+        hub.send(1, next);
+        let expected =
+            json!({"status": "unavailable", "reason": reason, "sum": empty_sum(), "list": []});
+        assert_eq!(json!(hub.device(1, at(ms + 1_000)).servers), expected);
+    }
+
+    // Somebody has revoked the machine and paired it again.
+    hub.send(
+        1,
+        with_servers(&mac_at(120_000), &measured(&[chat(120_000)])),
+    );
+    hub.0.look(at(120_000), vec![]);
+    hub.0.look(at(120_000), vec![machine(1)]);
+    assert_eq!(hub.device(1, at(120_000)).servers, None);
+}
+
+/// The sum without a server.
+fn empty_sum() -> Json {
+    json!({"work": "unknown", "streams": null, "models": null, "on_disk": null, "silent": 0,
+        "silent_kinds": []})
+}
+
+#[test]
+fn a_wrong_clock_never_makes_a_server_younger() {
+    let age = |live: &Snapshot, now: Now| {
+        let mut hub = Hub::new(1);
+        hub.0.take(1, now, &request(live.clone()));
+        let mac = hub.device(1, now);
+        assert_eq!(mac.state, "online");
+        servers(&mac).unwrap()[0].1
+    };
+    let now = at(100_000);
+    let with = |list: &Json| with_servers(&mac_at(100_000), &measured(std::slice::from_ref(list)));
+    let good = with(&chat(97_000));
+    assert_eq!(age(&good, now), Some(3_000));
+    // The clock of the machine, and then the one of the hub.
+    for wrong_by in [24 * HOUR as i64, -24 * HOUR as i64] {
+        let mut wrong = json!(good);
+        move_times(&mut wrong, wrong_by);
+        let wrong = Snapshot::read(wrong.to_string().as_bytes()).unwrap();
+        assert_eq!(age(&wrong, now), Some(3_000));
+        let unix_ms = now.unix_ms.saturating_add_signed(wrong_by);
+        assert_eq!(age(&good, Now { unix_ms, ..now }), Some(3_000));
+    }
+    // A time after the sample. The list is not younger than the sample.
+    let taken = START + 100_000;
+    for (listed, expected) in [
+        (taken, 0),
+        (taken + 1, 0),
+        (taken + HOUR, 0),
+        (MAX_WHOLE, 0),
+        (0, taken),
+    ] {
+        let mut list = chat(0);
+        list["observed_at_unix_ms"] = json!(listed);
+        assert_eq!(age(&with(&list), now), Some(expected), "{listed}");
+    }
+    // It never grows over the largest number that a browser can hold.
+    let mut list = chat(0);
+    list["observed_at_unix_ms"] = json!(0);
+    let mut live = with(&list);
+    live.taken_at_unix_ms = MAX_WHOLE;
+    let mut hub = Hub::new(1);
+    hub.send(1, live);
+    let mac = hub.device(1, at(101_000));
+    assert_eq!(servers(&mac).unwrap()[0].1, Some(MAX_WHOLE));
+}
+
+/// So nothing moves on a page when a server stops.
+#[test]
+fn the_servers_stay_in_the_order_of_the_agent() {
+    let mut hub = Hub::new(1);
+    let states = ["up", "no_answer", "loading", "bad_answer", "future"];
+    for number in 0..5 {
+        let ms = 100_000 + number as u64 * 1_000;
+        let ports = [11434, 8080, 1234, 65535, 1];
+        let list = ports.iter().enumerate().map(|(place, port)| {
+            let state = states[(number + place) % 5];
+            match place {
+                1 => unknown(*port, state),
+                2 => added(*port, state, Some(ms)),
+                _ => server(*port, state, Some(ms), &["example-chat:8b"][..place % 2]),
+            }
+        });
+        let list: Vec<_> = list.collect();
+        hub.send(1, with_servers(&mac_at(ms), &measured(&list)));
+        let shown = hub.device(1, at(ms)).servers.unwrap().list;
+        let own: Vec<_> = shown.iter().map(|one| one.port).collect();
+        assert_eq!(own, ports, "{number}");
+    }
+}
+
+/// Otherwise a machine that is off could keep the page busy, or "no model server" could stand there although
+/// nobody has looked.
+#[test]
+fn the_sum_of_the_servers_is_that_of_the_machines_that_are_on_and_have_a_list() {
+    let two = |ms| {
+        let list = [
+            server(11434, "up", Some(ms), &["example-chat:8b"]),
+            server(1234, "up", Some(ms), &["example-small:3b"]),
+        ];
+        with_servers(&mac_at(ms), &measured(&list))
+    };
+    let total = |machines: u64, models: Json, on_disk: Json, silent: u64| {
+        json!({"machines": machines, "sum": {"work": "unknown", "streams": null, "models": models,
+            "on_disk": on_disk, "silent": silent, "silent_kinds": ["ollama"]}})
+    };
+    let (one, seven) = (json!({"value": 1}), json!({"value": 7}));
+    // The first machine always has one model, and 7 on its disk.
+    let alone = total(1, one.clone(), seven.clone(), 1);
+    let at_least = |value: u64| json!({"value": value, "at_least": true});
+    let now = 100_000;
+    let sent = |live: Snapshot| move |hub: &mut Hub| hub.send(2, live.clone());
+    let says = |servers: Json| sent(with_servers(&mac_at(now), &servers));
+    let paused = |hub: &mut Hub| {
+        hub.send(2, two(99_000));
+        hub.send_paused(2, &two(99_000), now, now);
+    };
+    let gone = [server(1234, "no_answer", Some(1_000), &[])];
+    type Send<'a> = &'a dyn Fn(&mut Hub);
+    // What the second machine does, and the sum of both.
+    let cases: [(&str, Send, Json); 11] = [
+        (
+            "online",
+            &sent(two(95_001)),
+            total(2, json!({"value": 3}), json!({"value": 21}), 3),
+        ),
+        ("stale", &sent(two(95_000)), alone.clone()),
+        ("offline", &sent(two(40_000)), alone.clone()),
+        ("nothing yet", &|_: &mut Hub| {}, alone.clone()),
+        ("paused", &paused, alone.clone()),
+        ("an older agent", &says(Json::Null), alone.clone()),
+        ("off", &says(without_list("switched_off")), alone.clone()),
+        ("not yet", &says(without_list("not_yet")), alone.clone()),
+        ("failed", &says(without_list("read_failed")), alone),
+        ("no server", &says(measured(&[])), total(2, one, seven, 1)),
+        (
+            "a server that is gone",
+            &says(measured(&gone)),
+            total(2, at_least(1), at_least(7), 2),
+        ),
+    ];
+    for (name, send, expected) in cases {
+        let mut hub = Hub::new(2);
+        send(&mut hub);
+        // The first machine has not sent anything yet.
+        let answer = hub.0.devices(at(now)).totals.servers.unwrap();
+        assert_eq!(
+            answer.machines,
+            expected["machines"].as_u64().unwrap() - 1,
+            "{name}"
+        );
+        if answer.machines == 0 {
+            assert_eq!(json!(answer.sum), empty_sum(), "{name}");
+        }
+        hub.send(1, with_servers(&mac_at(now), &measured(&[chat(now)])));
+        assert_eq!(
+            json!(hub.0.devices(at(now)).totals.servers),
+            expected,
+            "{name}"
+        );
+    }
+}
+
+/// The last list of the server on port 8080 is from this time.
+const LISTED: u64 = 99_000;
+
+/// Its first sample without an answer is at 101 seconds.
+fn silent() -> Json {
+    measured(&[added(8080, "no_answer", Some(LISTED))])
+}
+
+fn is_down() -> Down {
+    Some((vec![8080], Some(LISTED as i64)))
+}
+
+/// A hub with the alert, one second after it began.
+fn hub_with_a_server_down() -> Hub {
+    let mut hub = Hub::new(1);
+    hub.say([100], &measured(&[added(8080, "up", Some(LISTED))]), &None);
+    hub.say(101..=400, &silent(), &None);
+    hub.say(401..=402, &silent(), &is_down());
+    hub
+}
+
+#[test]
+fn an_added_server_is_down_after_5_minutes_without_an_answer() {
+    let mut hub = Hub::new(1);
+    hub.say([100], &measured(&[added(8080, "up", Some(LISTED))]), &None);
+    // The first sample without an answer waits in the machine for 4 seconds.
+    let first = with_servers(&mac_at(101_000), &silent());
+    hub.send_late(1, first, 105_000, 105_000);
+    hub.say(106..=400, &silent(), &None);
+    hub.send(1, with_servers(&mac_at(400_999), &silent()));
+    // Nobody knows what came after the last sample.
+    for ms in [400_999, 401_000, 405_000, 460_000] {
+        assert_eq!(hub.down(ms), None, "{ms}");
+    }
+    hub.say(401..=1_000, &silent(), &is_down());
+
+    let mut two = [added(8080, "no_answer", Some(LISTED)), chat(LISTED)];
+    two[0]["is_added"] = json!(false);
+    let is_added = |state| measured(&[added(8080, state, Some(LISTED))]);
+    for servers in [
+        // Closing a server is normal, but not one that somebody has added.
+        measured(&two),
+        is_added("up"),
+        is_added("loading"),
+        is_added("bad_answer"),
+        is_added("future"),
+        measured(&[unknown(8080, "bad_answer")]),
+    ] {
+        Hub::new(1).say((100..1_100).step_by(10), &servers, &None);
+    }
+    // One of many servers that are slow says all of this again and again.
+    let mut hub = Hub::new(1);
+    for start in (100..2_100).step_by(40) {
+        hub.say(start..start + 20, &is_added("loading"), &None);
+        hub.say(start + 20..start + 40, &silent(), &None);
+    }
+    // And a good one beside them can be silent for a moment every 5 minutes.
+    for start in (2_100..4_000).step_by(300) {
+        hub.say((start..start + 285).step_by(5), &is_added("up"), &None);
+        hub.say(start + 285..start + 300, &silent(), &None);
+    }
+}
+
+#[test]
+fn an_answer_ends_the_alert_at_once_and_a_minute_without_a_word_too() {
+    let other = |state| measured(&[added(8080, state, Some(LISTED))]);
+    let mut not_added = added(8080, "no_answer", Some(LISTED));
+    not_added["is_added"] = json!(false);
+    for servers in [
+        Some(other("up")),
+        Some(other("loading")),
+        Some(other("bad_answer")),
+        Some(other("future")),
+        Some(measured(&[unknown(8080, "bad_answer")])),
+        Some(measured(&[not_added])),
+        Some(without_list("switched_off")),
+        // A pause.
+        None,
+    ] {
+        let mut hub = hub_with_a_server_down();
+        match servers {
+            Some(servers) => hub.say([403], &servers, &None),
+            None => hub.send_paused(
+                1,
+                &with_servers(&mac_at(402_000), &silent()),
+                403_000,
+                403_000,
+            ),
+        }
+        for ms in [403_000, 403_999, 450_000] {
+            assert_eq!(hub.down(ms), None);
+        }
+        // Then the 5 minutes begin again.
+        hub.say(404..=703, &silent(), &None);
+        hub.say([704], &silent(), &is_down());
+    }
+
+    // The last word about the port is from 402.
+    for servers in [
+        without_list("not_yet"),
+        without_list("read_failed"),
+        without_list("future"),
+        // An older agent.
+        Json::Null,
+        // Somebody has taken the port off the list, or the agent has not asked it yet.
+        measured(&[]),
+        measured(&[chat(LISTED), unknown(8081, "bad_answer")]),
+    ] {
+        let mut hub = hub_with_a_server_down();
+        hub.say(403..=461, &servers, &is_down());
+        assert_eq!(hub.down(461_999), is_down(), "{servers}");
+        assert_eq!(hub.down(462_000), None, "{servers}");
+        hub.say(462..=470, &servers, &None);
+        hub.say(471..=770, &silent(), &None);
+        hub.say([771], &silent(), &is_down());
+    }
+}
+
+/// Such an agent has forgotten everything, and it asks one port after the other.
+#[test]
+fn an_agent_that_starts_again_changes_nothing_about_a_server_that_is_down() {
+    // In the 5 minutes, and during the alert.
+    for start in [200, 402] {
+        let mut hub = Hub::new(1);
+        hub.say([100], &measured(&[added(8080, "up", Some(LISTED))]), &None);
+        for second in 101_u64..600 {
+            let ms = second * 1_000;
+            let is_before = second < start;
+            let servers = match second.saturating_sub(start) {
+                _ if is_before => Some(silent()),
+                0..3 => None,
+                3..6 => Some(without_list("not_yet")),
+                6..30 => Some(measured(&[chat(ms)])),
+                _ => Some(measured(&[chat(ms), unknown(8080, "no_answer")])),
+            };
+            if let Some(servers) = servers {
+                let mut live = with_servers(&mac_at(ms), &servers);
+                live.run_id = if is_before { "old" } else { "new" }.into();
+                hub.send(1, live);
+            }
+            let expected = if second < 401 { None } else { is_down() };
+            assert_eq!(hub.down(ms), expected, "{start} {second}");
+        }
+        // The server says who it is, but it still has no list. So the kind changes and the port does not.
+        let known = measured(&[added(8080, "no_answer", None)]);
+        hub.say(600..=700, &known, &is_down());
+    }
+}
+
+/// Nobody knows what a server does while its machine is asleep, or while the hub is.
+#[test]
+fn a_time_without_samples_is_no_time_without_an_answer() {
+    let hub_at_351 = || {
+        let mut hub = Hub::new(1);
+        hub.say(101..=351, &silent(), &None);
+        hub
+    };
+    let hub = hub_at_351();
+    for ms in (351_000..1_000_000).step_by(500) {
+        assert_eq!(hub.down(ms), None, "{ms}");
+    }
+    // After an hour the 5 minutes begin again, but the last list is still the same.
+    let mut hub = hub_at_351();
+    let awake = 351 + 3_600;
+    hub.say(awake..awake + 300, &silent(), &None);
+    hub.say([awake + 300], &silent(), &is_down());
+    // A gap of less than a minute is no news.
+    for (back, expected) in [(410, is_down()), (411, None)] {
+        hub_at_351().say([back], &silent(), &expected);
+    }
+    // Here it is a minute, although the sample waited in the machine for 6 seconds of it.
+    let mut hub = hub_at_351();
+    let late = with_servers(&mac_at(405_000), &silent());
+    hub.send_late(1, late, 411_000, 411_000);
+    assert_eq!(hub.down(411_000), None);
+
+    let hub = hub_with_a_server_down();
+    assert_eq!(hub.down(461_999), is_down());
+    assert_eq!(hub.down(462_000), None);
+    // The last sample waited in the machine for 7 seconds, and the minute counts from its own time.
+    let mut hub = hub_with_a_server_down();
+    let late = with_servers(&mac_at(403_000), &silent());
+    hub.send_late(1, late, 410_000, 410_000);
+    assert_eq!(hub.down(462_999), is_down());
+    assert_eq!(hub.down(463_000), None);
+    // A machine gets another minute after a step that the hub could not store, a pairing, and a moment in which the
+    // hub hung. Its server is still down.
+    let mut hub = hub_with_a_server_down();
+    hub.0.not_stored(1, at(402_000));
+    hub.0.paired("Machine 1", at(402_000));
+    hub.0.notice(at(404_500));
+    assert_eq!(hub.down(404_500), is_down());
+
+    hub.0.look(at(404_500), vec![machine(1)]);
+    hub.0.notice(at(HOUR));
+    assert_eq!((&*hub.state(1, HOUR), hub.down(HOUR)), ("stale", None));
+    // Then the first request comes.
+    let second = HOUR / 1_000 + 1;
+    hub.say(second..second + 300, &silent(), &None);
+    hub.say([second + 300], &silent(), &is_down());
+}
+
+#[test]
+fn the_time_of_the_alert_is_the_last_list_or_the_first_silence() {
+    let no_list = measured(&[unknown(8080, "no_answer")]);
+    let nothing = measured(&[]);
+    // What the second 100 has, and then since when the port is silent, with 101 as the first second of that.
+    for (before, since) in [
+        // It was silent already when the hub started, or when somebody added the port.
+        (None, None),
+        (Some(&nothing), None),
+        (Some(&without_list("not_yet")), None),
+        // It has never said which models are loaded, but it was there.
+        (
+            Some(&measured(&[unknown(8080, "bad_answer")])),
+            Some(101_000),
+        ),
+        (
+            Some(&measured(&[added(8080, "loading", None)])),
+            Some(101_000),
+        ),
+        // The agent has forgotten the list.
+        (
+            Some(&measured(&[added(8080, "up", Some(LISTED))])),
+            Some(101_000),
+        ),
+    ] {
+        let mut hub = Hub::new(1);
+        if let Some(before) = before {
+            hub.say([100], before, &None);
+        }
+        hub.say(101..=400, &no_list, &None);
+        hub.say(401..=410, &no_list, &Some((vec![8080], since)));
+    }
+    // After a pause and after a minute without a word nobody knows it any more.
+    for is_pause in [true, false] {
+        let mut hub = Hub::new(1);
+        hub.say([100], &measured(&[added(8080, "loading", None)]), &None);
+        if is_pause {
+            hub.send_paused(1, &mac_at(100_000), 101_000, 101_000);
+        }
+        hub.say(160..=459, &no_list, &None);
+        hub.say([460], &no_list, &Some((vec![8080], None)));
+    }
+
+    // The date of the machine is wrong.
+    for wrong_by in [24 * HOUR as i64, -24 * HOUR as i64] {
+        let mut hub = Hub::new(1);
+        for second in 101..=401 {
+            let mut wrong = json!(with_servers(&mac_at(second * 1_000), &silent()));
+            move_times(&mut wrong, wrong_by);
+            hub.send(1, Snapshot::read(wrong.to_string().as_bytes()).unwrap());
+        }
+        assert_eq!(hub.down(401_000), is_down());
+    }
+    // Somebody sets the clock of the hub.
+    let hub = hub_with_a_server_down();
+    for by_ms in CLOCK_STEPS {
+        let alerts = hub.0.devices(set_by(by_ms, 402_000)).alerts;
+        let since = set_by(by_ms, LISTED).unix_ms;
+        assert_eq!(alerts[0].since_ms, Some(since), "{by_ms}");
+    }
+    // A time after the sample is never the one of the alert.
+    let later = measured(&[added(8080, "no_answer", Some(HOUR))]);
+    let mut hub = Hub::new(1);
+    hub.say(101..=400, &later, &None);
+    hub.say([401], &later, &Some((vec![8080], Some(101_000))));
+}
+
+/// Two alerts of one kind for a machine would break the page.
+#[test]
+fn several_servers_that_are_down_are_one_alert() {
+    let both = |first: Json, second: Json| measured(&[first, chat(LISTED), second]);
+    let silent = |port, listed| added(port, "no_answer", Some(listed));
+    let mut hub = Hub::new(1);
+    let second = |state| added(1234, state, Some(380_000));
+    hub.say(101..=380, &both(silent(8080, LISTED), second("up")), &None);
+    let servers = both(silent(8080, LISTED), second("no_answer"));
+    hub.say(381..=400, &servers, &None);
+    // The other one is silent for 20 seconds only.
+    hub.say(401..=680, &servers, &is_down());
+    let since = Some(LISTED as i64);
+    hub.say(681..=700, &servers, &Some((vec![1234, 8080], since)));
+    // The first one is back.
+    let servers = both(added(8080, "up", Some(701_000)), second("no_answer"));
+    hub.say([701], &servers, &Some((vec![1234], Some(380_000))));
+
+    // The older one is not always the first one, and one without a time can be older than each other one.
+    for (ports, since) in [
+        ([silent(1, 90_000), silent(2, 80_000)], Some(80_000)),
+        ([silent(1, 80_000), silent(2, 90_000)], Some(80_000)),
+        ([silent(1, 80_000), unknown(2, "no_answer")], None),
+        ([unknown(1, "no_answer"), silent(2, 80_000)], None),
+    ] {
+        let mut hub = Hub::new(1);
+        hub.say(101..=400, &measured(&ports), &None);
+        hub.say([401], &measured(&ports), &Some((vec![1, 2], since)));
+    }
+}
+
+#[test]
+fn a_server_that_is_down_is_the_last_alert_of_its_machine() {
+    let mut hub = Hub::new(2);
+    for second in 100..=401 {
+        let ms = second * 1_000;
+        let mut live = pc_at(ms);
+        let is_high = second > 100;
+        live.metrics.thermal_state = level(if is_high { 3 } else { 0 });
+        live.metrics.memory_pressure = level(if is_high { 2 } else { 0 });
+        hub.send(1, with_servers(&live, &silent()));
+        // The alert of one machine is not the one of another.
+        hub.send(2, with_servers(&mac_at(ms), &measured(&[chat(ms)])));
+    }
+    let three = [
+        alert("heat", 1, 101_000),
+        alert("memory_pressure", 1, 101_000),
+        alert("server_down", 1, LISTED as i64),
+    ];
+    assert_eq!(hub.alerts(401_000), three);
+    let stale = [alert("stale", 1, 401_000)];
+    assert_eq!(hub.alerts(406_000), [&stale[..], &three].concat());
+    assert_eq!(hub.alerts(461_000), [alert("offline", 1, 401_000)]);
+    // Only this kind has ports.
+    let mut alerts = json!(hub.0.devices(at(406_000)).alerts);
+    let last = json!({"kind": "server_down", "device": machine(1).id, "since_ms": START + LISTED, "ports": [8080]});
+    assert_eq!(alerts.as_array_mut().unwrap().pop(), Some(last));
+    let others = alerts.as_array().unwrap();
+    assert!(others.iter().all(|one| one.get("ports").is_none()));
 }
 
 /// An agent from before the pauses in the message is only silent, and an older hub sees a new agent like
@@ -1554,7 +2334,7 @@ fn a_pause_is_no_alert_until_its_agent_is_silent_for_a_minute() {
 
 /// One stolen token must not make many alerts, and none of them in the future.
 #[test]
-fn a_machine_that_lies_has_three_alerts_at_most() {
+fn a_machine_that_lies_has_four_alerts_at_most() {
     let honest = |hub: &mut Hub, ms| {
         let mut live = mac_at(ms);
         live.metrics.memory_pressure = level(2);
@@ -1564,6 +2344,7 @@ fn a_machine_that_lies_has_three_alerts_at_most() {
     let mut alone = Hub::new(2);
     let clocks = [0, 1, BOOT, BOOT + 90_000_000, MAX_WHOLE];
     let levels = [0, 1, 2, 3, 99, MAX_WHOLE, u64::MAX];
+    let states = ["no_answer", "up", "loading", "bad_answer", "future"];
     for second in 100..1_100 {
         let ms = second * 1_000;
         for hub in [&mut hub, &mut alone] {
@@ -1571,7 +2352,18 @@ fn a_machine_that_lies_has_three_alerts_at_most() {
             hub.0.beat(at(ms));
         }
         let number = second as usize;
-        let mut live = pc_at(ms);
+        let servers = (0..16).map(|place| {
+            let state = if place < 8 {
+                "no_answer"
+            } else {
+                states[(number / 2 + place) % 5]
+            };
+            let mut server = added(1 + (number % 2 * 8 + place) as u16, state, Some(0));
+            server["observed_at_unix_ms"] = json!([0, 1, MAX_WHOLE][(number + place) % 3]);
+            server
+        });
+        let servers = measured(&servers.collect::<Vec<_>>());
+        let mut live = with_servers(&pc_at(ms), &servers);
         live.metrics.thermal_state = level(levels[number % 7]);
         live.metrics.memory_pressure = level(levels[number / 3 % 7]);
         live.run_id = (number / 11 % 3).to_string();
@@ -1592,11 +2384,34 @@ fn a_machine_that_lies_has_three_alerts_at_most() {
                 let own = answer.alerts.iter().filter(|one| one.device == id);
                 own.cloned().collect()
             };
-            assert!(of(&answer, 1).len() <= 3);
+            assert!(of(&answer, 1).len() <= 4);
             let is_past = |one: &Alert| one.since_ms.is_none_or(|since| since <= answer.now_ms);
             assert!(answer.alerts.iter().all(is_past), "{second}");
             assert_eq!(of(&answer, 2), of(&expected, 2));
             assert_eq!(answer.devices[1], expected.devices[1]);
+        }
+    }
+
+    // Its servers are only down if its boot clock is right for 5 minutes. All other times are wrong, and each sample
+    // has other ports.
+    let mut hub = Hub::new(1);
+    for second in 100..=500 {
+        let ms = second * 1_000;
+        let number = second as usize;
+        let servers = (0..16).map(|place| {
+            let mut server = added(1 + (number % 3 * 16 + place) as u16, "no_answer", Some(0));
+            server["observed_at_unix_ms"] = json!([0, 1, MAX_WHOLE][(number + place) % 3]);
+            server
+        });
+        let servers = measured(&servers.collect::<Vec<_>>());
+        let mut live = with_servers(&mac_at(ms), &servers);
+        live.taken_at_unix_ms = clocks[number % 5];
+        hub.send(1, live);
+        let down = hub.down(ms);
+        assert_eq!(down.is_some(), second >= 400, "{second}");
+        if let Some((ports, since)) = down {
+            assert_eq!(ports.len(), 16);
+            assert!(since.is_some_and(|since| since <= ms as i64));
         }
     }
 }
@@ -1972,7 +2787,7 @@ fn a_machine_that_lies_harms_only_itself() {
 
 /// Everybody gets the answer again each second, so one stolen token must not make it long.
 #[test]
-fn one_machine_adds_64_kb_to_the_answer_at_most() {
+fn one_machine_adds_80_kb_to_the_answer_at_most() {
     let size = |machine: &[&Snapshot]| {
         let mut hub = Hub::new(2);
         hub.send(2, mac_at(101_000));
@@ -2063,9 +2878,24 @@ fn one_machine_adds_64_kb_to_the_answer_at_most() {
                 "window_start_unix_ms": 0, "observed_at_unix_ms": START / 2,
                 "by_cpu": by_cpu, "by_memory": by_memory});
 
+            // The names are 128 bytes long, and each one is new.
+            let model = |number: usize| {
+                let name = format!("{number:04}{}", letter.repeat(500));
+                json!({"name": name, "memory_bytes": MAX_WHOLE, "context": MAX_WHOLE})
+            };
+            let server = |number: usize| {
+                let word = |letter: &str| format!("{number:02}{}", letter.repeat(30));
+                let (first, last) = (number * 2, number * 2 + 2);
+                json!({"kind": word("k"), "port": 65_000 + number, "state": "no_answer", "is_added": true,
+                    "version": letter.repeat(64), "on_disk": u32::MAX, "observed_at_unix_ms": START + 60_000,
+                    "models": (first..last).map(model).collect::<Json>()})
+            };
+            let servers: Vec<_> = (0..16).map(server).collect();
+
             let mut first = read(live).unwrap();
             first.programs =
                 change_list(&mac_with_programs(0), |list| *list = programs.clone()).programs;
+            first.servers = with_servers(&mac_at(0), &measured(&servers)).servers;
             // The hub keeps for a while what the next sample does not have.
             let mut next = first.clone();
             (next.seq, next.boot_ms) = (102_000, BOOT + 102_000);
@@ -2077,7 +2907,7 @@ fn one_machine_adds_64_kb_to_the_answer_at_most() {
         }
     }
     println!("{most} bytes for one machine");
-    assert!(most <= 64 * 1024, "{most}");
+    assert!(most <= 80 * 1024, "{most}");
 }
 
 /// No honest machine loses something by these limits.
@@ -2111,11 +2941,30 @@ fn a_pc_with_16_gpus_shows_everything() {
     live["programs"] = json!({"status": "measured", "source": "windows_process_list",
         "scope": "machine", "window_start_unix_ms": START, "observed_at_unix_ms": START + 5_000,
         "by_cpu": rows(0..5), "by_memory": rows(5..10)});
+    let server = |number: u64| {
+        let model = |number: u64| {
+            json!({"name": format!("example-model-{number}-with-a-long-name:70b-instruct-q4_K_M"),
+                "memory_bytes": MAX_WHOLE, "context": 131_072})
+        };
+        json!({"kind": "llama_cpp", "port": 11_434 + number, "state": "up", "is_added": true,
+            "version": "0.41.0-rc1", "on_disk": 1_000, "observed_at_unix_ms": START + 90_000,
+            "models": [model(2 * number), model(2 * number + 1)]})
+    };
+    let servers: Vec<_> = (0..5).map(server).collect();
+    live["servers"] = measured(&servers);
     let mut hub = Hub::new(1);
     hub.send(1, Snapshot::read(live.to_string().as_bytes()).unwrap());
     let pc = hub.device(1, at(100_000));
     let programs = pc.programs.as_ref().unwrap();
     assert_eq!((programs.by_cpu.len(), programs.by_memory.len()), (5, 5));
+    let shown = pc.servers.as_ref().unwrap();
+    for (own, sent) in shown.list.iter().zip(&servers) {
+        assert_eq!(
+            json!([own.kind, own.version, own.models]),
+            json!([sent["kind"], sent["version"], sent["models"]])
+        );
+    }
+    assert_eq!(shown.list.len(), 5);
     let all = Metrics::NAMES.len() + 16 * GpuMetrics::NAMES.len();
     assert_eq!((names(&pc).len(), pc.gpus.len()), (all, 16));
     for gpu in &pc.gpus {
@@ -2124,7 +2973,7 @@ fn a_pc_with_16_gpus_shows_everything() {
     }
     // Half of the room is still free.
     let size = serde_json::to_string(&pc).unwrap().len();
-    assert!(size < 32 * 1024, "{size}");
+    assert!(size < 40 * 1024, "{size}");
 }
 
 #[test]
@@ -2295,10 +3144,16 @@ fn the_watts_of_a_machine_never_count_twice() {
 #[test]
 fn the_sums_are_those_of_the_machines_that_are_on() {
     let mut hub = Hub::new(3);
-    let empty = hub.0.devices(at(100_000)).totals;
+    let mut empty = json!(hub.0.devices(at(100_000)).totals);
+    // The sum of the model servers says itself that nobody has a list.
+    let servers = json!({"machines": 0, "sum": empty_sum()});
+    assert_eq!(
+        empty.as_object_mut().unwrap().remove("servers"),
+        Some(servers)
+    );
     let all =
         |totals: &Json| -> Vec<Json> { totals.as_object().unwrap().values().cloned().collect() };
-    assert_eq!(all(&json!(empty)), vec![Json::Null; 7]);
+    assert_eq!(all(&empty), vec![Json::Null; 7]);
 
     // One Mac with 18.5 W, 12 cores and 48 GB of memory.
     hub.send(2, mac_at(100_000));
@@ -2749,9 +3604,9 @@ fn only_paired_machines_are_in_the_list() {
     assert_eq!(hub.device(1, at(100_000)).last_seen_ms, None);
 }
 
-/// The answer for a Mac that is hot and short of memory, a PC with a card and a warm processor that sends no
-/// list of programs, a laptop that went off, and a machine in a pause. Everybody who reads the hub can test
-/// with this file.
+/// The answer for a Mac that is hot and short of memory and has two loaded models, a PC with a card and a warm
+/// processor that sends no list of programs and has no model loaded, a laptop that went off, and a machine in a
+/// pause. Everybody who reads the hub can test with this file.
 #[test]
 fn the_frozen_answer_is_exactly_what_the_hub_says() {
     let mut hub = Hub(Fleet::new(at(0)));
@@ -2767,16 +3622,26 @@ fn the_frozen_answer_is_exactly_what_the_hub_says() {
     });
     hub.0.look(at(0), known.into());
     hub.send(3, mac_with_programs(6_800_000));
-    // It was hot already when the hub started, and its memory became tight later.
+    // It was hot already when the hub started, and its memory became tight later. Nobody answers on the port that
+    // somebody has added.
     for (ms, pressure) in [(9_950_000, 1), (9_960_000, 2), (9_999_400, 1)] {
-        let mut live = mac_with_programs(ms);
+        let names = ["example-chat:8b", "example-small:3b"];
+        let mut ollama = server(11434, "up", Some(ms - 3_800), &names);
+        ollama["version"] = json!("0.40.26");
+        ollama["models"][0]["memory_bytes"] = json!(6_549_825_126_u64);
+        for model in ollama["models"].as_array_mut().unwrap() {
+            model["context"] = json!(32_768);
+        }
+        let servers = measured(&[ollama, unknown(8080, "no_answer")]);
+        let mut live = with_servers(&mac_with_programs(ms), &servers);
         let level = |value, source| Metric::measured(value, Unit::Level, source, START + ms);
         live.metrics.thermal_state = Some(level(2, Source::MACOS_PROCESS_INFO));
         live.metrics.memory_pressure = Some(level(pressure, Source::MACOS_SYSCTL));
         hub.send_late(1, live, ms + 10, ms + 10);
     }
     hub.send(2, pc_at(9_998_200));
-    let mut newest = pc_without_programs(9_999_200);
+    let empty = measured(&[server(11434, "up", Some(9_996_600), &[])]);
+    let mut newest = with_servers(&pc_without_programs(9_999_200), &empty);
     // The card gives no watts this time.
     newest.gpus[0].metrics.board_power = unavailable(Unit::Watts, Source::WINDOWS_NVML, 9_999_200);
     let usage = Metric::measured(
@@ -2804,9 +3669,9 @@ fn the_frozen_answer_is_exactly_what_the_hub_says() {
     assert_frozen(hub.0.devices(at(10_000_000)), FROZEN);
 }
 
-/// The answer for a PC without a graphics card and without watts, a machine that has just been paired and sent
-/// nothing yet, a laptop whose agent needs an update, and a desktop that is silent for 22 seconds. No price
-/// counts today.
+/// The answer for a PC without a graphics card and without watts whose model servers do not say what they do now, a
+/// machine that has just been paired and sent nothing yet, a laptop whose agent needs an update, and a desktop that
+/// is silent for 22 seconds, as its model server was before. No price counts today.
 #[test]
 fn the_frozen_answer_with_the_hard_cases_is_exactly_what_the_hub_says() {
     let mut hub = Hub(Fleet::new(at(0)));
@@ -2821,11 +3686,18 @@ fn the_frozen_answer_with_the_hard_cases_is_exactly_what_the_hub_says() {
     hub.send(3, mac_with_programs(25_000));
     hub.0.other_version(3);
     hub.run(0, 77_000);
-    hub.send(4, pc_at(78_000));
+    let names = ["example-chat:8b"];
+    let silent = measured(&[server(11434, "no_answer", Some(70_000), &names)]);
+    hub.send(4, with_servers(&pc_at(78_000), &silent));
     hub.run(78_000, 94_000);
     hub.0.look(at(94_000), vec![desk, studio, laptop, rack]);
     hub.run(95_000, 100_000);
-    let mut plain = pc_at(99_400);
+    // Nobody knows any more what the second one has.
+    let both = measured(&[
+        server(11434, "loading", Some(90_000), &names),
+        added(8080, "bad_answer", Some(30_000)),
+    ]);
+    let mut plain = with_servers(&pc_at(99_400), &both);
     plain.gpus.clear();
     let time = START + 99_400;
     let none = Metric::measured(0, Unit::Count, Source::WINDOWS_D3DKMT, time);

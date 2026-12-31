@@ -150,7 +150,8 @@ fn ask(http: &mut dyn Http, path: &str) -> Result<Vec<u8>, Failure> {
 
 /// Whether this version measures how much memory a model takes. For many models in the format GGUF it is only an
 /// estimate before 0.30, and from 0.30 to 0.40 most of the memory is missing. For MLX models that make images it is a
-/// fixed number before 0.33. 0.0.0 is a build without a number.
+/// fixed number before 0.33. 0.0.0 is a build without a number. `more_from` in `crates/hub/src/fleet/servers.rs` has
+/// the number 0.41 too.
 fn measures(version: &str, is_mlx: bool) -> bool {
     let mut parts = version.split('.').map(str::parse::<u32>);
     let (Some(Ok(major)), Some(Ok(minor))) = (parts.next(), parts.next()) else {

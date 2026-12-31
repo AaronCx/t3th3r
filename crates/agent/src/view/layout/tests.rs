@@ -788,7 +788,7 @@ fn the_head_says_what_is_wrong_in_each_window() {
                 _ => format!("Rack {index}"),
             });
             let machines: Vec<_> = names.map(|name| named(studio(), &name)).collect();
-            for kind in ["memory_pressure", "heat", "offline", "stale"] {
+            for kind in ["memory_pressure", "heat", "offline", "stale", "server_down"] {
                 let alerts: Vec<_> = (0..number).map(|place| (kind, place, 849)).collect();
                 let all = fleet(&machines, &alerts);
                 // At least the beginning of the name.

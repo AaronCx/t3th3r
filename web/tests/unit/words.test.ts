@@ -72,6 +72,7 @@ test('the name stands between the words of an alert', () => {
   assert.equal(text('heat'), 'NAME is hot');
   assert.equal(text('memory_pressure'), 'Memory tight on NAME');
   assert.equal(text('stale'), 'NAME does not answer');
+  assert.equal(text('server_down'), 'Models down on NAME');
 });
 
 test('the chip of the connection', () => {
@@ -103,7 +104,8 @@ const WHERE = 'On the computer with the hub, run this command. It prints a code 
 test('what the pairing page says before an answer and without one', () => {
   says(QUESTION, 'Pair this browser with the hub?',
     'It can then read the names, the hardware, the newest readings and the last 7 days of all your machines, '
-    + 'the names of the programs that use the most there, and your price of electricity.',
+    + 'the names of the programs that use the most there and of the models that are loaded there, '
+    + 'and your price of electricity.',
     'It cannot change anything.',
     'The browser keeps a cookie for 400 days. It counts only for this address. '
     + 'To take it away: t3th3r hub revoke NAME.');

@@ -25,7 +25,8 @@ const BUTTON = 'Pair this browser';
 const ASKING = 'Asking the hub…';
 const question = (button: string) => 'Pair this browser with the hub? '
   + 'It can then read the names, the hardware, the newest readings and the last 7 days of all your machines, '
-  + 'the names of the programs that use the most there, and your price of electricity. It cannot change anything. '
+  + 'the names of the programs that use the most there and of the models that are loaded there, '
+  + 'and your price of electricity. It cannot change anything. '
   + `${button} The browser keeps a cookie for 400 days. It counts only for this address. `
   + 'To take it away: t3th3r hub revoke NAME.';
 const QUESTION = question(BUTTON);

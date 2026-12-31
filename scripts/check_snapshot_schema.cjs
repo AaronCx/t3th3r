@@ -233,6 +233,16 @@ const mistakes = [
   ["a program without a name", (d) => { delete d.devices[0].programs.by_cpu[0].name; }],
   ["a text as the memory of a program", (d) => { d.devices[0].programs.by_cpu[0].memory_bytes = "1"; }],
   ["six programs", (d) => { d.devices[0].programs.by_cpu = Array(6).fill(d.devices[0].programs.by_cpu[0]); }],
+  ["a machine without model servers", (d) => { delete d.devices[2].servers; }],
+  ["sums without the model servers", (d) => { delete d.totals.servers; }],
+  ["the sum of the model servers as null", (d) => { d.totals.servers = null; }],
+  ["model servers without their sum", (d) => { delete d.devices[0].servers.sum; }],
+  ["17 model servers", (d) => { d.devices[0].servers.list = Array(17).fill(d.devices[0].servers.list[0]); }],
+  ["a model server without models", (d) => { delete d.devices[0].servers.list[0].models; }],
+  ["33 models", (d) => { d.devices[0].servers.list[0].models = Array(33).fill(d.devices[0].servers.list[0].models[0]); }],
+  ["the version of a model server as null", (d) => { d.devices[0].servers.list[0].version = null; }],
+  ["a model with its path", (d) => { d.devices[0].servers.list[0].models[0].path = "/Example"; }],
+  ["the port of an alert as a text", (d) => { d.alerts[0].ports = ["8080"]; }],
 ];
 const mistakesOfHistory = [
   ["a field that is not in the file", (h) => { h.future = 1; }],
