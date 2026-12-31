@@ -3,7 +3,8 @@ use std::io::{self, Write};
 use std::net::SocketAddrV4;
 use std::process::ExitCode;
 use std::time::Instant;
-use t3th3r_proto::v2::{Collector, schema};
+use t3th3r_adapters::{InferenceAdapter, ollama::Ollama};
+use t3th3r_proto::v2::{Collector, Servers, schema};
 
 #[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
 mod background;
@@ -13,9 +14,10 @@ mod sampling;
 mod servers;
 #[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
 mod view;
+mod visit;
 
 const MAX_SAMPLES: u16 = 3600;
-const USAGE: &str = "Usage: t3th3r agent --once --json [--programs]
+const USAGE: &str = "Usage: t3th3r agent --once --json [--programs] [--servers]
        t3th3r agent --count N --json [--programs]  (1 to 3600 samples)
        t3th3r agent run
        t3th3r agent install
@@ -66,15 +68,34 @@ fn digits(word: &OsString) -> Option<u16> {
     digits.parse().ok()
 }
 
-/// Takes `--programs` out of the options and says whether it was there. A second one stays, and then it is an
-/// unknown option.
-fn take_programs(options: &[OsString]) -> (Vec<OsString>, bool) {
+/// What can follow `agent` for samples in the foreground.
+#[derive(Debug, PartialEq)]
+struct SampleOptions {
+    count: u16,
+    programs: bool,
+    servers: bool,
+}
+
+fn sample_options(options: &[OsString]) -> Option<SampleOptions> {
     let mut options = options.to_vec();
-    let place = options.iter().position(|option| option == "--programs");
-    if let Some(place) = place {
-        options.remove(place);
+    let programs = take_flag(&mut options, "--programs");
+    let servers = take_flag(&mut options, "--servers");
+    let count = sample_count(&options)?;
+    // Nobody asks the servers again during a series.
+    if servers && !options.iter().any(|option| option == "--once") {
+        return None;
     }
-    (options, place.is_some())
+    Some(SampleOptions {
+        count,
+        programs,
+        servers,
+    })
+}
+
+/// Takes this option out and says whether it was there. A second one stays, and then it is an unknown option.
+fn take_flag(options: &mut Vec<OsString>, flag: &str) -> bool {
+    let place = options.iter().position(|option| option == flag);
+    place.map(|place| options.remove(place)).is_some()
 }
 
 /// What can follow `agent servers`: nothing, or a port.
@@ -235,16 +256,24 @@ fn write_json(mut out: impl Write, value: &impl serde::Serialize) -> Result<(), 
         .map_err(|_| NO_OUTPUT)
 }
 
-/// Writes one line for each sample. `programs` says whether each one gets the list of the programs.
+/// Writes one line for each sample. `programs` says whether each one gets the list of the programs. `seen` is what
+/// the model servers have said, or None if nobody asked them.
 fn print_samples(
+    mut out: impl Write,
     collector: &mut impl Collector,
     count: u16,
     programs: bool,
+    seen: Option<Vec<visit::Seen>>,
     ready: impl FnOnce(),
 ) -> Result<(), &'static str> {
-    let mut out = io::stdout().lock();
     let print = |event: sampling::Event| match event {
-        sampling::Event::Sample(snapshot) => write_json(&mut out, &snapshot),
+        sampling::Event::Sample(mut snapshot) => {
+            if let Some(seen) = &seen {
+                let now = (snapshot.taken_at_unix_ms, snapshot.boot_ms);
+                snapshot.servers = Some(Servers::of(seen.iter().map(|one| one.at(now.0, now.1))));
+            }
+            write_json(&mut out, &snapshot)
+        }
         _ => Ok(()),
     };
     let numbers = 1..=count.into();
@@ -311,7 +340,7 @@ fn main() -> ExitCode {
                 return usage_error();
             }
             let mut collector = NativeCollector::default();
-            print_samples(&mut collector, 1, false, || {
+            print_samples(io::stdout().lock(), &mut collector, 1, false, None, || {
                 let timeout = std::time::Duration::from_secs(60);
                 if wait_for_mark(io::stdin(), io::stderr(), timeout).is_err() {
                     std::process::exit(1);
@@ -365,8 +394,12 @@ fn main() -> ExitCode {
             written
         }
         [mode, options @ ..] if mode == "agent" => {
-            let (options, programs) = take_programs(options);
-            let Some(count) = sample_count(&options) else {
+            let Some(SampleOptions {
+                count,
+                programs,
+                servers,
+            }) = sample_options(options)
+            else {
                 return usage_error();
             };
             #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
@@ -375,7 +408,13 @@ fn main() -> ExitCode {
                 let mut collector = NativeCollector::default();
                 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
                 let mut collector = NativeCollector;
-                print_samples(&mut collector, count, programs, || ())
+                // First, so that a server that hangs holds up no reading.
+                let seen = servers.then(|| {
+                    let ports = Ollama.ports().iter().map(|port| (*port, &Ollama as _));
+                    visit::once(&visit::Native(&collector), ports)
+                });
+                let out = io::stdout().lock();
+                print_samples(out, &mut collector, count, programs, seen, || ())
             }
             #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
             {
@@ -546,13 +585,19 @@ mod tests {
     }
 
     #[test]
-    fn the_programs_can_stand_once_at_any_place() {
+    fn the_programs_and_the_servers_can_stand_once_at_any_place() {
         let parse = |words: &str| {
             let words: Vec<_> = words.split(' ').map(OsString::from).collect();
-            let (options, programs) = take_programs(&words);
-            sample_count(&options).map(|count| (count, programs))
+            sample_options(&words)
         };
-        assert_eq!(parse("--once --json"), Some((1, false)));
+        let of = |count, programs, servers| {
+            Some(SampleOptions {
+                count,
+                programs,
+                servers,
+            })
+        };
+        assert_eq!(parse("--once --json"), of(1, false, false));
         for (words, count) in [
             ("--programs --once --json", 1),
             ("--json --programs --once", 1),
@@ -561,9 +606,33 @@ mod tests {
             ("--count --programs 7 --json", 7),
             ("--json --count 7 --programs", 7),
         ] {
-            assert_eq!(parse(words), Some((count, true)), "{words}");
+            assert_eq!(parse(words), of(count, true, false), "{words}");
+        }
+        for words in [
+            "--servers --once --json",
+            "--once --servers --json",
+            "--json --once --servers",
+        ] {
+            assert_eq!(parse(words), of(1, false, true), "{words}");
+            let both = words.replace("--servers", "--servers --programs");
+            assert_eq!(parse(&both), of(1, true, true), "{both}");
+            let both = format!("--programs {words}");
+            assert_eq!(parse(&both), of(1, true, true), "{both}");
         }
         for invalid in [
+            "--servers",
+            "--servers --json",
+            "--servers --once",
+            "--servers --once --json --servers",
+            "--servers --programs --once --json --servers",
+            "--server --once --json",
+            // It would ask the servers only once for all samples.
+            "--servers --count 1 --json",
+            "--count 1 --json --servers",
+            "--count --servers 7 --json",
+            "--programs --count 7 --servers --json",
+            "--once --count 1 --json --servers",
+            "run --servers",
             "--programs",
             "--programs --json",
             "--programs --once",

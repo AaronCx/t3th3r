@@ -23,6 +23,7 @@ fn sample(collector: &mut WindowsCollector, seq: u64) -> Snapshot {
         metrics: collected.metrics,
         gpus: collected.gpus,
         programs: None,
+        servers: None,
     }
 }
 

@@ -1,0 +1,84 @@
+[
+  {
+    "version": 2,
+    "agent_version": "0.1.0",
+    "platform": "macos",
+    "run_id": "00000000000000000000000000000001",
+    "seq": 7,
+    "taken_at_unix_ms": 1700000000000,
+    "boot_ms": 90000000,
+    "awake_ms": 80000000,
+    "device": {
+      "os_version": null,
+      "model": null,
+      "cpu_name": null,
+      "form_factor": null
+    },
+    "metrics": {},
+    "gpus": [],
+    "servers": {
+      "status": "measured",
+      "list": [
+        {
+          "kind": "ollama",
+          "port": 11434,
+          "state": "up",
+          "version": "0.41.0",
+          "on_disk": 7,
+          "observed_at_unix_ms": 1699999996000,
+          "models": [
+            {
+              "name": "example-chat:8b",
+              "memory_bytes": 6549825126,
+              "context": 40960
+            },
+            {
+              "name": "example-small:3b",
+              "context": 4096
+            },
+            {
+              "name": "Beispiel für \"Töne\""
+            }
+          ]
+        },
+        {
+          "kind": "ollama",
+          "port": 11500,
+          "state": "loading",
+          "version": "0.41.0",
+          "models": []
+        },
+        {
+          "kind": "ollama",
+          "port": 65535,
+          "state": "bad_answer",
+          "on_disk": 0,
+          "observed_at_unix_ms": 1699999000000,
+          "models": []
+        }
+      ]
+    }
+  },
+  {
+    "version": 2,
+    "agent_version": "0.1.0",
+    "platform": "windows",
+    "run_id": "00000000000000000000000000000002",
+    "seq": 7,
+    "taken_at_unix_ms": 1700000000000,
+    "boot_ms": 90000000,
+    "awake_ms": 80000000,
+    "device": {
+      "os_version": null,
+      "model": null,
+      "cpu_name": null,
+      "form_factor": null
+    },
+    "metrics": {},
+    "gpus": [],
+    "servers": {
+      "status": "unavailable",
+      "reason": "switched_off"
+    }
+  }
+]

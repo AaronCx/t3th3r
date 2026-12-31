@@ -2,7 +2,7 @@
 
 use super::{
     MAX_WHOLE, Moment, Reason, SampleWindow, Scope, Source, read_items, read_number,
-    read_short_object,
+    read_short_object, read_status,
 };
 use crate::api::Program;
 use serde::{Deserialize, Deserializer, Serialize};
@@ -53,11 +53,6 @@ pub(super) fn read<'de, D: Deserializer<'de>>(json: D) -> Result<Option<Programs
 
 fn read_list(json: &[u8]) -> Option<Programs> {
     #[derive(Deserialize)]
-    struct Header<'a> {
-        #[serde(borrow)]
-        status: &'a RawValue,
-    }
-    #[derive(Deserialize)]
     struct Measured {
         source: Source,
         scope: Scope,
@@ -77,9 +72,7 @@ fn read_list(json: &[u8]) -> Option<Programs> {
         attempted_at_unix_ms: u64,
         reason: Reason,
     }
-    // An enum with a tag would keep all other fields in memory first.
-    let header: Header = read_short_object(json).ok()?;
-    match header.status.get() {
+    match read_status(json)? {
         r#""measured""# => {
             let list: Measured = read_short_object(json).ok()?;
             Some(Programs::Measured {

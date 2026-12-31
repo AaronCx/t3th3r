@@ -19,6 +19,7 @@ use utoipa::{PartialSchema, ToSchema};
 mod ingest;
 mod programs;
 mod sampling;
+mod servers;
 mod table;
 
 pub use ingest::{Agg, Bucket, Ingest, PairRequest, Paired, Problem, Status, Stored};
@@ -26,6 +27,7 @@ pub use programs::{
     MAX_PROGRAMS, Pass, Process, ProgramList, Programs, checked, clean_name, is_hidden,
 };
 pub use sampling::{Clocks, Collected, Collector, Held, Moment, Previous, SampleWindow};
+pub use servers::{LoadedModel, MAX_MODELS, MAX_SERVERS, Server, Servers, clean_model};
 pub use table::{Entry, GpuMetrics, MAX_WHOLE, Metrics, Reading, WITHOUT_HISTORY, violations};
 
 pub const VERSION: u32 = 2;
@@ -67,6 +69,14 @@ pub struct Snapshot {
     )]
     #[schema(nullable = false)]
     pub programs: Option<Programs>,
+    /// The model servers on this machine. The field is absent if the agent did not look for them.
+    #[serde(
+        default,
+        deserialize_with = "servers::read",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schema(nullable = false)]
+    pub servers: Option<Servers>,
 }
 
 /// Stops at the first GPU above the limit, so that a snapshot cannot fill the memory of a reader.
@@ -233,6 +243,33 @@ open_text! {
     Scope {
         ACCOUNT = "account",
         MACHINE = "machine",
+    }
+}
+
+open_text! {
+    /// The kind of a model server: `ollama`. New ones can appear within format 2. Each has 1 to 32 characters
+    /// from `a-z`, `0-9` and `_`.
+    ServerKind {
+        OLLAMA = "ollama",
+    }
+}
+
+open_text! {
+    /// How a model server answers:
+    ///
+    /// - `up`: the last question for the loaded models got its answer.
+    /// - `loading`: that answer does not come, but the server still says who it is. Most likely it is loading
+    ///   a model, or busy with one.
+    /// - `no_answer`: no connection, no answer in time, or an answer that broke off.
+    /// - `bad_answer`: it answers, but with an error, or in a way that this agent cannot read.
+    ///
+    /// New ones can appear within format 2, with the same characters as a kind. A reader that does not know one
+    /// takes it as "the server is there, and nobody knows more". The models of that server still count.
+    ServerState {
+        UP = "up",
+        LOADING = "loading",
+        NO_ANSWER = "no_answer",
+        BAD_ANSWER = "bad_answer",
     }
 }
 
@@ -447,6 +484,18 @@ fn read_number<'de, D: Deserializer<'de>, T: Deserialize<'de>>(json: D) -> Resul
         return Err(D::Error::custom("too long for a number"));
     }
     serde_json::from_str(number).map_err(D::Error::custom)
+}
+
+/// The field `status` of an object, as it stands in the JSON. An enum with a tag would keep all other fields in
+/// memory first.
+fn read_status(json: &[u8]) -> Option<&str> {
+    #[derive(Deserialize)]
+    struct Header<'a> {
+        #[serde(borrow)]
+        status: &'a RawValue,
+    }
+    let header: Header = read_short_object(json).ok()?;
+    Some(header.status.get())
 }
 
 /// Gives each item of a list to `take`, and keeps none. So a list with a million of them cannot fill the

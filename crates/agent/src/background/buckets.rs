@@ -251,6 +251,7 @@ pub mod tests {
                 },
                 gpus: Vec::new(),
                 programs: None,
+                servers: None,
             })
         }
 

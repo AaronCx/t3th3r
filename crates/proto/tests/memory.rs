@@ -135,6 +135,77 @@ fn a_hostile_body_needs_little_memory() {
     let text = with("gpus", &format!("[], \"programs\": {text}"));
     check("a text as the list", &text, Err(ReadError::Invalid), LITTLE);
 
+    // The same for the model servers.
+    let servers = |rows: &str| {
+        let list = format!(r#"{{"status": "measured", "list": {rows}}}"#);
+        with("gpus", &format!("[], \"servers\": {list}"))
+    };
+    let server = |port: usize, models: &str| {
+        format!(r#"{{"kind":"a","port":{port},"state":"b","models":{models}}}"#)
+    };
+    let many = |item: &str| list(item, 200_000).0;
+    let models = |item: &str| servers(&format!("[{}]", server(1, &many(item))));
+    let model = |name: &str| format!(r#"{{"name":"{name}"}}"#);
+    let long = |letter: &str| letter.repeat(200_000 / letter.len());
+    let every_port: Vec<_> = (1..4_000).map(|port| server(port, "[]")).collect();
+    let every_name: Vec<_> = (0..10_000).map(|name| model(&name.to_string())).collect();
+    let every_field = r#"[{"kind":"a","port":1,"state":"b","on_disk":1,"observed_at_unix_ms":1,
+        "models":[{"name":"a","memory_bytes":1,"context":1}]}]"#;
+    let text_instead = |field: &str| {
+        let old = format!("\"{field}\":");
+        assert!(every_field.contains(&old), "{field}");
+        let new = format!("{old}\"{}\",\"old\":", long("\u{7f}"));
+        servers(&every_field.replacen(&old, &new, 1))
+    };
+    for (what, body, limit) in [
+        (
+            "servers without names",
+            servers(&many(r#"["a",1,"b",[]]"#)),
+            LITTLE,
+        ),
+        (
+            "one server many times",
+            servers(&many(&server(1, "[]"))),
+            LITTLE,
+        ),
+        (
+            "a server on every port",
+            servers(&format!("[{}]", every_port.join(","))),
+            LITTLE,
+        ),
+        ("models without names", models(r#"["a"]"#), LITTLE),
+        ("one model many times", models(&model("a")), LITTLE),
+        (
+            "many models",
+            servers(&format!(
+                "[{}]",
+                server(1, &format!("[{}]", every_name.join(",")))
+            )),
+            LITTLE,
+        ),
+        ("a long name", models(&model(&long("a"))), 1_000_000),
+        (
+            "a long name in another form",
+            models(&model(&long("\\u0061"))),
+            1_000_000,
+        ),
+        ("a long kind", text_instead("kind"), 1_000_000),
+    ] {
+        check(what, &body, Ok((1, 0)), limit);
+    }
+    let fields = "port on_disk observed_at_unix_ms models memory_bytes context";
+    for field in fields.split_whitespace() {
+        check(field, &text_instead(field), Ok((1, 0)), LITTLE);
+    }
+    let long = "\u{7f}".repeat(BODY);
+    let long = with("gpus", &format!("[], \"servers\": \"{long}\""));
+    check(
+        "a text as the servers",
+        &long,
+        Err(ReadError::Invalid),
+        LITTLE,
+    );
+
     // The largest need of all.
     let deep = list(&format!("{}{}", "[".repeat(100), "]".repeat(100)), 260_000).0;
     let metrics = format!(r#"{{"cpu_usage": {{"status": "measured", "future": {deep}}}}}"#);

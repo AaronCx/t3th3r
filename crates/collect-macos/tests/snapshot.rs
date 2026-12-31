@@ -25,6 +25,7 @@ fn sample(collector: &mut MacosCollector, seq: u64) -> Snapshot {
         metrics: collected.metrics,
         gpus: collected.gpus,
         programs: None,
+        servers: None,
     }
 }
 

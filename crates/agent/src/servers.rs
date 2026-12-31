@@ -39,6 +39,7 @@ fn text(
         Err(failure) => {
             let problem = match failure {
                 Failure::Timeout => "it did not\nanswer within 2 seconds",
+                Failure::ServerError => "it answered\nwith an error",
                 _ => "its answer\nbroke off",
             };
             let text = format!("Port {port} has a program, but {problem}. Try again.");
@@ -114,6 +115,7 @@ fn not_known(server: &str, failure: Failure) -> String {
         Failure::NoAnswer | Failure::NoConnection => {
             format!("The answer of {server} broke off.\nTry again.")
         }
+        Failure::ServerError => format!("{server} answered with an error.\nTry again later."),
         Failure::NotAllowed | Failure::BadReply => {
             format!("This command cannot read the answer of\n{server}.")
         }
@@ -123,7 +125,7 @@ fn not_known(server: &str, failure: Failure) -> String {
 
 #[cfg(test)]
 #[path = "../../adapters/tests/table/mod.rs"]
-mod table;
+pub mod table;
 
 #[cfg(test)]
 mod tests {
@@ -291,6 +293,13 @@ Port 11434 has a program, but its answer
 broke off. Try again.",
                 1,
             );
+            check(
+                Table::ollama("0.40.26", NONE, NONE).with(path, 500, "private"),
+                "
+Port 11434 has a program, but it answered
+with an error. Try again.",
+                1,
+            );
         }
     }
 
@@ -303,12 +312,15 @@ Try again later.";
 Try again later.";
         let ended = "The answer of Ollama broke off.
 Try again.";
+        let error = "Ollama answered with an error.
+Try again later.";
         let strange = "This command cannot read the answer of
 Ollama.";
         for (failure, loaded, on_disk) in [
             (Failure::Timeout, busy, late),
             (Failure::NoAnswer, ended, ended),
             (Failure::NoConnection, ended, ended),
+            (Failure::ServerError, error, error),
             (Failure::BadReply, strange, strange),
         ] {
             let ollama = || Table::ollama("0.40.26", NONE, &stored(4, 0));
@@ -375,6 +387,7 @@ Ollama.";
             Failure::NoConnection,
             Failure::Timeout,
             Failure::NoAnswer,
+            Failure::ServerError,
             Failure::BadReply,
         ] {
             for path in ["/", PS, TAGS] {
