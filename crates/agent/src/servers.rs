@@ -1,38 +1,70 @@
 //! `agent servers`: one look at the model servers on this computer. It sends nothing to anybody else.
 
+use crate::background::ports;
 use crate::view::words::{count, size};
+use crate::visit;
 use t3th3r_adapters::http::Local;
 use t3th3r_adapters::ollama::Ollama;
 use t3th3r_adapters::{Failure, Http, InferenceAdapter, LoadedModel, NoSize};
 
-/// What it prints, and whether every question got its answer. Without a port it asks on the usual one.
+/// Which ports the command asks. Each time it needs other words for one without a server.
+#[derive(Clone, Copy, PartialEq)]
+enum Ports {
+    Named,
+    Usual,
+    Several,
+}
+
+/// What it prints, and whether every question got its answer. Without a port it asks the usual one, and then those
+/// that somebody added.
 pub fn look(port: Option<u16>) -> (String, bool) {
-    let usual = Ollama.ports()[0];
-    let mut http = Local::new(port.unwrap_or(usual), Ollama.allowed());
-    text(&Ollama, &mut http, port.unwrap_or(usual), port.is_none())
+    look_at(port, &ports::added(), |port| {
+        Local::new(port, Ollama.allowed())
+    })
+}
+
+fn look_at<H: Http>(port: Option<u16>, added: &[u16], open: impl Fn(u16) -> H) -> (String, bool) {
+    let ports: Vec<_> = match port {
+        Some(port) => vec![port],
+        None => visit::ports(added).iter().map(|port| port.number).collect(),
+    };
+    let which = match port {
+        Some(_) => Ports::Named,
+        None if ports.len() == 1 => Ports::Usual,
+        None => Ports::Several,
+    };
+    let said = ports
+        .iter()
+        .map(|port| text(&Ollama, &mut open(*port), *port, which));
+    let (texts, are_complete): (Vec<_>, Vec<_>) = said.unzip();
+    (texts.join("\n\n"), !are_complete.contains(&false))
 }
 
 fn text(
     server: &dyn InferenceAdapter,
     http: &mut dyn Http,
     port: u16,
-    is_usual: bool,
+    which: Ports,
 ) -> (String, bool) {
     let name = server.name();
+    let nobody = |why| match which {
+        Ports::Several => why,
+        Ports::Named | Ports::Usual => format!("No model server found.\n{why}"),
+    };
     let found = match server.discover(http) {
         Ok(Some(found)) => found,
         Ok(None) => {
-            let text = format!(
-                "No model server found.\nPort {port} has another program. It does not\nanswer like {name}."
-            );
-            return (text, true);
+            let text = format!("Port {port} has another program. It does not\nanswer like {name}.");
+            return (nobody(text), true);
         }
         Err(Failure::NoConnection) => {
-            let mut text =
-                format!("No model server found.\nNothing answers on port {port} ({name}).");
-            if is_usual {
+            let mut text = nobody(format!("Nothing answers on port {port} ({name})."));
+            if which == Ports::Usual {
                 text += &format!("\n\nIs {name} running? If it uses another port,\n");
                 text += "name it:\n  t3th3r agent servers PORT";
+                if cfg!(any(target_os = "macos", target_os = "windows")) {
+                    text += "\nOr keep the port on a list:\n  t3th3r agent servers add PORT";
+                }
             }
             return (text, true);
         }
@@ -156,7 +188,7 @@ mod tests {
 
     /// Compares the output for the usual port. `code` is the one with which the command ends.
     fn check(mut http: Table, expected: &str, code: i32) {
-        let (text, is_complete) = text(&Ollama, &mut http, 11434, true);
+        let (text, is_complete) = text(&Ollama, &mut http, 11434, Ports::Usual);
         assert_eq!(text, expected.trim_start_matches('\n'));
         assert_eq!(is_complete, code == 0, "{expected}");
         assert_narrow(&text);
@@ -225,7 +257,12 @@ reliably how much memory that model takes.
 On disk: 5 models",
             0,
         );
-        let (two, _) = text(&Ollama, &mut Table::ollama("0.40.26", TWO, NONE), 1, false);
+        let (two, _) = text(
+            &Ollama,
+            &mut Table::ollama("0.40.26", TWO, NONE),
+            1,
+            Ports::Named,
+        );
         assert_eq!(two.matches("Memory:  —").count(), 2);
         assert_eq!(two.matches("reliably").count(), 1);
         // A number that is only missing needs no other version.
@@ -246,8 +283,7 @@ On disk: none",
     #[test]
     fn a_port_without_a_model_server_is_a_complete_answer() {
         let ollama = || Table::ollama("0.40.26", NONE, NONE);
-        check(
-            ollama().failing("/", Failure::NoConnection),
+        let mut expected = String::from(
             "
 No model server found.
 Nothing answers on port 11434 (Ollama).
@@ -255,11 +291,15 @@ Nothing answers on port 11434 (Ollama).
 Is Ollama running? If it uses another port,
 name it:
   t3th3r agent servers PORT",
-            0,
         );
+        // Nobody can keep a list on Linux.
+        if cfg!(not(target_os = "linux")) {
+            expected += "\nOr keep the port on a list:\n  t3th3r agent servers add PORT";
+        }
+        check(ollama().failing("/", Failure::NoConnection), &expected, 0);
         let mut nobody = ollama().failing("/", Failure::NoConnection);
         assert_eq!(
-            text(&Ollama, &mut nobody, 65_535, false),
+            text(&Ollama, &mut nobody, 65_535, Ports::Named),
             (
                 "No model server found.\nNothing answers on port 65535 (Ollama).".into(),
                 true
@@ -357,12 +397,55 @@ Ollama.";
             (ollama().with("/api/version", 200, error), &all[..2]),
             (ollama().failing("/", Failure::NoConnection), &all[..1]),
         ] {
-            let (text, _) = text(&Ollama, &mut http, 11434, true);
+            let (text, _) = text(&Ollama, &mut http, 11434, Ports::Usual);
             assert_eq!(http.asked, asked, "{text}");
             for part in ["example", "private", "file"] {
                 assert!(!text.contains(part), "{text}");
             }
         }
+    }
+
+    /// Port 1 has a server, port 2 another program, port 3 hangs, and nobody is on the others.
+    fn open(port: u16) -> Table {
+        let ollama = Table::ollama("0.40.26", NONE, &stored(4, 0));
+        match port {
+            1 => ollama,
+            2 => ollama.with("/", 401, "private"),
+            3 => ollama.failing("/", Failure::Timeout),
+            _ => ollama.failing("/", Failure::NoConnection),
+        }
+    }
+
+    #[test]
+    fn each_added_port_comes_once_after_the_usual_one() {
+        let usual = "Nothing answers on port 11434 (Ollama).";
+        let good = "Ollama 0.40.26, port 1\n\nLoaded now: none\nOn disk: 4 models";
+        let other = "Port 2 has another program. It does not\nanswer like Ollama.";
+        let late = "Port 3 has a program, but it did not\nanswer within 2 seconds. Try again.";
+        let said = |added: &[u16]| look_at(None, added, open);
+        let all = |texts: &[&str]| texts.join("\n\n");
+        assert_eq!(said(&[1]), (all(&[usual, good]), true));
+        assert_eq!(said(&[2, 1]), (all(&[usual, other, good]), true));
+        let nobody = "Nothing answers on port 8080 (Ollama).";
+        assert_eq!(said(&[8_080, 11_434]), (all(&[usual, nobody]), true));
+        // One that did not say everything is enough for the exit code, at any place.
+        let expected = (all(&[usual, late, good]), false);
+        assert_eq!(said(&[3, 11_434, 1]), expected);
+        assert_narrow(&expected.0);
+
+        // With one port it is as without a list. Whoever names a port wants to hear only of that one.
+        let alone = |port, added: &[u16]| look_at(port, added, open).0;
+        assert_eq!(alone(None, &[11_434]), alone(None, &[]));
+        assert!(alone(None, &[]).contains("Is Ollama running?"));
+        assert_eq!(alone(Some(1), &[2, 3]), good);
+        assert_eq!(
+            alone(Some(11_434), &[1]),
+            format!("No model server found.\n{usual}")
+        );
+        assert_eq!(
+            alone(Some(2), &[1]),
+            format!("No model server found.\n{other}")
+        );
     }
 
     #[test]
@@ -371,7 +454,7 @@ Ollama.";
         let many = format!("{{\"models\":[{}]}}", vec![model; 1_000].join(","));
         let version = "0.41.0-rc1";
         let mut http = Table::ollama(version, &many, &stored(1_234, 1_234));
-        let (many, _) = text(&Ollama, &mut http, 65_535, true);
+        let (many, _) = text(&Ollama, &mut http, 65_535, Ports::Usual);
         for line in [
             "Ollama 0.41.0-rc1, port 65535",
             "Loaded now: 1,000 models",
@@ -392,7 +475,7 @@ Ollama.";
         ] {
             for path in ["/", PS, TAGS] {
                 let mut http = Table::ollama(version, NONE, NONE).failing(path, failure);
-                assert_narrow(&text(&Ollama, &mut http, 65_535, true).0);
+                assert_narrow(&text(&Ollama, &mut http, 65_535, Ports::Usual).0);
             }
         }
     }

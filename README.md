@@ -1,6 +1,6 @@
 # T3TH3R
 
-T3TH3R is an [MIT-licensed](LICENSE), local-first fleet monitor for people running models on their own machines. **The current build is a read-only Rust agent for one machine.** It prints hardware readings as JSON on macOS and Windows. It can also [run in the background](#run-it-in-the-background) all the time. If you [pair it with a hub](#pair-a-machine), it sends its readings there, and [the hub](#the-hub) stores the history of several machines. **On Apple Silicon and on 64-bit Windows it also sends [the names of the programs](#programs) that use the most,** unless you [stop that](#send-no-names-of-programs). [A paired browser](#pair-a-browser) shows [the newest readings of all machines, their last 5 minutes, their sums, the alerts and these programs](#the-page) live. **The rest of the dashboard is not there yet.** An agent without a hub uses no network, and no agent needs elevated privileges. [`agent servers`](#model-servers-on-this-computer) lists the models that Ollama has loaded, and asks only this computer.
+T3TH3R is an [MIT-licensed](LICENSE), local-first fleet monitor for people running models on their own machines. **The current build is a read-only Rust agent for one machine.** It prints hardware readings as JSON on macOS and Windows. It can also [run in the background](#run-it-in-the-background) all the time. If you [pair it with a hub](#pair-a-machine), it sends its readings there, and [the hub](#the-hub) stores the history of several machines. **It also sends the names of [the models that Ollama has loaded](#what-an-agent-sends) and, on Apple Silicon and on 64-bit Windows, of [the programs](#programs) that use the most,** unless you stop [the models](#send-no-names-of-models) or [the programs](#send-no-names-of-programs). [A paired browser](#pair-a-browser) shows [the newest readings of all machines, their last 5 minutes, their sums, the alerts and these programs](#the-page) live. **The rest of the dashboard is not there yet.** An agent without a hub uses no network, and no agent needs elevated privileges. [`agent servers`](#model-servers-on-this-computer) lists the models that Ollama has loaded, and asks only this computer.
 
 ![The page of the hub in a wide window: the sums of all machines at the top, a card with a graph for each of three machines, and below them the table of their programs beside the details of one.](docs/images/page.png)
 
@@ -26,7 +26,7 @@ Linux metrics, adapters for more model servers and for their speed, the rest of 
 The plan is one dashboard that shows every machine you own, the models each one is serving and how much of your AI subscriptions you have used. **Most of this is planned.** Only the readings in the table above, the background agent, a hub with [a first page](#the-page) and [a look at Ollama](#model-servers-on-this-computer) exist today.
 
 1. One install per machine, with no required setup on a local or Tailscale network. *Planned.*
-2. Support for any inference server through adapters. *Begun: `agent servers` lists the models of Ollama, and `--servers` puts them into a snapshot.*
+2. Support for any inference server through adapters. *Begun: `agent servers` lists the models of Ollama, and a paired agent sends them to its hub.*
 3. Apple Silicon and Windows as equals, with Linux close behind. *In progress on macOS and Windows. Linux is planned.*
 4. Local hardware and cloud subscription usage side by side, read only through methods the vendors document. *Planned.*
 5. A stable, versioned API that other tools can build on. *Planned.*
@@ -61,7 +61,7 @@ The first read only begins the windows, so the first output comes about one seco
 
 Sources that take long to open stay open for the whole run. If one fails in three samples in a row, the agent closes it and opens it again. It waits at least a minute between two openings, then twice as long each time, up to one hour. So a counter that is missing right after sign-in can still appear later. A read that only takes too long, because every processor is busy, does not count as a failure. Opening again needs much more computing than a read, so on a busy computer it could cost several samples.
 
-With `--once` and `--count` the agent stores and sends nothing. The background agent keeps [a small log](#the-log) without readings, and it sends snapshots only to [the hub that you paired it with](#what-an-agent-sends). **A snapshot names your hardware:** the model of the computer, the processor and the GPUs, the system version and, on Windows, the PCI address of each GPU. It has no computer name, account, serial number or network data. **What a paired agent sends also has [the names of up to ten programs](#programs) with their CPU usage and memory:** five by CPU and five by memory. It has no arguments, paths, window titles or names of documents. You can [stop these names](#send-no-names-of-programs). With `--once` and `--count` they are there only if you ask with `--programs`. **With `--servers` a snapshot also has the names of the loaded models,** and such a name can contain an account name or the address of a private registry. A paired agent does not send these. The `run_id` of a snapshot is random and new at every start. The clocks still show when the machine was last started, so outputs of the same machine can be matched. Readings and timestamps can still reveal patterns of activity. Keep any redirected output private.
+With `--once` and `--count` the agent stores and sends nothing. The background agent keeps [a small log](#the-log) without readings, and it sends snapshots only to [the hub that you paired it with](#what-an-agent-sends). **A snapshot names your hardware:** the model of the computer, the processor and the GPUs, the system version and, on Windows, the PCI address of each GPU. It has no computer name, account, serial number or network data. **What a paired agent sends also has [the names of up to ten programs](#programs) with their CPU usage and memory:** five by CPU and five by memory. It has no arguments, paths, window titles or names of documents. You can [stop these names](#send-no-names-of-programs). With `--once` and `--count` they are there only if you ask with `--programs`. **A paired agent also sends the names of the models that Ollama has loaded,** and such a name can contain an account name or the address of a private registry. You can [stop these too](#send-no-names-of-models). With `--once` they are there only if you ask with `--servers`. The `run_id` of a snapshot is random and new at every start. The clocks still show when the machine was last started, so outputs of the same machine can be matched. Readings and timestamps can still reveal patterns of activity. Keep any redirected output private.
 
 ## Model servers on this computer
 
@@ -91,21 +91,33 @@ On disk: 5 models
 - **`—` at the memory** means that this version of Ollama does not say it reliably. Most models are in the format GGUF, and they have a number only from version 0.41 on, which is a test version so far. Versions 0.30 to 0.40 can report far too little for them, and older ones only estimate it for many. Models in the format MLX have a number from version 0.33 on. `ollama ps` shows slightly other numbers, because it counts 1 GB as 1,000 MB, and T3TH3R as 1,024 MB.
 - **In the cloud** are models that Ollama lists but that run on other computers. The line is there only if you have some.
 - **Another port:** it looks on port 11434. If your Ollama uses another one, name it, for example `agent servers 11500`.
-- **For a script:** `agent --once --json --servers` puts what it finds [into a snapshot](#model-servers-in-a-snapshot), but only from port 11434.
+- **To keep another port on a list,** run `agent servers add 11500`, on macOS and Windows. [The background agent](#a-paired-agent-asks-by-itself) then asks it too, and so do `agent servers` without a port and `--once --servers`. They ask one port after the other, and one that hangs costs about 2 seconds. Up to 8 ports fit. `agent servers remove 11500` takes it away. Run both in the account of the agent, on a Mac without `sudo` and on Windows not as administrator. `add` and `remove` ask no server themselves.
+- **For a script:** `agent --once --json --servers` puts what it finds [into a snapshot](#model-servers-in-a-snapshot), from port 11434 and the ports on the list.
 
-**It only reads.** It asks four addresses with GET: `/`, `/api/version`, `/api/ps` and `/api/tags`. It loads no model and keeps none loaded. Up to version 0.32.3, Ollama can crash if it is asked for its loaded models at the very moment in which one is loaded or removed. That is rare, and `ollama ps` has the same risk. It connects only to this computer, first to `127.0.0.1` and, if nobody listens there, to `[::1]`. It uses no proxy, stores nothing and sends nothing to a hub. Ollama writes a line into its log for each question.
+**It only reads.** It asks four addresses with GET: `/`, `/api/version`, `/api/ps` and `/api/tags`. It loads no model and keeps none loaded. It connects only to this computer, first to `127.0.0.1` and, if nobody listens there, to `[::1]`. It uses no proxy, and the command sends nothing to a hub. Ollama writes a line into its log for each question.
 
-**What it cannot do yet:** it shows no speed, no running answers and no other servers. The background agent does not ask model servers, and the hub and its page do not show them. If a tunnel or a container brings the Ollama of another computer to this port, the command cannot tell.
+**What it cannot do yet:** it shows no speed, no running answers and no other servers. The hub and its page do not show model servers yet. If a tunnel or a container brings the Ollama of another computer to this port, the agent cannot tell.
 
-The exit code is 0 if the look was complete, also if it found no server. It is 1 if a program did not give all answers, and 2 for wrong arguments.
+The exit code is 0 if the look was complete, also if it found no server. It is 1 if a program did not give all answers or if the list of ports could not be changed, and 2 for wrong arguments.
 
-**It was checked only with invented answers,** in the shape of Ollama 0.24.0, 0.40.26 and the test version 0.41.0-rc1. No test asks a real Ollama. One test and the schema check look at port 11434, but only in CI, on computers without a model server.
+**It was checked only with invented answers,** in the shape of Ollama 0.24.0, 0.40.26 and the test version 0.41.0-rc1. No test asks a real Ollama. Two tests and the schema check look at port 11434, but only in CI, on computers without a model server.
+
+### A paired agent asks by itself
+
+**After you [pair the background agent with a hub](#pair-a-machine), it asks the model servers of its computer all the time,** so far only Ollama, on port 11434 and on the ports that you added. **An agent that is paired already begins with that by itself as soon as you update it to this build.** It sends [what they say](#what-an-agent-sends) to the hub, also the names of the loaded models. To prevent that, create the file [`agent.no-servers`](#send-no-names-of-models) before you pair or update. An agent without a hub, so without the file `agent.token`, asks nothing. If that file is there but broken, it asks and cannot send.
+
+- **It asks each Ollama for its loaded models every 10 seconds,** and every 5 minutes who it is and how many models are on the disk. Ollama writes a line into its log for each question, about 9,500 a day or 0.9 MB.
+- **It looks at a silent port once a minute,** so it finds an Ollama that starts later within about a minute. If another program answers there, it gets a small request every 10 minutes, and an Ollama that takes its place is found only then. One that gives no answer, or only an error from 500 on, gets one each minute.
+- **An Ollama that you close leaves the readings after about 10 minutes.** One on the list of ports stays there, marked as not answering.
+- **Never more than two questions a second** go out, to all ports together. A server that hangs holds up no reading.
+
+**Up to version 0.32.3 Ollama ends if it is asked for its loaded models at the very moment in which one is added to its list or removed from it.** All answers that it is writing are then lost. That is very rare, and each `ollama ps` has the same risk, but a paired agent asks 8,640 times a day. Ollama 0.32.4 and later do not have this fault. So update an older one first, or create `agent.no-servers`.
 
 ## Run it in the background
 
 `agent install` sets up the agent on a Mac or a Windows PC, so that it runs all the time. It starts when you sign in. If it ends, the system starts it again, within about 10 seconds on a Mac and within about a minute on Windows.
 
-The background agent takes one sample each second. After you [pair it with a hub](#pair-a-machine), it sends the samples there. The hub stores them and shows them on [its page](#the-page). Without a hub it holds only the newest sample, the sums of the last 10 seconds and the names and counters of [the running programs](#programs) in memory, writes no reading to the disk and sends nothing.
+The background agent takes one sample each second. After you [pair it with a hub](#pair-a-machine), it sends the samples there, and it also [asks the model servers of its computer](#a-paired-agent-asks-by-itself). The hub stores the samples and shows them on [its page](#the-page). Without a hub the agent holds only the newest sample, the sums of the last 10 seconds and the names and counters of [the running programs](#programs) in memory, writes no reading to the disk, asks no model server and sends nothing.
 
 ### Install and uninstall
 
@@ -120,7 +132,7 @@ On Windows the second line is `target\release\t3th3r.exe agent install`.
 
 - **Use a normal terminal.** The command refuses `sudo` on a Mac, and a terminal that runs as administrator on Windows.
 - On a Mac you must be signed in on the Mac itself, also if you install over SSH. macOS can show a notice about a new background item. If you switch that item off in **System Settings → General → Login Items & Extensions**, the agent does not run.
-- The command copies the program, so you can delete the source checkout afterwards. To update, build again and install again. That replaces the running agent.
+- The command copies the program, so you can delete the source checkout afterwards. To update, build again and install again. That replaces the running agent. **If it is paired and from a build that did not ask model servers, read [what it does from now on](#a-paired-agent-asks-by-itself) before you update.**
 - At the end it prints `Installed.` and the path of the log. It does so only after the new agent has run for 5 seconds without a break.
 - The system starts the agent with `agent run`. You can also run this in a terminal, but not with `sudo`. If another agent is running, it waits until that one ends.
 
@@ -150,6 +162,9 @@ If you no longer have the source checkout, run the installed program from the ta
 | `agent.lock` | An empty file that makes sure that only one agent takes samples. Do not delete it while an agent runs. |
 | `agent.node` | Only after pairing: a random ID, by which the hub knows this machine again. If you delete it, the hub takes the machine for a new one after the next pairing. |
 | `agent.no-programs` | Only if you create it: the agent then [sends no names of programs](#send-no-names-of-programs). |
+| `agent.no-servers` | Only if you create it: the agent then [asks no model servers and sends no names of models](#send-no-names-of-models). |
+| `agent.ports` | Only after `agent servers add`: [the ports that you added](#model-servers-on-this-computer), one in each line. |
+| `agent.ports.lock` | Only after `agent servers add` or `remove`: an empty file, so that two of these commands do not change the list at once. |
 | `agent.token` | Only after pairing: the address of the hub, the address that this machine had when it paired, and the token. **Keep it private.** On a Mac only your account can read it. |
 
 ### The log
@@ -158,7 +173,7 @@ The log has at most two files of 1 MB each: `agent.log` and the older `agent.old
 
 - **It holds:** when the agent started, its version, a random ID and its process number, pauses and errors. After the first minute and then every 10 minutes awake, a `timing` line says how regular the samples were, how long the computer slept, and which readings were missing how often and why.
 - **After pairing it also holds** lines that begin with `hub`: when the hub took something for the first time and again after a failure (`connected`), why it did not (`failed`, only after 10 seconds, and once for each reason until the hub answers or you pair again), and how many steps of 10 seconds were lost in a long outage (`dropped`) or refused by the hub (`rejected`). These two numbers can be a little too high, because a step can count although the hub has stored it. `waiting` is the number of steps that the hub does not have yet.
-- **It does not hold:** readings, names of programs, hardware or people, paths, addresses, codes or tokens.
+- **It does not hold:** readings, names of programs, models, hardware or people, paths, addresses, codes or tokens.
 - **It can still show when the computer was in use.** Keep that in mind before you share it.
 
 ### Pause
@@ -179,7 +194,7 @@ Remove-Item "$env:LOCALAPPDATA\T3TH3R\agent.pause"
 
 The first line of each pair begins the pause, and the second ends it. The log then says `paused` and `resumed`. After a pause of more than 10 seconds the first sample has no rates. `--once` and `--count` ignore this file.
 
-**A paired agent sends one message each second also in a pause,** with its last snapshot from before the pause, but without the names of programs, and with the word that it is paused. It reads nothing new for that. So the hub shows the machine as `paused` and not as offline. The last step before the pause goes out with these messages too, and so do steps that still wait because the hub was away. The machine is `online` again with its first new sample. In a pause before its first sample the agent sends nothing. So if you restart it in a pause, the hub shows the machine as offline until the pause ends.
+**A paired agent sends one message each second also in a pause,** with its last snapshot from before the pause, but without the names of programs and without the model servers, and with the word that it is paused. It reads nothing new for that and asks no model server. So the hub shows the machine as `paused` and not as offline. The last step before the pause goes out with these messages too, and so do steps that still wait because the hub was away. The machine is `online` again with its first new sample. In a pause before its first sample the agent sends nothing. So if you restart it in a pause, the hub shows the machine as offline until the pause ends.
 
 ### Send no names of programs
 
@@ -200,6 +215,26 @@ Remove-Item "$env:LOCALAPPDATA\T3TH3R\agent.no-programs"
 The first line of each pair stops the names with the next sample. After the second one they are back within about two samples. Neither needs a restart. While the file is there, the agent does not read the list of processes or the name of any program, and the hub gets only the reason `switched_off`. On Windows the GPU usage still comes from counters that have a row for each process that uses a GPU, with its number but without its name. The agent only adds up what these rows say about the GPU. If the agent cannot find out whether the file is there, it sends no names either. `agent uninstall` leaves the file, so it also counts after a new install. `--once` and `--count` ignore it.
 
 **To send no name at all, create the file before you pair the machine.** The data folder is there after [`agent install`](#install-and-uninstall), and an agent that is not paired sends nothing. If the machine is already paired and its agent is from a build that sent no names, create the file before you update it. Otherwise it begins to send them after the update, and browsers that you paired before see them too.
+
+### Send no names of models
+
+A paired agent [asks the model servers on its computer by itself](#a-paired-agent-asks-by-itself), so far only Ollama, and sends [what they say](#what-an-agent-sends) with its readings, also the names of the loaded models. **The name of a model can say what you work on, and it can contain an account name or the address of a private registry.** A port belongs to the whole computer, so this can also be the Ollama of another account, with the models that other people load. The hub of this build does not show or store these names yet. A later hub shows them to every paired browser, and then nothing has to change on this machine. If a machine should not ask and not send anything about models, create an empty file with the name `agent.no-servers` in its data folder. It counts only in the data folder of the account that runs the agent, so other people on the computer cannot stop the names this way. On a Mac:
+
+```sh
+touch ~/Library/"Application Support"/T3TH3R/agent.no-servers
+rm ~/Library/"Application Support"/T3TH3R/agent.no-servers
+```
+
+On Windows run these commands in that account, in a normal PowerShell window and not as administrator:
+
+```powershell
+New-Item "$env:LOCALAPPDATA\T3TH3R\agent.no-servers"
+Remove-Item "$env:LOCALAPPDATA\T3TH3R\agent.no-servers"
+```
+
+The first line of each pair stops it with the next sample. At most one question that is already on its way still gets its answer. After the second one the list is back after about three seconds, or after up to 20 if several other ports hang. Neither needs a restart. While the file is there, the agent opens no connection to a model server, and the hub gets only the reason `switched_off`. If the agent cannot find out whether the file is there, it asks nothing either. `agent uninstall` leaves the file, so it also counts after a new install. `agent servers` and `--once` ignore it.
+
+**To send no name at all, create the file before you pair the machine, or before you update an agent that is already paired.** Otherwise it asks and sends within seconds. The data folder is there after [`agent install`](#install-and-uninstall), and an agent that is not paired asks and sends nothing.
 
 ### Limits
 
@@ -256,7 +291,7 @@ To see that the hub runs, open `http://127.0.0.1:7433` on the same computer. If 
 
 Both computers need this program. If they are not the same computer, both also need Tailscale, signed in to the same network. Use normal terminals, without `sudo`. In all commands here `t3th3r` stands for the program that you built, for example `target/release/t3th3r`.
 
-**A paired agent on Apple Silicon or on 64-bit Windows also sends the names of programs,** and every paired browser sees them. If it should never send one, [stop them](#send-no-names-of-programs) before step 3.
+**A paired agent on Apple Silicon or on 64-bit Windows also sends the names of programs,** and every paired browser sees them. **Every paired agent also asks the Ollama of its computer all the time and sends the names of the loaded models.** No browser sees these yet, but a later hub shows them. If a machine should never send one, stop [the programs](#send-no-names-of-programs) or [the models](#send-no-names-of-models) before step 3. If its Ollama is older than version 0.32.4, first read [what can happen to it](#a-paired-agent-asks-by-itself).
 
 1. On the computer that keeps the history, start the hub with `t3th3r hub install` on a Mac or with `t3th3r hub run` on Windows.
 2. On the same computer, run `t3th3r hub pair`. It prints a code and the complete command for the next step:
@@ -367,7 +402,7 @@ Below the cards is a table of [the programs](#programs) that use the most CPU or
 
 #### What the page does not have yet
 
-**This is the first part of the dashboard.** Graphs of hours and days are still missing, and so are the other views behind `Fleet Monitor`. "Active streams", "Decode" and "Models loaded" need adapters for your model servers, which come later. Until then they are dashes.
+**This is the first part of the dashboard.** Graphs of hours and days are still missing, and so are the other views behind `Fleet Monitor`. "Active streams", "Decode" and "Models loaded" are dashes until the hub can use what your model servers say. A paired agent already sends the models that Ollama has loaded.
 
 #### Read the newest state
 
@@ -590,10 +625,11 @@ tmux shows only the last line of a call, so `--line 2` does not help here. If si
 
 ### What an agent sends
 
-**A paired agent sends only to the hub that it was paired with.** It uses no other server, no proxy and follows no redirect.
+**A paired agent sends only to the hub that it was paired with.** It sends nothing to any other server, uses no proxy and follows no redirect. On its own computer it also [asks the model servers](#a-paired-agent-asks-by-itself).
 
-- **Each second:** the newest snapshot, with all the fields under [Read a snapshot](#read-a-snapshot), also [the names of programs](#programs) unless you [stop them](#send-no-names-of-programs). In a test on a Mac this was a little over 4 KB each time, with about 0.7 KB for the programs, so about 0.4 GB in a day. [In a pause](#pause) it is the last snapshot again and again, without the programs.
-- **Every 10 seconds:** a step with the number, the sum, the lowest and the highest value of each reading, and when the samples were taken, how long the computer slept and how long the agent was paused. The hub stores these steps in its database. Of the snapshots it keeps the newest one and the values of the last 5 minutes, only in memory. The hardware in it also goes into the database, so that the hub still knows it after a restart: the model, the processor and the GPUs with their PCI addresses, the memory, the system version and the version of the agent. **Names of programs are never in the database, in the history or in a log.** The hub keeps only the newest list of each machine, in memory.
+- **Each second:** the newest snapshot, with all the fields under [Read a snapshot](#read-a-snapshot), also [the names of programs](#programs) unless you [stop them](#send-no-names-of-programs), and the model servers unless you [stop those](#send-no-names-of-models). In a test on a Mac this was a little over 4 KB each time, with about 0.8 KB for the programs. An Ollama with two loaded models adds about 0.3 KB. So it is about 0.4 GB in a day. [In a pause](#pause) it is the last snapshot again and again, without the programs and the model servers.
+- **Of each model server on its computer, so far only Ollama, also of one that another account runs:** the kind, the port, whether you added it, the version, whether it answers, how many models are on the disk, and when it last said which ones are loaded. **Of each loaded model:** its name, the most text that it can take, and its memory if the server says it reliably. No paths, prompts or answers, and no names of models that are only on the disk. If a server stops answering, the names of its models go away after two minutes. Of a port that you added it also says that nobody answers there. All this is part of the snapshot of each second, and you can [see it yourself](#model-servers-in-a-snapshot).
+- **Every 10 seconds:** a step with the number, the sum, the lowest and the highest value of each reading, and when the samples were taken, how long the computer slept and how long the agent was paused. The hub stores these steps in its database. Of the snapshots it keeps the newest one and the values of the last 5 minutes, only in memory. The hardware in it also goes into the database, so that the hub still knows it after a restart: the model, the processor and the GPUs with their PCI addresses, the memory, the system version and the version of the agent. **Names of programs and models are never in the database, in the history or in a log.** The hub keeps only the newest list of programs of each machine, in memory. It keeps nothing of the model servers yet.
 - **Once, when you pair:** the code, the name of the computer and the random ID from `agent.node`.
 - **Where to:** only `127.0.0.1` or an address in your Tailscale network. Before it sends anything, the agent checks that this machine still has the Tailscale address with which it paired. So the token does not go into another network with the same addresses.
 
@@ -604,9 +640,10 @@ To stop it:
 | What | How |
 | --- | --- |
 | Only the names of programs | [Create `agent.no-programs`](#send-no-names-of-programs) in the data folder. |
+| Only the model servers | [Create `agent.no-servers`](#send-no-names-of-models) in the data folder. The agent then also asks none. |
 | For a while | There is no switch for that. [In a pause](#pause) the agent takes no new samples, but it sends its last snapshot again each second. To send nothing, delete `agent.token` as in the next line, and pair the machine again later. |
-| For good, on the machine | Delete `agent.token` in the data folder. The agent stops sending with the next sample, and with the one after it forgets the steps that still wait. In a pause each second counts like a sample. If the hub hangs, this can take 15 seconds longer. The token is still valid, so also use the next line. |
-| For good, at the hub | `t3th3r hub revoke NAME`. The hub then takes nothing more. **But the agent tries again every 10 seconds,** until you pair it again or delete `agent.token`. Each try has its newest snapshot, also with the names of programs, and the hub refuses it without reading it. To send nothing, delete `agent.token`. |
+| For good, on the machine | Delete `agent.token` in the data folder. The agent stops sending with the next sample. With the one after it, it forgets the steps that still wait, and one sample later it asks no model server any more. In a pause each second counts like a sample. If the hub hangs, all this can take 15 seconds longer. The token is still valid, so also use the next line. |
+| For good, at the hub | `t3th3r hub revoke NAME`. The hub then takes nothing more. **But the agent tries again every 10 seconds,** until you pair it again or delete `agent.token`. Each try has its newest snapshot, also with the names of programs and models, and the hub refuses it without reading it. The agent also goes on asking its model servers. To send nothing, delete `agent.token`. |
 
 ### What can reach it
 
@@ -618,7 +655,7 @@ The hub listens on port 7433 of two addresses: `127.0.0.1`, and the address of t
 - **Every program of your account on the computer with the hub can read the same.** For [the terminal](#in-the-terminal) the hub writes a token into the file `hub.viewer`, a new one at each start. It works only on this computer and cannot change anything. Such a program could already read the database. Only the names of programs are new for it, because the database has none.
 - **Use only the address with numbers.** The hub refuses requests for a machine name or through `tailscale serve`. On the same computer `localhost:7433` works too.
 - **The hub has no encryption of its own.** Tailscale encrypts everything between two machines.
-- **An agent cannot check who answers on port 7433, and a browser cannot either.** While the hub is not running, another account on the same computer could take the port. It would get the tokens, the cookies, the newest readings and the names of programs, and it could make the agents drop the steps that still wait. So run the hub only on a computer whose accounts you trust.
+- **An agent cannot check who answers on port 7433, and a browser cannot either.** While the hub is not running, another account on the same computer could take the port. It would get the tokens, the cookies, the newest readings and the names of programs and models, and it could make the agents drop the steps that still wait. So run the hub only on a computer whose accounts you trust.
 - **Open the page on another device only while Tailscale is on there.** Otherwise the network that you are in could answer at the address of the hub. It would get the cookie, and it could leave a changed page in the browser.
 - **Other programs on the computer with the hub:** a browser sends a cookie to every port of a computer. The one of the hub goes only to paths below `/t3th3r`, so another program does not get it by accident. A program that wants it can still get it if you open its page there.
 - **Another website in your browser** cannot pair, store or read anything. The same is true for a page from another program on the same computer. The hub refuses most of their requests, and the browser does not give them the answers to the others. Such a page can open a link with a wrong code, but the hub gets a code only after you click `Pair this browser`.
@@ -635,7 +672,7 @@ The hub listens on port 7433 of two addresses: `127.0.0.1`, and the address of t
 | Log | `~/Library/Logs/T3TH3R/hub.log` | `%LOCALAPPDATA%\T3TH3R\logs\hub.log` |
 | Job | `~/Library/LaunchAgents/t3th3r.hub.plist` | None |
 
-In the data folder, `hub.db`, `hub.db-wal` and `hub.db-shm` together are the database. The empty file `hub.lock` makes sure that only one hub uses it. **The database holds the names of your machines and of the paired browsers, the Tailscale addresses of both, the hardware and the readings of the machines, and your price of electricity, so keep it private.** It never holds the name of a program. `hub.viewer` has the address of the hub and the token for [the terminal](#in-the-terminal), which counts until the hub ends. `hub.scheme` has the name of [the color theme in the terminal](#color-themes-in-the-terminal), after you have kept one. On a Mac only your account can open these files.
+In the data folder, `hub.db`, `hub.db-wal` and `hub.db-shm` together are the database. The empty file `hub.lock` makes sure that only one hub uses it. **The database holds the names of your machines and of the paired browsers, the Tailscale addresses of both, the hardware and the readings of the machines, and your price of electricity, so keep it private.** It never holds the name of a program or a model. `hub.viewer` has the address of the hub and the token for [the terminal](#in-the-terminal), which counts until the hub ends. `hub.scheme` has the name of [the color theme in the terminal](#color-themes-in-the-terminal), after you have kept one. On a Mac only your account can open these files.
 
 The log has the same size and times as [the log of the agent](#the-log). It holds when the hub started, its version and process number, its port, whether it found Tailscale, pairings, errors, and how many requests, buckets or series it refused and why. It holds no names, addresses, codes, tokens, readings or prices.
 
@@ -718,7 +755,7 @@ The agent prints snapshot format 2.
 | `metrics` | The readings of the whole machine |
 | `gpus` | One entry for each GPU, with a `key`, a `name` and its own `metrics`. The key is `apple` on a Mac. On Windows it is the PCI address, which normally stays the same after a restart. |
 | `programs` | [The programs that use the most](#programs), on Apple Silicon and on 64-bit Windows: in what a paired agent sends, and with `--programs` |
-| `servers` | [The model servers of this computer](#model-servers-in-a-snapshot) and their loaded models: only with `--once --servers` |
+| `servers` | [The model servers of this computer](#model-servers-in-a-snapshot) and their loaded models: in what a paired agent sends, and with `--once --servers` |
 
 Each reading has a unit, a source and one of three states:
 
@@ -740,7 +777,8 @@ Each reading has a unit, a source and one of three states:
 | `out_of_range` | The value is impossible |
 | `read_failed` | The read failed for another reason, or a counter that should be there gave no value |
 | `system_default` | Only for `gpu_wired_limit`: nobody has set a limit |
-| `switched_off` | Only for `programs`: [somebody does not want to send them](#send-no-names-of-programs). A later agent can say it for `servers` too. |
+| `switched_off` | Only for `programs` and `servers`: somebody does not want to send [the programs](#send-no-names-of-programs) or [the model servers](#send-no-names-of-models) |
+| `not_yet` | Only for `servers`: the agent has not asked them yet. It says so for the first seconds after its start, after a pause, after the computer slept and after somebody deleted `agent.no-servers`. |
 
 Times are Unix milliseconds. Every rate has `window_start_unix_ms` and `observed_at_unix_ms` for the start and end of its window. These are `cpu_usage`, `active_residency`, `busiest_engine_usage` and all power readings except `system_power` and `board_power`. The other readings have only the observation time.
 
@@ -911,7 +949,7 @@ The source is `windows_process_list`. The agent gets all processes with one call
 cargo run --locked -- agent --once --json --servers
 ```
 
-With `--servers` the snapshot has the field `servers`: the model servers that answer on this computer, and the models that they have loaded. **So far that is only Ollama on port 11434.** The agent looks once, before the first reading, and asks the same addresses as [`agent servers`](#model-servers-on-this-computer), with the same rare risk for an Ollama up to version 0.32.3. This works on macOS, Windows and Linux and needs no hub. **The name of a model can say what you work on, and it can contain an account name or the address of a private registry,** so keep the output private.
+What a paired agent sends has the field `servers`, and with `--servers` you see the same yourself: the model servers of this computer, and the models that they have loaded. **So far that is only Ollama, on port 11434 and on [the ports that you added](#model-servers-on-this-computer).** With `--servers` the agent looks once, before the first reading, and asks the same addresses as [`agent servers`](#model-servers-on-this-computer), with the same rare risk for [an Ollama up to version 0.32.3](#a-paired-agent-asks-by-itself). This works on macOS, Windows and Linux and needs no hub. **The name of a model can say what you work on, and it can contain an account name or the address of a private registry,** so keep the output private.
 
 This example is invented:
 
@@ -930,36 +968,41 @@ This example is invented:
         { "name": "example-chat:8b", "memory_bytes": 6549825126, "context": 40960 },
         { "name": "example-small:3b", "context": 4096 }
       ]
-    }
+    },
+    { "kind": "unknown", "port": 11500, "state": "no_answer", "is_added": true, "models": [] }
   ]
 }
 ```
 
 | Field | Meaning |
 | --- | --- |
-| `kind`, `port` | Which server it is, and where it listens |
+| `kind`, `port` | Which server it is, and where it listens. `unknown` is a port that you added and on which no server has said who it is. |
 | `state` | How it answers, see below |
+| `is_added` | `true` if the port is on [your list](#model-servers-on-this-computer), also if it is the usual one. Missing if it is not |
 | `version` | What the server says, 64 characters at most. Missing if it does not say it |
 | `on_disk` | The number of models on the disk, without those that run in the cloud. Missing if the server did not say it |
-| `observed_at_unix_ms` | When the server said which models are loaded. That is a second or more before `taken_at_unix_ms`. Missing if it did not say it |
-| `models` | The loaded models. `context` is the most tokens that fit in, not what is in use. `memory_bytes` is missing if this version of Ollama does not say it reliably, as with the `—` of `agent servers`. |
+| `observed_at_unix_ms` | When the server last said which models are loaded. With `--servers` that is a second or more before `taken_at_unix_ms`, and in what a paired agent sends normally up to 11 seconds. Missing if it has not said it yet |
+| `models` | The models that were loaded at that time. `context` is the most tokens that fit in, not what is in use. `memory_bytes` is missing if this version of Ollama does not say it reliably, as with the `—` of `agent servers`. |
 
 | State | Meaning |
 | --- | --- |
-| `up` | The server said which models are loaded |
-| `loading` | That answer did not come within 2 seconds, but the server still says who it is. Most likely it is loading a model, or busy with one. |
-| `no_answer` | The server said who it is, and then the answer did not come or broke off |
-| `bad_answer` | The server answered with an error, or in a way that this agent cannot read |
+| `up` | The server said which models are loaded, at most 30 seconds ago |
+| `loading` | That answer did not come within 2 seconds, but the server still says who it is. Most likely it is loading a model, or busy with one. After 5 minutes in a row the agent says `no_answer`. |
+| `no_answer` | Nobody listens on the port, or the answer did not come or broke off |
+| `bad_answer` | The server answered with an error, or in a way that this agent cannot read. On a port that you added it can also be another program. |
 
-- **An empty `models` means "none is loaded" only with the state `up`.** With any other state nobody knows which models are loaded.
-- **An empty `list` means that no model server said who it is.** Nobody listens on the port, another program has it, or it did not answer or answered with an error. `agent servers` says which of these it is.
+- **An empty `models` means "none is loaded" only with the state `up`.** With any other state nobody knows which models are loaded now. A paired agent then repeats those of the last answer, for two minutes at most.
+- **An empty `list` means that no model server said who it is.** Nobody listens on the port, another program has it, or it did not answer or answered with an error. `agent servers` says which of these it is. A port that you added is in the list as soon as the agent has asked it.
+- **A server that somebody closes** stays in what a paired agent sends for about 10 minutes, as `no_answer`. On a port that you added it stays for as long as the port is on your list.
 - **What is missing is unknown, and not 0.**
 - A list has at most 16 servers, and all of them together have at most 32 models. The rest is left out without a sign, so with 32 models in the list a server can have more loaded than it shows. A name has at most 128 bytes, and of a path it has only the last part.
 - If a tunnel or a container brings the Ollama of another computer to this port, its models are in the list too, and nothing in the snapshot says so.
-- A server that hangs delays the output, by about ten seconds at most. It does not change the readings.
-- Later versions can add kinds, states and fields. A state that you do not know means that the server is there. A later agent can also have the status `unavailable` with a `reason` instead of a list, without a time beside it.
+- With `--servers`, each port that hangs delays the output, normally by about 2 seconds and by about ten at most. It does not change the readings.
+- Later versions can add kinds, states and fields. A state that you do not know means that the server is there.
 
-**The background agent does not ask model servers and sends no `servers`,** and the hub and its page do not show them. A series with `--count` cannot have them yet.
+**What a paired agent sends can have a reason instead of the list,** without a time beside it: `{ "status": "unavailable", "reason": "not_yet" }`. The messages of the first seconds after each start say `not_yet`, and `switched_off` means that [`agent.no-servers`](#send-no-names-of-models) is there. With `read_failed` the part of the agent that asks has stopped because of a fault. The other readings go on, the log has a line with `panic`, and only a new start of the agent helps. In a pause the field is missing, and also in what an older agent sends.
+
+**The hub and its page do not show model servers yet.** The hub reads the field and keeps nothing of it. A series with `--count` cannot have them yet.
 
 ## Verify the build
 
@@ -988,7 +1031,7 @@ The Python tests cover the observer and offline comparison tools using synthetic
 
 **The source of the hub’s page is in `web/`,** built with Svelte. `npm run build` writes `page.html`, `page.js`, `page.css` and `scheme.js` into `crates/hub/src/server`, and `web/src/api.d.ts` from [docs/openapi.json](docs/openapi.json). These files are in Git, so `cargo build` needs no Node. After a change in `web/` or in `docs/openapi.json`, build the page first, because the tests and the hub use these files, and commit them too. CI builds them again on all three systems and compares them. The browser tests try the page in WebKit, also in the size of a phone, and in Chromium. On Windows, CI tries its layout in the installed Edge. A small server gives most of them invented answers. The others start a real hub of this build, so run `cargo build` before them. On Linux they are skipped, because there is no hub yet. Each of these hubs has a home folder of its own, listens only on `127.0.0.1` with a random port, and gets the readings of two invented machines. No test needs a network. In CI these tests run on macOS. `node tests/picture.ts` in `web/` takes [the picture of the page](#t3th3r) and [the one of the themes](#color-themes) again from invented readings. Run it after a change of the look.
 
-On macOS and Windows, CI also installs the real background agent, replaces it, kills it, waits for its return and removes it. On the Mac it also installs the hub, opens its page, checks that it listens only on `127.0.0.1`, and removes it. This test is ignored by default. Another test runs a real hub and a real agent on the same computer and kills the hub in the middle of requests. Afterwards no sample may be missing in the database or count twice. On Windows, CI checks that the program asks for no console window and that `agent install` refuses an administrator.
+On macOS and Windows, CI also installs the real background agent, replaces it, kills it, waits for its return and removes it. On the Mac it also installs the hub, opens its page, checks that it listens only on `127.0.0.1`, and removes it. This test is ignored by default. Another test runs a real hub and a real agent on the same computer and kills the hub in the middle of requests. Afterwards no sample may be missing in the database or count twice. In CI on macOS and Windows, a real agent also asks an invented model server, and no file may have the name of its model afterwards. On Windows, CI checks that the program asks for no console window and that `agent install` refuses an administrator.
 
 A Rust test compares `docs/openapi.json` with the code. After a change of the interface, this writes the file anew:
 

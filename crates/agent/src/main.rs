@@ -3,7 +3,6 @@ use std::io::{self, Write};
 use std::net::SocketAddrV4;
 use std::process::ExitCode;
 use std::time::Instant;
-use t3th3r_adapters::{InferenceAdapter, ollama::Ollama};
 use t3th3r_proto::v2::{Collector, Servers, schema};
 
 #[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
@@ -24,6 +23,8 @@ const USAGE: &str = "Usage: t3th3r agent --once --json [--programs] [--servers]
        t3th3r agent uninstall
        t3th3r agent pair URL CODE
        t3th3r agent servers [PORT]
+       t3th3r agent servers add PORT
+       t3th3r agent servers remove PORT
        t3th3r hub run [--listen IP:PORT]...  (at most 3)
        t3th3r hub install
        t3th3r hub uninstall
@@ -56,16 +57,15 @@ fn sample_count(options: &[OsString]) -> Option<u16> {
         [flag, n, format] | [format, flag, n] if flag == "--count" && format == "--json" => n,
         _ => return None,
     };
-    digits(raw).filter(|n| (1..=MAX_SAMPLES).contains(n))
+    digits(raw.to_str()?).filter(|n| (1..=MAX_SAMPLES).contains(n))
 }
 
 /// A number without a sign.
-fn digits(word: &OsString) -> Option<u16> {
-    let digits = word.to_str()?;
-    if !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+fn digits(word: &str) -> Option<u16> {
+    if !word.bytes().all(|byte| byte.is_ascii_digit()) {
         return None;
     }
-    digits.parse().ok()
+    word.parse().ok()
 }
 
 /// What can follow `agent` for samples in the foreground.
@@ -98,11 +98,27 @@ fn take_flag(options: &mut Vec<OsString>, flag: &str) -> bool {
     place.map(|place| options.remove(place)).is_some()
 }
 
-/// What can follow `agent servers`: nothing, or a port.
-fn server_port(words: &[OsString]) -> Option<Option<u16>> {
+/// A port that a server can have.
+fn port(word: &str) -> Option<u16> {
+    digits(word).filter(|port| *port > 0)
+}
+
+/// What can follow `agent servers`.
+#[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
+#[derive(Debug, PartialEq)]
+enum ServersCommand {
+    /// At this port, or at the usual one and those on the list.
+    Look(Option<u16>),
+    Add(u16),
+    Remove(u16),
+}
+
+fn servers_command(words: &[OsString]) -> Option<ServersCommand> {
     match words {
-        [] => Some(None),
-        [port] => digits(port).filter(|port| *port > 0).map(Some),
+        [] => Some(ServersCommand::Look(None)),
+        [word] => Some(ServersCommand::Look(Some(port(word.to_str()?)?))),
+        [verb, word] if verb == "add" => Some(ServersCommand::Add(port(word.to_str()?)?)),
+        [verb, word] if verb == "remove" => Some(ServersCommand::Remove(port(word.to_str()?)?)),
         _ => None,
     }
 }
@@ -383,8 +399,20 @@ fn main() -> ExitCode {
             }
         }
         [mode, command, words @ ..] if mode == "agent" && command == "servers" => {
-            let Some(port) = server_port(words) else {
+            let Some(command) = servers_command(words) else {
                 return usage_error();
+            };
+            let port = match command {
+                ServersCommand::Look(port) => port,
+                #[cfg(any(target_os = "macos", target_os = "windows"))]
+                ServersCommand::Add(port) => return report(background::ports::add(port)),
+                #[cfg(any(target_os = "macos", target_os = "windows"))]
+                ServersCommand::Remove(port) => return report(background::ports::remove(port)),
+                #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+                ServersCommand::Add(_) | ServersCommand::Remove(_) => {
+                    eprintln!("{NOT_HERE}");
+                    return ExitCode::from(2);
+                }
             };
             let (text, is_complete) = servers::look(port);
             let written = writeln!(io::stdout().lock(), "{text}").map_err(|_| NO_OUTPUT);
@@ -410,7 +438,7 @@ fn main() -> ExitCode {
                 let mut collector = NativeCollector;
                 // First, so that a server that hangs holds up no reading.
                 let seen = servers.then(|| {
-                    let ports = Ollama.ports().iter().map(|port| (*port, &Ollama as _));
+                    let ports = visit::ports(&background::ports::added());
                     visit::once(&visit::Native(&collector), ports)
                 });
                 let out = io::stdout().lock();
@@ -504,14 +532,17 @@ mod tests {
     }
 
     #[test]
-    fn a_model_server_has_one_port_or_the_usual_one() {
+    fn the_model_servers_have_one_port_or_a_list_that_can_change() {
+        use ServersCommand::{Add, Look, Remove};
         let of = |words: &[&str]| {
             let words: Vec<_> = words.iter().map(OsString::from).collect();
-            server_port(&words)
+            servers_command(&words)
         };
-        assert_eq!(of(&[]), Some(None));
+        assert_eq!(of(&[]), Some(Look(None)));
         for (word, port) in [("1", 1), ("11500", 11_500), ("65535", 65_535)] {
-            assert_eq!(of(&[word]), Some(Some(port)));
+            assert_eq!(of(&[word]), Some(Look(Some(port))));
+            assert_eq!(of(&["add", word]), Some(Add(port)));
+            assert_eq!(of(&["remove", word]), Some(Remove(port)));
         }
         for words in [
             &[""][..],
@@ -522,9 +553,18 @@ mod tests {
             &["1.5"],
             &[" 1"],
             &["localhost:1"],
-            &["add"],
             &["1", "2"],
             &["1", ""],
+            &["add"],
+            &["add", "0"],
+            &["add", "port"],
+            &["add", "1", "2"],
+            &["1", "add"],
+            &["remove"],
+            &["remove", "65536"],
+            &["remove", "-1"],
+            &["remove", "add", "1"],
+            &["Add", "1"],
         ] {
             assert_eq!(of(words), None, "{words:?}");
         }

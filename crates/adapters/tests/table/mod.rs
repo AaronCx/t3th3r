@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use t3th3r_adapters::{Failure, Http, Reply};
 
+#[derive(Clone)]
 pub struct Table {
     answers: HashMap<&'static str, Result<(u16, String), Failure>>,
     /// Every path that somebody asked, in this order.

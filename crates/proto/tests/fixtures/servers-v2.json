@@ -45,6 +45,7 @@
           "kind": "ollama",
           "port": 11500,
           "state": "loading",
+          "is_added": true,
           "version": "0.41.0",
           "models": []
         },
@@ -54,6 +55,13 @@
           "state": "bad_answer",
           "on_disk": 0,
           "observed_at_unix_ms": 1699999000000,
+          "models": []
+        },
+        {
+          "kind": "unknown",
+          "port": 8080,
+          "state": "no_answer",
+          "is_added": true,
           "models": []
         }
       ]

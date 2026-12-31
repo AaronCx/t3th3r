@@ -1,5 +1,6 @@
 //! What runs all the time, the agent or the hub: the lock, the log and the pause of the agent.
 
+mod asking;
 mod buckets;
 pub mod client;
 pub mod files;
@@ -11,20 +12,22 @@ mod log;
 mod outbox;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 pub mod pair;
+pub mod ports;
 mod sender;
 mod timing;
 pub mod token;
 
 use crate::sampling::{self, Event};
-use files::{Files, create_folder, private_file};
+use asking::Asking;
+use files::{Files, create_folder, is_surely_missing, private_file};
 use job::{Native, User};
 use log::Log;
 use sender::Sending;
-use std::fs::{self, File, OpenOptions, TryLockError};
+use std::fs::{File, OpenOptions, TryLockError};
 use std::io;
 use std::process;
 use std::time::{Duration, Instant};
-use t3th3r_proto::v2::Collector;
+use t3th3r_proto::v2::{Collector, Reason};
 use timing::Timing;
 
 /// The two roles of this program. Each has its own process, files and job.
@@ -36,15 +39,20 @@ pub const HUB: &str = "hub";
 pub fn run() -> Result<(), &'static str> {
     use crate::{NativeCollector, net::own_tailscale};
     let (files, _lock, log) = start(AGENT)?;
-    // The sender has a collector of its own, but only for the time.
+    // The two threads have a collector of their own, but only for the time.
     let system = || sender::Native {
         clock: NativeCollector::default(),
         own_tailscale,
     };
     let sending = Sending::start(files.token.clone(), log.clone(), system);
+    let ports = files.ports.clone();
+    let asking = Asking::start(|| asking::Native {
+        clock: NativeCollector::default(),
+        ports,
+    });
     let collector = &mut NativeCollector::default();
     let wait = std::thread::sleep;
-    sample(&files, &log, collector, sending, Instant::now, wait)
+    sample(&files, &log, collector, sending, asking, Instant::now, wait)
 }
 
 /// What every role does first. The caller keeps the lock.
@@ -106,6 +114,7 @@ fn sample(
     log: &Log,
     collector: &mut impl Collector,
     mut sending: Sending,
+    asking: Asking,
     now: impl Fn() -> Instant,
     wait: impl Fn(Duration),
 ) -> Result<(), &'static str> {
@@ -116,11 +125,7 @@ fn sample(
         || (),
         (now, wait),
         || files.pause.exists(),
-        // Names leave this machine only if there is surely no such file, and also no link to a missing one.
-        || {
-            let found = fs::symlink_metadata(&files.no_programs);
-            Some(found.is_err_and(|error| error.kind() == io::ErrorKind::NotFound))
-        },
+        || Some(is_surely_missing(&files.no_programs)),
         |event| {
             match event {
                 Event::Started { run_id } => {
@@ -134,6 +139,7 @@ fn sample(
                     if is_new {
                         log.write("paused");
                     }
+                    asking.paused();
                     sending.paused()?;
                 }
                 Event::Resumed { paused_ms } => {
@@ -141,10 +147,20 @@ fn sample(
                     timing.resumed(paused_ms);
                     sending.resumed(paused_ms);
                 }
-                Event::Sample(snapshot) => {
+                Event::Sample(mut snapshot) => {
                     if let Some(line) = timing.sample(&snapshot) {
                         log.write(&line);
                     }
+                    let may = if !is_surely_missing(&files.no_servers) {
+                        Err(Reason::SWITCHED_OFF)
+                    } else if !sending.is_paired() {
+                        // Nobody gets this snapshot, or it is the first one after a start.
+                        Err(Reason::NOT_YET)
+                    } else {
+                        Ok(())
+                    };
+                    let (unix_ms, boot_ms) = (snapshot.taken_at_unix_ms, snapshot.boot_ms);
+                    snapshot.servers = Some(asking.sample(unix_ms, boot_ms, may));
                     sending.sample(snapshot)?;
                 }
             }
@@ -159,17 +175,22 @@ fn sample(
 
 #[cfg(test)]
 mod tests {
+    use super::asking::tests::rest;
     use super::client::tests::{Answer, FakeHub, answer};
     use super::files::{Replacement, tests::TestHome};
     use super::token::Pairing;
     use super::*;
+    use crate::servers::table::Table;
+    use crate::visit;
     use std::fs;
-    use std::sync::Arc;
     use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
+    use std::sync::mpsc::{self, Receiver};
+    use std::sync::{Arc, Mutex};
     use std::thread;
+    use t3th3r_adapters::{Allowed, Failure, Http, Reply};
     use t3th3r_proto::v2::{
         Clocks, Collected, Ingest, Moment, Pass, Platform, Process, ProgramList, Programs, Scope,
-        Source,
+        ServerState, Servers, Source,
     };
 
     #[test]
@@ -213,6 +234,66 @@ mod tests {
         programs: Option<ProgramList>,
         /// When it read the processes.
         read_ms: Vec<u64>,
+        servers: FakeServers,
+    }
+
+    /// The name of the only model that `OnPort::Ollama` has loaded.
+    const MODEL: &str = "Markermodel";
+
+    /// The ports of an invented computer, so that no agent here asks a real server.
+    #[derive(Clone, Default)]
+    struct FakeServers {
+        now_ms: Arc<AtomicU64>,
+        on_port: OnPort,
+        /// The second of each question, and its path.
+        asked: Arc<Mutex<Vec<(u64, String)>>>,
+    }
+
+    /// What is on the usual port.
+    #[derive(Clone, Default)]
+    enum OnPort {
+        #[default]
+        Nobody,
+        Ollama,
+        /// Each question waits for the end of the test.
+        Hangs(Arc<Mutex<Receiver<()>>>),
+    }
+
+    impl visit::System for FakeServers {
+        fn boot_ms(&self) -> u64 {
+            self.now_ms.load(SeqCst)
+        }
+
+        fn open(&self, port: u16, _: &'static [Allowed]) -> Box<dyn Http> {
+            assert_eq!(port, 11434);
+            Box::new(self.clone())
+        }
+    }
+
+    impl asking::System for FakeServers {
+        fn wait(&self, _: Duration) {}
+
+        fn added(&self) -> io::Result<Option<Vec<u16>>> {
+            Ok(None)
+        }
+    }
+
+    impl Http for FakeServers {
+        fn get(&mut self, path: &str) -> Result<Reply, Failure> {
+            let second = self.now_ms.load(SeqCst) / 1_000;
+            self.asked.lock().unwrap().push((second, path.into()));
+            match &self.on_port {
+                OnPort::Nobody => Err(Failure::NoConnection),
+                OnPort::Ollama => {
+                    let models = format!("{{\"models\":[{{\"name\":\"{MODEL}\"}}]}}");
+                    Table::ollama("0.40.26", &models, &models).get(path)
+                }
+                OnPort::Hangs(end) => {
+                    let _ = end.lock().unwrap().recv_timeout(Duration::from_secs(60));
+                    Err(Failure::Timeout)
+                }
+            }
+        }
     }
 
     impl Collector for Fake {
@@ -262,7 +343,25 @@ mod tests {
             }
         }
 
-        /// Samples until the clocks fail. `at` hears each new time before the loop goes on.
+        fn with_servers(on_port: OnPort, end_ms: u64) -> Self {
+            let mut fake = Self {
+                end_ms,
+                ..Self::default()
+            };
+            fake.servers.on_port = on_port;
+            fake
+        }
+
+        /// The seconds in which somebody asked a model server, each with its paths.
+        fn asked(&self) -> Vec<(u64, String)> {
+            let asked = self.servers.asked.lock().unwrap();
+            let seconds = asked.chunk_by(|one, next| one.0 == next.0);
+            let paths = |asked: &[(u64, String)]| asked.iter().map(|one| &*one.1).collect();
+            seconds.map(|asked| (asked[0].0, paths(asked))).collect()
+        }
+
+        /// Samples until the clocks fail. `at` hears each new time before the loop goes on. Until then the thread
+        /// that asks the model servers has done what it had to do in the last second, unless one hangs.
         fn run(&mut self, files: &Files, at: impl Fn(u64)) -> Result<(), &'static str> {
             let clock = Self {
                 now_ms: self.now_ms.clone(),
@@ -275,14 +374,23 @@ mod tests {
                 clock,
                 own_tailscale: Vec::new,
             });
+            self.servers.now_ms = self.now_ms.clone();
+            let servers = self.servers.clone();
+            let hangs = matches!(servers.on_port, OnPort::Hangs(_));
+            let asking = Asking::start(|| servers);
+            let rest = rest(&asking);
             let (start, now_ms) = (Instant::now(), self.now_ms.clone());
             sample(
                 files,
                 &log,
                 self,
                 sending,
+                asking,
                 || start + Duration::from_millis(now_ms.load(SeqCst)),
                 |time| {
+                    if !hangs {
+                        rest();
+                    }
                     let time = time.as_millis() as u64;
                     at(now_ms.fetch_add(time, SeqCst) + time);
                 },
@@ -352,10 +460,15 @@ mod tests {
         hub
     }
 
-    /// Waits until so many requests are there. Until then the invented time stands still.
+    /// Waits until so many requests are there.
     fn arrive(hub: &FakeHub, count: usize) {
+        wait_until(|| hub.requests().len() >= count);
+    }
+
+    /// Until then the invented time stands still.
+    fn wait_until(is_there: impl Fn() -> bool) {
         let start = Instant::now();
-        while hub.requests().len() < count {
+        while !is_there() {
             assert!(start.elapsed() < Duration::from_secs(20), "it never came");
             thread::sleep(Duration::from_millis(1));
         }
@@ -469,7 +582,11 @@ mod tests {
         let seconds = [3, 4, 9, 10, 20, 21];
         assert_eq!(collector.read_ms, seconds.map(|second| second * 1_000));
 
-        // The name was in both lists, and it is in no file.
+        // The name was in both lists.
+        assert_in_no_file(&home, PROGRAM);
+    }
+
+    fn assert_in_no_file(home: &TestHome, name: &str) {
         let (mut folders, mut searched) = (vec![home.0.clone()], Vec::new());
         while let Some(folder) = folders.pop() {
             for entry in fs::read_dir(folder).unwrap() {
@@ -479,11 +596,155 @@ mod tests {
                     continue;
                 }
                 let text = String::from_utf8_lossy(&fs::read(&path).unwrap()).into_owned();
-                assert!(!text.contains(PROGRAM), "{path:?}");
+                assert!(!text.contains(name), "{path:?}");
                 searched.push(path);
             }
         }
+        let files = home.files();
         assert!(searched.contains(&files.log) && searched.contains(&files.token));
+    }
+
+    /// What each request says about the model servers.
+    fn said_of_servers(hub: &FakeHub) -> Vec<String> {
+        let requests = hub.requests();
+        let said = requests.iter().map(|request| {
+            let (ingest, _) = Ingest::read(&request.body).unwrap();
+            let said = match ingest.live.servers {
+                None => "nothing".into(),
+                Some(Servers::Unavailable { reason }) => reason.to_string(),
+                Some(Servers::Measured { list }) => {
+                    let states: Vec<_> = list.iter().map(|server| &server.state).collect();
+                    assert_eq!(states, [&ServerState::UP]);
+                    "a list".into()
+                }
+            };
+            let body = str::from_utf8(&request.body).unwrap();
+            assert_eq!(body.contains(MODEL), said == "a list");
+            assert_eq!(ingest.paused, said == "nothing");
+            said
+        });
+        said.collect()
+    }
+
+    /// Each word so many times.
+    fn times(parts: &[(usize, &str)]) -> Vec<String> {
+        let words = parts.iter().map(|(count, word)| vec![*word; *count]);
+        words.flatten().map(String::from).collect()
+    }
+
+    /// A visit that finds everything.
+    const WHOLE: &str = "//api/version/api/ps/api/tags";
+
+    #[test]
+    fn an_agent_asks_the_model_servers_from_the_moment_in_which_it_has_a_hub() {
+        let home = TestHome::new("first servers");
+        let files = home.files();
+        let hub = paired_hub(&files);
+        let aside = home.0.join("aside");
+        fs::rename(&files.token, &aside).unwrap();
+        let mut collector = Fake::with_servers(OnPort::Ollama, 25_000);
+        let result = collector.run(&files, |now_ms| {
+            arrive(&hub, (now_ms as usize / 1_000).saturating_sub(21));
+            if now_ms == 21_000 {
+                fs::rename(&aside, &files.token).unwrap();
+            }
+        });
+        assert_eq!(result, Err("Could not read the system clocks."));
+        // The agent knows only after its first sample that it has a hub. If that said nothing about the servers, the
+        // machine would look like one with an old agent.
+        assert_eq!(
+            said_of_servers(&hub),
+            times(&[(2, "not_yet"), (2, "a list")])
+        );
+        assert_eq!(collector.asked(), [(22, WHOLE.into())]);
+    }
+
+    #[test]
+    fn a_file_and_a_pause_stop_the_questions_and_the_names_of_models() {
+        let home = TestHome::new("servers");
+        let files = home.files();
+        let hub = paired_hub(&files);
+        let mut collector = Fake::with_servers(OnPort::Ollama, 23_000);
+        fs::write(&files.no_servers, "").unwrap();
+        let result = collector.run(&files, |now_ms| {
+            arrive(&hub, now_ms as usize / 1_000 - 1);
+            match now_ms {
+                // In the second pause somebody creates it.
+                6_000 | 17_000 => fs::write(&files.no_servers, "").unwrap(),
+                3_000 | 8_000 | 21_000 => fs::remove_file(&files.no_servers).unwrap(),
+                11_000 | 16_000 => fs::write(&files.pause, "").unwrap(),
+                13_000 | 19_000 => fs::remove_file(&files.pause).unwrap(),
+                _ => {}
+            }
+        });
+        assert_eq!(result, Err("Could not read the system clocks."));
+        let expected = times(&[
+            (2, "switched_off"),
+            (1, "not_yet"),
+            (2, "a list"),
+            (2, "switched_off"),
+            (1, "not_yet"),
+            (2, "a list"),
+            (2, "nothing"),
+            (1, "not_yet"),
+            (2, "a list"),
+            (3, "nothing"),
+            (2, "switched_off"),
+            (1, "not_yet"),
+            (1, "a list"),
+        ]);
+        assert_eq!(said_of_servers(&hub), expected);
+        // Each time it begins anew.
+        let seconds = [3, 8, 13, 21];
+        assert_eq!(
+            collector.asked(),
+            seconds.map(|second| (second, WHOLE.into()))
+        );
+        assert_in_no_file(&home, MODEL);
+    }
+
+    #[test]
+    fn a_model_server_that_hangs_holds_up_no_sample() {
+        let home = TestHome::new("hangs");
+        let files = home.files();
+        let hub = paired_hub(&files);
+        let (end, ended) = mpsc::channel::<()>();
+        let hangs = OnPort::Hangs(Arc::new(Mutex::new(ended)));
+        let mut collector = Fake::with_servers(hangs, 40_000);
+        let asked = collector.servers.asked.clone();
+        let result = collector.run(&files, |now_ms| {
+            arrive(&hub, now_ms as usize / 1_000 - 1);
+            if now_ms == 3_000 {
+                wait_until(|| !asked.lock().unwrap().is_empty());
+            }
+        });
+        assert_eq!(result, Err("Could not read the system clocks."));
+        let requests = hub.requests();
+        let samples = requests.iter().map(|one| Ingest::read(&one.body).unwrap());
+        assert!(samples.map(|(ingest, _)| ingest.live.seq).eq(1..=39));
+        assert_eq!(said_of_servers(&hub), times(&[(39, "not_yet")]));
+        let asked: Vec<_> = collector.asked().into_iter().map(|one| one.1).collect();
+        assert_eq!(asked, ["/"]);
+        drop(end);
+    }
+
+    /// The other tests here invent the waits and the file, and only the CI lets a real agent ask.
+    #[test]
+    fn the_real_system_waits_and_reads_the_added_ports() {
+        use asking::System;
+        let home = TestHome::new("real system");
+        let files = home.files();
+        create_folder(&files.data).unwrap();
+        let system = asking::Native {
+            clock: Fake::default(),
+            ports: files.ports.clone(),
+        };
+        assert_eq!(system.added().unwrap(), None);
+        fs::write(&files.ports, "8080\n").unwrap();
+        assert_eq!(system.added().unwrap(), Some(vec![8080]));
+        let start = Instant::now();
+        system.wait(Duration::from_millis(100));
+        assert!(start.elapsed() >= Duration::from_millis(50));
     }
 
     /// The target of the link can be on a disk that is away.
@@ -492,40 +753,55 @@ mod tests {
     fn a_link_to_a_missing_file_stops_the_names_too() {
         let home = TestHome::new("link");
         let files = home.files();
-        create_folder(&files.data).unwrap();
-        std::os::unix::fs::symlink(home.0.join("missing"), &files.no_programs).unwrap();
-        let mut collector = Fake::with_programs(4_000);
+        let hub = paired_hub(&files);
+        let switches = [&files.no_programs, &files.no_servers];
+        for switch in switches {
+            std::os::unix::fs::symlink(home.0.join("missing"), switch).unwrap();
+        }
+        let mut collector = Fake::with_programs(6_000);
         let result = collector.run(&files, |now_ms| {
-            if now_ms == 2_000 {
-                fs::remove_file(&files.no_programs).unwrap();
+            arrive(&hub, now_ms as usize / 1_000 - 1);
+            if now_ms == 4_000 {
+                for switch in switches {
+                    fs::remove_file(switch).unwrap();
+                }
             }
         });
         assert_eq!(result, Err("Could not read the system clocks."));
-        assert_eq!(collector.read_ms, [2_000, 3_000]);
+        assert_eq!(collector.read_ms, [4_000, 5_000]);
+        assert_eq!(collector.asked(), [(4, "/".into())]);
     }
 
-    /// The agent sends names only if the file is surely not there. For root this test fails, because root
-    /// can read every folder.
+    /// The agent sends names and asks for them only if the file is surely not there. For root this test fails, because
+    /// root can read every folder.
     #[cfg(unix)]
     #[test]
     fn a_folder_that_cannot_be_read_stops_the_names_too() {
         use std::os::unix::fs::PermissionsExt;
         let home = TestHome::new("closed");
         let files = home.files();
-        create_folder(&files.data).unwrap();
+        let hub = paired_hub(&files);
         let mut collector = Fake::with_programs(12_000);
         let rights = |mode| {
             let rights = fs::Permissions::from_mode(mode);
             fs::set_permissions(&files.data, rights).unwrap();
         };
-        let result = collector.run(&files, |now_ms| match now_ms {
-            3_000 => rights(0o000),
-            10_000 => rights(0o700),
-            _ => {}
+        let result = collector.run(&files, |now_ms| {
+            // Without the token nobody can send.
+            arrive(&hub, (now_ms as usize / 1_000 - 1).min(2));
+            match now_ms {
+                3_000 => rights(0o000),
+                10_000 => rights(0o700),
+                _ => {}
+            }
         });
         assert_eq!(result, Err("Could not read the system clocks."));
         let seconds = [0, 1, 10, 11];
         assert_eq!(collector.read_ms, seconds.map(|second| second * 1_000));
+        assert_eq!(
+            collector.asked(),
+            [2, 10].map(|second| (second, "/".into()))
+        );
     }
 
     #[test]
@@ -551,6 +827,7 @@ mod tests {
         // This ends the thread like a panic, but another test watches the messages of panics.
         let system = || -> sender::Native<Fake> { std::panic::resume_unwind(Box::new(())) };
         let sending = Sending::start(files.token.clone(), log.clone(), system);
+        let asking = Asking::start(FakeServers::default);
         let mut collector = Fake {
             end_ms: 1_000_000,
             ..Fake::default()
@@ -562,7 +839,7 @@ mod tests {
             thread::sleep(Duration::from_millis(1));
             now_ms.fetch_add(time.as_millis() as u64, SeqCst);
         };
-        let result = sample(&files, &log, &mut collector, sending, now, wait);
+        let result = sample(&files, &log, &mut collector, sending, asking, now, wait);
         let problem = "The part that sends to the hub has stopped.";
         assert_eq!(result, Err(problem));
         let mut lines = lines(&files);

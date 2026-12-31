@@ -163,7 +163,8 @@ const rejected = [
   ["33 models in one server", asked, (s) => { s.servers.list[0].models = Array(33).fill(s.servers.list[0].models[0]); }],
   ["a model server without a port", asked, (s) => { delete s.servers.list[0].port; }],
   ["the port of a model server as a text", asked, (s) => { s.servers.list[0].port = "11434"; }],
-  ...["version", "on_disk", "observed_at_unix_ms"].map((field) => (
+  ["whether somebody added a model server as a text", asked, (s) => { s.servers.list[0].is_added = "true"; }],
+  ...["is_added", "version", "on_disk", "observed_at_unix_ms"].map((field) => (
     [`${field} of a model server as null`, asked, (s) => { s.servers.list[0][field] = null; }])),
   ["a model without a name", asked, (s) => { delete s.servers.list[0].models[0].name; }],
   ["the memory of a model as a text", asked, (s) => { s.servers.list[0].models[0].memory_bytes = "1"; }],

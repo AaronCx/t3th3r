@@ -128,6 +128,11 @@ impl Sending {
         Ok(())
     }
 
+    /// Whether this machine has a hub. The thread finds it out with each sample.
+    pub fn is_paired(&self) -> bool {
+        self.outbox.is_paired()
+    }
+
     /// Call it at the end of a pause, before the next sample.
     pub fn resumed(&mut self, paused_ms: u64) {
         self.buckets.resumed(paused_ms);
