@@ -5,7 +5,7 @@ use std::net::{TcpListener, TcpStream};
 use std::process::{Command, Output};
 use std::time::{Duration, Instant};
 use t3th3r_proto::v2::{
-    Programs, Reason, Scope, Snapshot, Source, checked, schema, unix_ms, violations,
+    Programs, Reason, Scope, Servers, Snapshot, Source, checked, schema, unix_ms, violations,
 };
 
 #[allow(dead_code)]
@@ -64,6 +64,8 @@ fn snapshots(args: &[&str], expected_count: usize) -> Vec<Snapshot> {
         assert!(snapshot.device == snapshots[0].device, "device facts");
         let has_programs = LISTS_PROGRAMS && args.contains(&"--programs");
         assert!(snapshot.programs.is_some() == has_programs, "programs");
+        let has_servers = args.contains(&"--servers");
+        assert!(snapshot.servers.is_some() == has_servers, "servers");
     }
     for pair in snapshots.windows(2) {
         assert!(pair[1].boot_ms > pair[0].boot_ms, "boot_ms");
@@ -421,6 +423,16 @@ fn once_can_list_the_programs() {
     }
 }
 
+/// Every other test leaves this option out, or uses it only where the program refuses it.
+#[test]
+#[ignore = "asks port 11434, so only the CI runs it"]
+fn once_can_look_for_the_model_servers() {
+    assert_eq!(std::env::var("CI").as_deref(), Ok("true"), "only in CI");
+    let args = ["agent", "--servers", "--once", "--programs", "--json"];
+    let servers = snapshots(&args, 1).remove(0).servers;
+    assert!(matches!(servers, Some(Servers::Measured { .. })));
+}
+
 /// Late or failed passes make the windows longer, but these rules hold on a busy computer too.
 #[test]
 fn a_list_of_programs_is_repeated_until_there_is_a_new_one() {
@@ -578,6 +590,10 @@ fn rejected_arguments_emit_only_usage() {
         &["agent", "run", "--programs"],
         &["agent", "--programs", "run"],
         &["schema", "--programs"],
+        &["agent", "--servers"],
+        &["agent", "--servers", "--json"],
+        &["agent", "--count", "1", "--json", "--servers"],
+        &["schema", "--servers"],
         &["agent", "--once", "--json", "--on-mark", "--on-mark"],
         &["agent"],
         &["agent", "run", "--json"],

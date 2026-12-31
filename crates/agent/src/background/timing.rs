@@ -145,6 +145,7 @@ mod tests {
                     metrics: Metrics::default(),
                     gpus: Vec::new(),
                     programs: None,
+                    servers: None,
                 },
                 lines: Vec::new(),
             };

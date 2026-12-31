@@ -115,6 +115,8 @@ pub fn run<C: Collector>(
             metrics: sample.metrics,
             gpus: sample.gpus,
             programs,
+            // Whoever wants them asks the servers beside this loop, because one can hang.
+            servers: None,
         })))?;
     }
     Ok(())

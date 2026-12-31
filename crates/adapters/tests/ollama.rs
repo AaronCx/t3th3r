@@ -3,6 +3,7 @@
 use serde_json::{Value, json};
 use t3th3r_adapters::ollama::Ollama;
 use t3th3r_adapters::{Failure, Found, InferenceAdapter, LoadedModel, NoSize, OnDisk};
+use t3th3r_proto::v2::ServerKind;
 use table::Table;
 
 mod table;
@@ -242,7 +243,7 @@ fn another_program_is_not_taken_for_ollama() {
             "/" => "Ollama is running",
             _ => r#"{"version":"0.24.0"}"#,
         };
-        for status in [201, 204, 302, 401, 403, 404, 500, 503] {
+        for status in [201, 204, 302, 401, 403, 404, 499, 600] {
             others.push(ollama().with(path, status, good));
         }
         others.push(ollama().failing(path, Failure::BadReply));
@@ -280,6 +281,13 @@ fn another_program_is_not_taken_for_ollama() {
             assert_eq!(found, Err(failure));
         }
     }
+    // An Ollama can also have a problem of its own.
+    for status in [500, 503, 599] {
+        for path in ["/", "/api/version"] {
+            let found = Ollama.discover(&mut ollama().with(path, status, "Ollama is running"));
+            assert_eq!(found, Err(Failure::ServerError), "{status}");
+        }
+    }
 }
 
 #[test]
@@ -313,15 +321,19 @@ fn a_list_that_cannot_be_read_is_never_an_empty_one() {
         assert_eq!(on_disk(body), Err(Failure::BadReply), "{body}");
     }
     let good = r#"{"models":[{"name":"a"}]}"#;
-    for status in [201, 302, 401, 404, 500] {
+    for (status, failure) in [
+        (201, Failure::BadReply),
+        (302, Failure::BadReply),
+        (401, Failure::BadReply),
+        (404, Failure::BadReply),
+        (500, Failure::ServerError),
+        (503, Failure::ServerError),
+    ] {
         let mut http = Table::ollama("", "", "")
             .with(PS, status, good)
             .with(TAGS, status, good);
-        assert_eq!(
-            Ollama.models(&mut http, &of("0.24.0")),
-            Err(Failure::BadReply)
-        );
-        assert_eq!(Ollama.on_disk(&mut http), Err(Failure::BadReply));
+        assert_eq!(Ollama.models(&mut http, &of("0.24.0")), Err(failure));
+        assert_eq!(Ollama.on_disk(&mut http), Err(failure));
     }
     for failure in [Failure::Timeout, Failure::NoAnswer, Failure::NoConnection] {
         let mut http = Table::ollama("", "", "")
@@ -355,6 +367,7 @@ fn ollama_is_asked_only_what_the_owner_of_this_project_has_allowed() {
     ];
     assert_eq!(allowed.collect::<Vec<_>>(), expected);
     assert_eq!(Ollama.ports(), [11434]);
+    assert_eq!(Ollama.kind(), ServerKind::OLLAMA);
 
     let (version, ps, tags) = FIXTURES[0];
     let mut http = Table::ollama(version, ps, tags);

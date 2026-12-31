@@ -55,8 +55,11 @@ assert.equal(schema.$schema, "https://json-schema.org/draft/2020-12/schema");
 // These formats only name the Rust type.
 const formats = { int32: true, int64: true, double: true };
 const validate = new Ajv2020({ strict: true, formats }).compile(schema);
-const native = readJson(["agent", "--once", "--json"]);
+const isHosted = process.env.GITHUB_ACTIONS === "true";
+// GitHub's runners have no model server. Anywhere else this could ask a real one.
+const native = readJson(["agent", "--once", "--json", ...(isHosted ? ["--servers"] : [])]);
 assert.ok(validate(native), "native snapshot does not conform to schema");
+assert.equal(native.servers?.status, isHosted ? "measured" : undefined);
 
 const [macos, windows] = ["macos", "windows"].map((platform) => {
   const path = join(root, "crates", "proto", "tests", "fixtures", `snapshot-v2-${platform}.json`);
@@ -69,6 +72,11 @@ const path = join(root, "crates", "proto", "tests", "fixtures", "programs-v2.jso
 const [listed, notListed] = JSON.parse(readFileSync(path, "utf8"));
 assert.ok(validate(listed), "example with a list of programs does not conform to schema");
 assert.ok(validate(notListed), "example without a list of programs does not conform to schema");
+
+const serversPath = join(root, "crates", "proto", "tests", "fixtures", "servers-v2.json");
+const [asked, notAsked] = JSON.parse(readFileSync(serversPath, "utf8"));
+assert.ok(validate(asked), "example with a list of model servers does not conform to schema");
+assert.ok(validate(notAsked), "example without a list of model servers does not conform to schema");
 
 for (const example of [macos, windows]) {
   const { platform } = example;
@@ -111,6 +119,15 @@ const accepted = [
   ["an unknown reason for no programs", notListed, (s) => { s.programs.reason = "future"; }],
   ["an unknown field of a program", listed, (s) => { s.programs.by_cpu[0].future = 1; }],
   ["an empty list of programs", listed, (s) => { s.programs.by_cpu = []; }],
+  ["an unknown kind of model server", asked, (s) => { s.servers.list[0].kind = "future"; }],
+  ["an unknown state of a model server", asked, (s) => { s.servers.list[0].state = "future"; }],
+  ["an unknown reason for no model servers", notAsked, (s) => { s.servers.reason = "future"; }],
+  ["an unknown field of a model server", asked, (s) => { s.servers.list[0].future = 1; }],
+  ["an unknown field of a model", asked, (s) => { s.servers.list[0].models[0].future = 1; }],
+  ["an empty list of model servers", asked, (s) => { s.servers.list = []; }],
+  ["a model server that says nothing about itself", asked, (s) => {
+    for (const field of ["version", "on_disk", "observed_at_unix_ms"]) delete s.servers.list[0][field];
+  }],
 ];
 const rejected = [
   ["another version", macos, (s) => { s.version = 3; }],
@@ -137,6 +154,21 @@ const rejected = [
   ["a program without a name", listed, (s) => { delete s.programs.by_cpu[0].name; }],
   ["the CPU usage of a program as null", listed, (s) => { s.programs.by_cpu[0].cpu_percent = null; }],
   ["the memory of a program as a text", listed, (s) => { s.programs.by_memory[0].memory_bytes = "1"; }],
+  ["model servers as null", macos, (s) => { s.servers = null; }],
+  ["an unknown status of the model servers", asked, (s) => { s.servers.status = "future"; }],
+  ["model servers without a status", asked, (s) => { delete s.servers.status; }],
+  ["model servers without a list", asked, (s) => { delete s.servers.list; }],
+  ["no model servers without a reason", notAsked, (s) => { delete s.servers.reason; }],
+  ["17 model servers", asked, (s) => { s.servers.list = Array(17).fill(s.servers.list[0]); }],
+  ["33 models in one server", asked, (s) => { s.servers.list[0].models = Array(33).fill(s.servers.list[0].models[0]); }],
+  ["a model server without a port", asked, (s) => { delete s.servers.list[0].port; }],
+  ["the port of a model server as a text", asked, (s) => { s.servers.list[0].port = "11434"; }],
+  ...["version", "on_disk", "observed_at_unix_ms"].map((field) => (
+    [`${field} of a model server as null`, asked, (s) => { s.servers.list[0][field] = null; }])),
+  ["a model without a name", asked, (s) => { delete s.servers.list[0].models[0].name; }],
+  ["the memory of a model as a text", asked, (s) => { s.servers.list[0].models[0].memory_bytes = "1"; }],
+  ...["memory_bytes", "context"].map((field) => (
+    [`${field} of a model as null`, asked, (s) => { s.servers.list[0].models[0][field] = null; }])),
 ];
 for (const [controls, expected] of [[accepted, true], [rejected, false]]) {
   for (const [label, example, mutate] of controls) {
@@ -146,7 +178,7 @@ for (const [controls, expected] of [[accepted, true], [rejected, false]]) {
   }
 }
 
-process.stdout.write("Snapshot schema validated native JSON, 4 examples, synthetic accuracy samples, "
+process.stdout.write("Snapshot schema validated native JSON, 6 examples, synthetic accuracy samples, "
   + `${accepted.length} additions and ${rejected.length} negative controls.\n`);
 
 // The hub gives exactly the frozen answers, and Rust tests make sure of that.
@@ -239,7 +271,7 @@ function coverage(label, metrics) {
 }
 coverage("machine", native.metrics);
 native.gpus.forEach((gpu, index) => coverage(`GPU ${index + 1}`, gpu.metrics));
-if (process.env.GITHUB_ACTIONS === "true") {
+if (isHosted) {
   for (const [name, allowed] of Object.entries(hostedStatuses[platform] ?? {})) {
     const { status } = native.metrics[name];
     assert.ok(allowed.includes(status), `${name} is ${status} on a hosted runner, expected ${allowed.join(" or ")}`);

@@ -176,6 +176,7 @@ mod tests {
             metrics: Metrics::default(),
             gpus,
             programs: None,
+            servers: None,
         };
         assert_eq!(violations(&snapshot), [""; 0]);
         snapshot.gpus

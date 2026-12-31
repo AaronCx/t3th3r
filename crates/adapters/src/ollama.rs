@@ -9,7 +9,7 @@ use serde::Deserialize;
 use serde::de::IgnoredAny;
 use serde_json::value::RawValue;
 use std::borrow::Cow;
-use t3th3r_proto::v2::{clean_name, read_items, read_object, read_short_object};
+use t3th3r_proto::v2::{ServerKind, clean_name, read_items, read_object, read_short_object};
 
 /// None of these loads a model, or keeps one loaded.
 const ALLOWED: &[Allowed] = &[
@@ -36,6 +36,10 @@ const MAX_LOADED: usize = 1_000;
 pub struct Ollama;
 
 impl InferenceAdapter for Ollama {
+    fn kind(&self) -> ServerKind {
+        ServerKind::OLLAMA
+    }
+
     fn name(&self) -> &'static str {
         "Ollama"
     }
@@ -139,6 +143,7 @@ fn ask(http: &mut dyn Http, path: &str) -> Result<Vec<u8>, Failure> {
     let reply = http.get(path)?;
     match reply.status {
         200 => Ok(reply.body),
+        500..=599 => Err(Failure::ServerError),
         _ => Err(Failure::BadReply),
     }
 }

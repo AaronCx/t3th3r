@@ -115,6 +115,14 @@ jobs:
             tee "$RUNNER_TEMP/install.txt"
           # Cargo also succeeds when the name matches no test.
           grep -q '^test result: ok\. 1 passed;' "$RUNNER_TEMP/install.txt"
+      - name: Look for model servers on a computer that has none
+        shell: bash
+        run: |
+          test=once_can_look_for_the_model_servers
+          cargo +stable test --locked -p t3th3r --test cli -- --exact --ignored "$test" --color never |
+            tee "$RUNNER_TEMP/servers.txt"
+          # Cargo also succeeds when the name matches no test.
+          grep -q '^test result: ok\. 1 passed;' "$RUNNER_TEMP/servers.txt"
       - uses: actions/setup-node@v4
         with:
           node-version: '22'

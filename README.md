@@ -26,7 +26,7 @@ Linux metrics, adapters for more model servers and for their speed, the rest of 
 The plan is one dashboard that shows every machine you own, the models each one is serving and how much of your AI subscriptions you have used. **Most of this is planned.** Only the readings in the table above, the background agent, a hub with [a first page](#the-page) and [a look at Ollama](#model-servers-on-this-computer) exist today.
 
 1. One install per machine, with no required setup on a local or Tailscale network. *Planned.*
-2. Support for any inference server through adapters. *Begun: `agent servers` lists the models of Ollama.*
+2. Support for any inference server through adapters. *Begun: `agent servers` lists the models of Ollama, and `--servers` puts them into a snapshot.*
 3. Apple Silicon and Windows as equals, with Linux close behind. *In progress on macOS and Windows. Linux is planned.*
 4. Local hardware and cloud subscription usage side by side, read only through methods the vendors document. *Planned.*
 5. A stable, versioned API that other tools can build on. *Planned.*
@@ -54,13 +54,14 @@ cargo run --locked -- schema
 - `--once` writes one snapshot to stdout and exits.
 - `--count N` takes 1 to 3600 samples in one process, one each second, sharing startup costs across the series. Use it in place of `--once`. The example emits 60 newline-delimited JSON objects and flushes each one as soon as it is ready.
 - `--programs` with `--once` or `--count` adds [the programs that use the most](#programs) to each snapshot, on Apple Silicon and on 64-bit Windows. It can stand once, at any place after `agent`.
+- `--servers` with `--once` adds [the model servers of this computer](#model-servers-in-a-snapshot) and their loaded models. The names of models can say what you work on, so keep the output private.
 - `schema` prints the JSON Schema of one snapshot. It explains every reading, and it accepts fields, sources and reasons that a later version adds.
 
 The first read only begins the windows, so the first output comes about one second after the setup. From then on the agent takes one sample each second, counted from the first read, and never waits inside one. **Each rate covers the time since the sample before, so the windows touch.** If a sample begins late, or if it or its output takes too long, the agent goes on at a later second and does not make up for the skipped ones. It stops on an output error. The count limits the number of samples, not the time.
 
 Sources that take long to open stay open for the whole run. If one fails in three samples in a row, the agent closes it and opens it again. It waits at least a minute between two openings, then twice as long each time, up to one hour. So a counter that is missing right after sign-in can still appear later. A read that only takes too long, because every processor is busy, does not count as a failure. Opening again needs much more computing than a read, so on a busy computer it could cost several samples.
 
-With `--once` and `--count` the agent stores and sends nothing. The background agent keeps [a small log](#the-log) without readings, and it sends snapshots only to [the hub that you paired it with](#what-an-agent-sends). **A snapshot names your hardware:** the model of the computer, the processor and the GPUs, the system version and, on Windows, the PCI address of each GPU. It has no computer name, account, serial number or network data. **What a paired agent sends also has [the names of up to ten programs](#programs) with their CPU usage and memory:** five by CPU and five by memory. It has no arguments, paths, window titles or names of documents. You can [stop these names](#send-no-names-of-programs). With `--once` and `--count` they are there only if you ask with `--programs`. The `run_id` of a snapshot is random and new at every start. The clocks still show when the machine was last started, so outputs of the same machine can be matched. Readings and timestamps can still reveal patterns of activity. Keep any redirected output private.
+With `--once` and `--count` the agent stores and sends nothing. The background agent keeps [a small log](#the-log) without readings, and it sends snapshots only to [the hub that you paired it with](#what-an-agent-sends). **A snapshot names your hardware:** the model of the computer, the processor and the GPUs, the system version and, on Windows, the PCI address of each GPU. It has no computer name, account, serial number or network data. **What a paired agent sends also has [the names of up to ten programs](#programs) with their CPU usage and memory:** five by CPU and five by memory. It has no arguments, paths, window titles or names of documents. You can [stop these names](#send-no-names-of-programs). With `--once` and `--count` they are there only if you ask with `--programs`. **With `--servers` a snapshot also has the names of the loaded models,** and such a name can contain an account name or the address of a private registry. A paired agent does not send these. The `run_id` of a snapshot is random and new at every start. The clocks still show when the machine was last started, so outputs of the same machine can be matched. Readings and timestamps can still reveal patterns of activity. Keep any redirected output private.
 
 ## Model servers on this computer
 
@@ -90,6 +91,7 @@ On disk: 5 models
 - **`—` at the memory** means that this version of Ollama does not say it reliably. Most models are in the format GGUF, and they have a number only from version 0.41 on, which is a test version so far. Versions 0.30 to 0.40 can report far too little for them, and older ones only estimate it for many. Models in the format MLX have a number from version 0.33 on. `ollama ps` shows slightly other numbers, because it counts 1 GB as 1,000 MB, and T3TH3R as 1,024 MB.
 - **In the cloud** are models that Ollama lists but that run on other computers. The line is there only if you have some.
 - **Another port:** it looks on port 11434. If your Ollama uses another one, name it, for example `agent servers 11500`.
+- **For a script:** `agent --once --json --servers` puts what it finds [into a snapshot](#model-servers-in-a-snapshot), but only from port 11434.
 
 **It only reads.** It asks four addresses with GET: `/`, `/api/version`, `/api/ps` and `/api/tags`. It loads no model and keeps none loaded. Up to version 0.32.3, Ollama can crash if it is asked for its loaded models at the very moment in which one is loaded or removed. That is rare, and `ollama ps` has the same risk. It connects only to this computer, first to `127.0.0.1` and, if nobody listens there, to `[::1]`. It uses no proxy, stores nothing and sends nothing to a hub. Ollama writes a line into its log for each question.
 
@@ -97,7 +99,7 @@ On disk: 5 models
 
 The exit code is 0 if the look was complete, also if it found no server. It is 1 if a program did not give all answers, and 2 for wrong arguments.
 
-**It was checked only with invented answers,** in the shape of Ollama 0.24.0, 0.40.26 and the test version 0.41.0-rc1. No test asks a real Ollama.
+**It was checked only with invented answers,** in the shape of Ollama 0.24.0, 0.40.26 and the test version 0.41.0-rc1. No test asks a real Ollama. One test and the schema check look at port 11434, but only in CI, on computers without a model server.
 
 ## Run it in the background
 
@@ -716,6 +718,7 @@ The agent prints snapshot format 2.
 | `metrics` | The readings of the whole machine |
 | `gpus` | One entry for each GPU, with a `key`, a `name` and its own `metrics`. The key is `apple` on a Mac. On Windows it is the PCI address, which normally stays the same after a restart. |
 | `programs` | [The programs that use the most](#programs), on Apple Silicon and on 64-bit Windows: in what a paired agent sends, and with `--programs` |
+| `servers` | [The model servers of this computer](#model-servers-in-a-snapshot) and their loaded models: only with `--once --servers` |
 
 Each reading has a unit, a source and one of three states:
 
@@ -737,7 +740,7 @@ Each reading has a unit, a source and one of three states:
 | `out_of_range` | The value is impossible |
 | `read_failed` | The read failed for another reason, or a counter that should be there gave no value |
 | `system_default` | Only for `gpu_wired_limit`: nobody has set a limit |
-| `switched_off` | Only for `programs`: [somebody does not want to send them](#send-no-names-of-programs) |
+| `switched_off` | Only for `programs`: [somebody does not want to send them](#send-no-names-of-programs). A later agent can say it for `servers` too. |
 
 Times are Unix milliseconds. Every rate has `window_start_unix_ms` and `observed_at_unix_ms` for the start and end of its window. These are `cpu_usage`, `active_residency`, `busiest_engine_usage` and all power readings except `system_power` and `board_power`. The other readings have only the observation time.
 
@@ -902,6 +905,62 @@ The source is `windows_process_list`. The agent gets all processes with one call
 
 **So the agent checks these fields at every read on its own process.** The start must be exactly the one that the documented function `GetProcessTimes` gives. The CPU time must lie between two calls of that function, one before the read and one after it. The private working set must be more than 0 and not more than the working set. If anything does not fit, there is no list, and after 10 seconds the reason is `read_failed`. The agent never guesses. The check shows that the fields are in the right place, but not that Windows itself counts right.
 
+### Model servers in a snapshot
+
+```sh
+cargo run --locked -- agent --once --json --servers
+```
+
+With `--servers` the snapshot has the field `servers`: the model servers that answer on this computer, and the models that they have loaded. **So far that is only Ollama on port 11434.** The agent looks once, before the first reading, and asks the same addresses as [`agent servers`](#model-servers-on-this-computer), with the same rare risk for an Ollama up to version 0.32.3. This works on macOS, Windows and Linux and needs no hub. **The name of a model can say what you work on, and it can contain an account name or the address of a private registry,** so keep the output private.
+
+This example is invented:
+
+```json
+"servers": {
+  "status": "measured",
+  "list": [
+    {
+      "kind": "ollama",
+      "port": 11434,
+      "state": "up",
+      "version": "0.41.0",
+      "on_disk": 7,
+      "observed_at_unix_ms": 1699999999000,
+      "models": [
+        { "name": "example-chat:8b", "memory_bytes": 6549825126, "context": 40960 },
+        { "name": "example-small:3b", "context": 4096 }
+      ]
+    }
+  ]
+}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `kind`, `port` | Which server it is, and where it listens |
+| `state` | How it answers, see below |
+| `version` | What the server says, 64 characters at most. Missing if it does not say it |
+| `on_disk` | The number of models on the disk, without those that run in the cloud. Missing if the server did not say it |
+| `observed_at_unix_ms` | When the server said which models are loaded. That is a second or more before `taken_at_unix_ms`. Missing if it did not say it |
+| `models` | The loaded models. `context` is the most tokens that fit in, not what is in use. `memory_bytes` is missing if this version of Ollama does not say it reliably, as with the `—` of `agent servers`. |
+
+| State | Meaning |
+| --- | --- |
+| `up` | The server said which models are loaded |
+| `loading` | That answer did not come within 2 seconds, but the server still says who it is. Most likely it is loading a model, or busy with one. |
+| `no_answer` | The server said who it is, and then the answer did not come or broke off |
+| `bad_answer` | The server answered with an error, or in a way that this agent cannot read |
+
+- **An empty `models` means "none is loaded" only with the state `up`.** With any other state nobody knows which models are loaded.
+- **An empty `list` means that no model server said who it is.** Nobody listens on the port, another program has it, or it did not answer or answered with an error. `agent servers` says which of these it is.
+- **What is missing is unknown, and not 0.**
+- A list has at most 16 servers, and all of them together have at most 32 models. The rest is left out without a sign, so with 32 models in the list a server can have more loaded than it shows. A name has at most 128 bytes, and of a path it has only the last part.
+- If a tunnel or a container brings the Ollama of another computer to this port, its models are in the list too, and nothing in the snapshot says so.
+- A server that hangs delays the output, by about ten seconds at most. It does not change the readings.
+- Later versions can add kinds, states and fields. A state that you do not know means that the server is there. A later agent can also have the status `unavailable` with a `reason` instead of a list, without a time beside it.
+
+**The background agent does not ask model servers and sends no `servers`,** and the hub and its page do not show them. A series with `--count` cannot have them yet.
+
 ## Verify the build
 
 The [CI workflow](.github/workflows/ci.yml) builds and tests on macOS, Windows and Linux. At the [initial M1 merge](https://github.com/AaronCx/t3th3r/pull/1), [all three native jobs and the blocked-source check passed](https://github.com/AaronCx/t3th3r/actions/runs/50682419380). With physical adapter checks enabled, the [Windows capacity build](https://github.com/AaronCx/t3th3r/actions/runs/50709293185) passed native tests and reported GPU utilization, dedicated use and capacity as unavailable on the hosted runner. The [GPU residency build](https://github.com/AaronCx/t3th3r/actions/runs/50716916987) passed its native checks with residency unavailable on the hosted Mac. The [GPU power build](https://github.com/AaronCx/t3th3r/actions/runs/50719443235) also passed, with GPU power unavailable on the hosted Mac. Counter availability varies by hardware, driver and permissions.
@@ -925,7 +984,7 @@ python3 -B scripts/check_npm_licenses.py
 node scripts/check_snapshot_schema.cjs
 ```
 
-The Python tests cover the observer and offline comparison tools using synthetic captures, the check of the background agent using invented logs, and the check of a run of 24 hours using invented databases. The blocked-source check reads every file Git tracks, and every new file it does not ignore, and looks for known private-backend, stored-credential, browser-session and terminal-scraping references. It leaves out only itself and its own test. The schema check validates a native snapshot, two example snapshots and the synthetic captures, and it makes sure that the schema refuses broken ones. It also checks the example answers of the hub against [docs/openapi.json](docs/openapi.json). It runs the debug binary, so build first. On the hosted Mac it also requires measured CPU usage, physical RAM and swap, and a reading for RAM used. Windows CI also checks the declarations of Windows calls against the installed x64 Windows SDK, runs WDDM enumeration, checks the reason on a PC without energy meters, compares [the list of programs](#programs-on-windows) with documented calls and [checks live PDH timestamps](docs/m1-accuracy.md#windows-pdh-timestamps) against the CLI process lifetime. That timing test requires measured CPU usage and checks GPU readings when available. Enumeration can succeed without exposing an eligible GPU.
+The Python tests cover the observer and offline comparison tools using synthetic captures, the check of the background agent using invented logs, and the check of a run of 24 hours using invented databases. The blocked-source check reads every file Git tracks, and every new file it does not ignore, and looks for known private-backend, stored-credential, browser-session and terminal-scraping references. It leaves out only itself and its own test. The schema check validates a native snapshot (in CI with `--servers`), six example snapshots and the synthetic captures, and it makes sure that the schema refuses broken ones. It also checks the example answers of the hub against [docs/openapi.json](docs/openapi.json). It runs the debug binary, so build first. On the hosted Mac it also requires measured CPU usage, physical RAM and swap, and a reading for RAM used. Windows CI also checks the declarations of Windows calls against the installed x64 Windows SDK, runs WDDM enumeration, checks the reason on a PC without energy meters, compares [the list of programs](#programs-on-windows) with documented calls and [checks live PDH timestamps](docs/m1-accuracy.md#windows-pdh-timestamps) against the CLI process lifetime. That timing test requires measured CPU usage and checks GPU readings when available. Enumeration can succeed without exposing an eligible GPU.
 
 **The source of the hub’s page is in `web/`,** built with Svelte. `npm run build` writes `page.html`, `page.js`, `page.css` and `scheme.js` into `crates/hub/src/server`, and `web/src/api.d.ts` from [docs/openapi.json](docs/openapi.json). These files are in Git, so `cargo build` needs no Node. After a change in `web/` or in `docs/openapi.json`, build the page first, because the tests and the hub use these files, and commit them too. CI builds them again on all three systems and compares them. The browser tests try the page in WebKit, also in the size of a phone, and in Chromium. On Windows, CI tries its layout in the installed Edge. A small server gives most of them invented answers. The others start a real hub of this build, so run `cargo build` before them. On Linux they are skipped, because there is no hub yet. Each of these hubs has a home folder of its own, listens only on `127.0.0.1` with a random port, and gets the readings of two invented machines. No test needs a network. In CI these tests run on macOS. `node tests/picture.ts` in `web/` takes [the picture of the page](#t3th3r) and [the one of the themes](#color-themes) again from invented readings. Run it after a change of the look.
 

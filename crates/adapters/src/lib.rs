@@ -3,7 +3,7 @@
 
 use serde::{Deserialize, Deserializer};
 use serde_json::value::RawValue;
-use t3th3r_proto::v2::{MAX_WHOLE, is_hidden};
+use t3th3r_proto::v2::{MAX_WHOLE, ServerKind, clean_model, is_hidden};
 
 pub mod http;
 pub mod ollama;
@@ -38,12 +38,16 @@ pub enum Failure {
     Timeout,
     /// The connection ended before the answer was complete.
     NoAnswer,
+    /// The server says that it has a problem itself: a status from 500 to 599.
+    ServerError,
     /// Too large, no good HTTP, or not what the adapter knows.
     BadReply,
 }
 
 /// What T3TH3R knows about one kind of server. It only asks, and changes nothing.
 pub trait InferenceAdapter {
+    /// The word in a snapshot.
+    fn kind(&self) -> ServerKind;
     fn name(&self) -> &'static str;
     /// Where such a server listens if nobody has changed it.
     fn ports(&self) -> &'static [u16];
@@ -85,11 +89,8 @@ pub struct OnDisk {
     pub cloud: usize,
 }
 
-/// The longest name, in bytes.
-const MAX_NAME: usize = 128;
-
-/// The name of a model without invisible letters, and at most 128 bytes long. Of a path only the last part, because
-/// a folder can have the name of a person. None if nothing is left.
+/// The name of a model as `clean_model` makes it. Of a path only the last part, because a folder can have the name of
+/// a person. None if nothing is left.
 pub fn shown_name(name: &str) -> Option<String> {
     // First, because such a letter could hide that it is a path.
     let name: String = name.chars().filter(|letter| !is_hidden(*letter)).collect();
@@ -103,15 +104,11 @@ pub fn shown_name(name: &str) -> Option<String> {
     let is_path = name.starts_with(['/', '~', '.', '\\']) || has_drive || is_file;
     let name = if is_path {
         let mut parts = name.trim_end_matches(is_split).rsplit(is_split);
-        parts.next()?.trim()
+        parts.next()?
     } else {
         name
     };
-    if name.len() <= MAX_NAME {
-        return (!name.is_empty()).then(|| name.into());
-    }
-    let end = name.floor_char_boundary(MAX_NAME - '…'.len_utf8());
-    Some(format!("{}…", &name[..end]))
+    clean_model(name)
 }
 
 /// Reads a whole number from 1 to `MAX_WHOLE`. Everything else is "not reported", also a text or a list, and does
@@ -177,16 +174,11 @@ mod tests {
     }
 
     #[test]
-    fn a_long_name_ends_after_128_bytes_at_a_whole_letter() {
+    fn only_the_part_that_is_shown_counts_for_the_longest_name() {
         let a = |count| "a".repeat(count);
-        assert_eq!(shown_name(&a(128)), Some(a(128)));
-        assert_eq!(shown_name(&a(129)), Some(a(125) + "…"));
-        // Each has two bytes.
-        assert_eq!(shown_name(&"ü".repeat(64)), Some("ü".repeat(64)));
-        assert_eq!(shown_name(&"ü".repeat(65)), Some("ü".repeat(62) + "…"));
-        // Only the part that is shown counts.
-        let path = format!("/{}/{}", a(200), a(128));
-        assert_eq!(shown_name(&path), Some(a(128)));
+        let path = |count| format!("/{}/{}", a(200), a(count));
+        assert_eq!(shown_name(&path(128)), Some(a(128)));
+        assert_eq!(shown_name(&path(129)), Some(a(125) + "…"));
     }
 
     #[test]
