@@ -11,6 +11,9 @@ export const say = (words: Words, word: string): string => (Object.hasOwn(words,
 /** Those that say something, in one line. */
 export const list = (parts: string[]): string => parts.filter(Boolean).join(', ');
 
+/** "8080, 8081 and 9000". No part has a comma. */
+export const withAnd = (parts: unknown[]): string => parts.join(', ').replace(/, (?=[^,]*$)/, ' and ');
+
 export const heatWord = (level: number): string => ['normal', 'warm', 'hot', 'very hot'][level] ?? `level ${level}`;
 
 /** Nothing for a normal one. */

@@ -393,15 +393,22 @@ fn the_list_says_how_many_models_it_leaves_out() {
     }
 }
 
+/// The two other machines have an Ollama.
 #[test]
 fn a_phone_says_once_who_reports_no_speed() {
-    let other = server("some_kind", 8_000, "up", Some(4), &["example-chat:8b"]);
-    for (one, expected) in [
-        (up(1), "─ Ollama reports no live speed ─"),
-        (other, "─ Ollama, some_kind report no live speed ─"),
+    let lm_studio = || server("lm_studio", 1_234, "up", Some(4), &["example-chat-8b"]);
+    let both = "─ Ollama and LM Studio report no live speed ─";
+    for (list, columns, expected) in [
+        (vec![up(1)], 47, "─ Ollama reports no live speed ─"),
+        (vec![lm_studio()], 47, both),
+        (vec![lm_studio(), up(1)], 47, both),
+        // It has no room there.
+        (vec![lm_studio()], 46, ""),
     ] {
-        let text = text(Link::Live(&with(&[one], 2)), (47, 32), &LIVE);
-        assert_eq!(text.matches("live speed").count(), 1, "{text}");
+        let all = with(&list, 2);
+        let text = text(Link::Live(&all), (columns, 32), &LIVE);
+        let count = usize::from(!expected.is_empty());
+        assert_eq!(text.matches("live speed").count(), count, "{text}");
         assert!(text.contains(expected), "{text}");
     }
 }

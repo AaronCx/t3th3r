@@ -2,6 +2,7 @@
 
 use super::files::{Files, Replacement, create_folder, is_surely_missing, private_file};
 use super::{AGENT, own_files, wait_for_lock};
+use crate::view::words::with_and;
 use crate::{port, visit};
 use std::fs::File;
 use std::io::{self, ErrorKind, Read};
@@ -52,7 +53,8 @@ pub fn add(port: u16) -> Result<String, String> {
 }
 
 pub fn remove(port: u16) -> Result<String, String> {
-    remove_from(&own_files(AGENT)?, port)
+    let usual = visit::usual(std::env::home_dir().as_deref());
+    remove_from(&own_files(AGENT)?, port, &usual)
 }
 
 fn add_to(files: &Files, port: u16) -> Result<String, String> {
@@ -69,11 +71,15 @@ fn add_to(files: &Files, port: u16) -> Result<String, String> {
     ports.push(port);
     write(files, &ports).map_err(|_| NOT_CHANGED)?;
     let who = if is_surely_missing(&files.no_servers) {
-        "A paired agent asks it from now on,\nso far only for Ollama."
+        let servers = visit::adapters(port, true);
+        let names: Vec<_> = servers.iter().map(|one| one.name().into()).collect();
+        let names = with_and(&names);
+        format!("A paired agent asks it from now on,\nfor {names}.")
     } else {
         "But this agent asks no model server now,\n\
          because the file agent.no-servers is there.\n\
          It is in the data folder. See the README."
+            .into()
     };
     Ok(format!(
         "Port {port} is on the list.\n{who}\n\n\
@@ -81,7 +87,7 @@ fn add_to(files: &Files, port: u16) -> Result<String, String> {
     ))
 }
 
-fn remove_from(files: &Files, port: u16) -> Result<String, String> {
+fn remove_from(files: &Files, port: u16, usual: &[u16]) -> Result<String, String> {
     let (mut ports, _lock) = open(files).map_err(|_| NOT_CHANGED)?;
     let place = ports.iter().position(|one| *one == port);
     let mut text = format!("Port {port} was not on the list.");
@@ -92,10 +98,17 @@ fn remove_from(files: &Files, port: u16) -> Result<String, String> {
     }
     // With this file the agent asks no port at all.
     let asks = is_surely_missing(&files.no_servers);
-    if asks && visit::ports(&[]).iter().any(|usual| usual.number == port) {
-        text += "\nBut it is a usual port, so a paired agent\n\
-                 still asks it. To stop all questions, create\n\
-                 the file agent.no-servers in the data folder.";
+    if asks
+        && usual.contains(&port)
+        && let Some(server) = visit::adapters(port, false).first()
+    {
+        text += &format!(
+            "\nBut it is a usual port, so a paired agent\n\
+             still asks it, only for {}. To stop\n\
+             all questions, create the file\n\
+             agent.no-servers in the data folder.",
+            server.name()
+        );
     } else if asks && place.is_some() {
         text += "\nA paired agent stops asking it\nin a few seconds.";
     }
@@ -124,6 +137,10 @@ mod tests {
     use std::fs;
     use std::thread;
     use t3th3r_proto::v2::MAX_SERVERS;
+
+    /// The usual ports with and without LM Studio on this computer.
+    const BOTH: &[u16] = &[11_434, 1_234];
+    const OLLAMA: &[u16] = &[11_434];
 
     fn text(files: &Files) -> String {
         fs::read_to_string(&files.ports).unwrap()
@@ -164,7 +181,10 @@ mod tests {
         fs::write(&file, b"8080\n\xff\n9\n").unwrap();
         assert_eq!(read(&file).unwrap(), Some(vec![8_080, 9]));
         // All of them fit into a snapshot, together with the usual ones.
-        assert!(visit::ports(&[1, 2, 3, 4, 5, 6, 7, 8]).len() <= MAX_SERVERS);
+        let usual = visit::ADAPTERS.iter().flat_map(|one| one.ports());
+        let usual: Vec<_> = usual.copied().collect();
+        let all = visit::ports(&usual, &[1, 2, 3, 4, 5, 6, 7, 8]);
+        assert!(all.len() <= MAX_SERVERS);
     }
 
     /// Then the agent keeps the ports of before.
@@ -179,7 +199,7 @@ mod tests {
         fs::write(&files.ports, &long).unwrap();
         assert!(read(&files.ports).is_err());
         assert_says(add_to(&files, 9), Err(NOT_CHANGED));
-        assert_says(remove_from(&files, 8_080), Err(NOT_CHANGED));
+        assert_says(remove_from(&files, 8_080, BOTH), Err(NOT_CHANGED));
         assert!(text(&files) == long);
 
         fs::remove_file(&files.ports).unwrap();
@@ -194,7 +214,7 @@ mod tests {
         #[cfg(unix)]
         assert!(read(&files.ports).is_err());
         assert_says(add_to(&files, 9), Err(NOT_CHANGED));
-        assert_says(remove_from(&files, 9), Err(NOT_CHANGED));
+        assert_says(remove_from(&files, 9, BOTH), Err(NOT_CHANGED));
     }
 
     #[test]
@@ -204,7 +224,7 @@ mod tests {
         let asked = "
 Port 65535 is on the list.
 A paired agent asks it from now on,
-so far only for Ollama.
+for Ollama and LM Studio.
 
 See what answers there:
   t3th3r agent servers 65535";
@@ -231,6 +251,12 @@ See what answers there:
         }
         let all = "65535\n65534\n11434\n1\n2\n3\n4\n5\n";
         assert_eq!(text(&files), all);
+        // The kind that is at home there is asked first.
+        fs::write(&files.ports, "").unwrap();
+        let studio = asked.replace("65535", "1234");
+        let studio = studio.replace("Ollama and LM Studio", "LM Studio and Ollama");
+        assert_says(add_to(&files, 1_234), Ok(&studio));
+        fs::write(&files.ports, all).unwrap();
         let full = "
 8 ports are on the list, and no more fit.
 Remove one first:
@@ -239,7 +265,7 @@ Remove one first:
         assert_says(add_to(&files, 5), Ok("Port 5 is already on the list."));
         assert_eq!(text(&files), all);
         assert_says(
-            remove_from(&files, 65_534),
+            remove_from(&files, 65_534, BOTH),
             Ok(
                 "Port 65534 is no longer on the list.\nA paired agent stops asking it\nin a few seconds.",
             ),
@@ -253,7 +279,7 @@ Remove one first:
         let home = TestHome::new("remove");
         let files = home.files();
         assert_says(
-            remove_from(&files, 65_535),
+            remove_from(&files, 65_535, BOTH),
             Ok("Port 65535 was not on the list."),
         );
         assert!(!files.ports.exists());
@@ -262,23 +288,34 @@ Remove one first:
 Port 65535 is no longer on the list.
 A paired agent stops asking it
 in a few seconds.";
-        assert_says(remove_from(&files, 65_535), Ok(gone));
+        assert_says(remove_from(&files, 65_535, BOTH), Ok(gone));
         // Without the broken line.
         assert_eq!(text(&files), "11434\n");
         assert_says(
-            remove_from(&files, 65_535),
+            remove_from(&files, 65_535, BOTH),
             Ok("Port 65535 was not on the list."),
         );
-        let usual = "
+        fs::write(&files.ports, "11434\n1234\n").unwrap();
+        for (port, name) in [(11_434, "Ollama"), (1_234, "LM Studio")] {
+            for begin in ["is no longer", "was not"] {
+                let usual = format!(
+                    "Port {port} {begin} on the list.
 But it is a usual port, so a paired agent
-still asks it. To stop all questions, create
-the file agent.no-servers in the data folder.";
-        for begin in [
-            "Port 11434 is no longer on the list.",
-            "Port 11434 was not on the list.",
-        ] {
-            assert_says(remove_from(&files, 11_434), Ok(&format!("{begin}{usual}")));
+still asks it, only for {name}. To stop
+all questions, create the file
+agent.no-servers in the data folder."
+                );
+                assert_says(remove_from(&files, port, BOTH), Ok(&usual));
+            }
         }
+        // Without LM Studio nobody asks its port by himself.
+        fs::write(&files.ports, "11434\n1234\n").unwrap();
+        let gone = gone.replace("65535", "1234");
+        assert_says(remove_from(&files, 1_234, OLLAMA), Ok(&gone));
+        let was_not = "Port 1234 was not on the list.";
+        assert_says(remove_from(&files, 1_234, OLLAMA), Ok(was_not));
+        let (Ok(text) | Err(text)) = remove_from(&files, 11_434, OLLAMA);
+        assert!(text.contains("still asks it, only for Ollama."), "{text}");
         // Not the same as no file. That could be missing only for a moment.
         assert_eq!(read(&files.ports).unwrap(), Some(Vec::new()));
 
@@ -289,7 +326,7 @@ the file agent.no-servers in the data folder.";
             (11_434, "Port 11434 was not on the list."),
             (1, "Port 1 is no longer on the list."),
         ] {
-            assert_says(remove_from(&files, port), Ok(said));
+            assert_says(remove_from(&files, port, BOTH), Ok(said));
         }
     }
 

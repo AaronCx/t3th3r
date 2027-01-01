@@ -8,7 +8,7 @@ import { cents, costOf, dollars, monthly, perHour } from './cost.ts';
 import { nameOf, type Name } from './names.ts';
 import { DASH, count, duration, energy, installed, joined, memory, watts, type Shown } from './numbers.ts';
 import { served } from './servers.ts';
-import { alertWords, list } from './words.ts';
+import { alertWords, list, withAnd } from './words.ts';
 
 type Schemas = components['schemas'];
 type Alert = Schemas['Alert'];
@@ -250,7 +250,7 @@ export function alertLines({ alerts, devices }: Devices, now: number): AlertLine
     // With several ports it is the time of the first one.
     const since = since_ms === null ? 'beginning not known'
       : `${areMore ? 'the first ' : ''}since ${clock(since_ms, now)}`;
-    const all = ports.join(', ').replace(/, (?=\d+$)/, ' and ');
+    const all = withAnd(ports);
     const at = all && `port${areMore ? 's' : ''} ${all}`;
     return { kind, device, before, name, after, since: list([at, since]) };
   });

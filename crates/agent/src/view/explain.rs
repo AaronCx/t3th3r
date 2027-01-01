@@ -63,7 +63,7 @@ pub const WORDS: [(&str, &str); 14] = [
     ),
     (
         "Model server",
-        "A program that runs AI models, such as Ollama.",
+        "A program that runs AI models, such as Ollama or LM Studio. With LM Link, LM Studio also lists models of linked computers.",
     ),
     (
         "Loaded, on disk",

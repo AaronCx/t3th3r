@@ -2,14 +2,13 @@
 //! speed.
 
 use crate::{
-    Allowed, Failure, Found, Http, InferenceAdapter, LoadedModel, NoSize, OnDisk, read_whole,
-    shown_name,
+    Allowed, Failure, Found, Http, InferenceAdapter, LoadedModel, MAX_LOADED, NoSize, OnDisk, ask,
+    each, read_whole, shown_name,
 };
 use serde::Deserialize;
 use serde::de::IgnoredAny;
-use serde_json::value::RawValue;
 use std::borrow::Cow;
-use t3th3r_proto::v2::{ServerKind, clean_name, read_items, read_object, read_short_object};
+use t3th3r_proto::v2::{ServerKind, clean_name, read_object};
 
 /// None of these loads a model, or keeps one loaded.
 const ALLOWED: &[Allowed] = &[
@@ -30,8 +29,6 @@ const ALLOWED: &[Allowed] = &[
         most: 1024 * 1024,
     },
 ];
-/// No computer holds more, so such an answer is wrong.
-const MAX_LOADED: usize = 1_000;
 
 pub struct Ollama;
 
@@ -76,6 +73,7 @@ impl InferenceAdapter for Ollama {
             format: Option<String>,
         }
         let body = ask(http, "/api/ps")?;
+        let version = server.version.as_deref();
         let mut models = Vec::new();
         each(&body, |model: Loaded| {
             if models.len() == MAX_LOADED {
@@ -85,7 +83,7 @@ impl InferenceAdapter for Ollama {
             let is_mlx = format.as_deref() == Some("safetensors");
             models.push(LoadedModel {
                 name: shown_name(&model.name)?,
-                memory_bytes: if measures(&server.version, is_mlx) {
+                memory_bytes: if version.is_some_and(|version| measures(version, is_mlx)) {
                     model.size.ok_or(NoSize::NotReported)
                 } else {
                     Err(NoSize::Unreliable)
@@ -135,17 +133,9 @@ fn recognize(http: &mut dyn Http) -> Result<Found, Failure> {
     let body = ask(http, "/api/version")?;
     let version: Version = read_object(&body).map_err(|_| Failure::BadReply)?;
     let version = clean_name(&version.version).ok_or(Failure::BadReply)?;
-    Ok(Found { version })
-}
-
-/// The body of a good answer. The text of an error can hold a path, so nobody gets it.
-fn ask(http: &mut dyn Http, path: &str) -> Result<Vec<u8>, Failure> {
-    let reply = http.get(path)?;
-    match reply.status {
-        200 => Ok(reply.body),
-        500..=599 => Err(Failure::ServerError),
-        _ => Err(Failure::BadReply),
-    }
+    Ok(Found {
+        version: Some(version),
+    })
 }
 
 /// Whether this version measures how much memory a model takes. For many models in the format GGUF it is only an
@@ -158,27 +148,4 @@ fn measures(version: &str, is_mlx: bool) -> bool {
         return false;
     };
     major > 0 || minor >= if is_mlx { 33 } else { 41 }
-}
-
-/// Gives each entry of the list to `take`. If one cannot be read, or if `take` refuses one, the whole answer is bad,
-/// because a list without it would look right.
-fn each<'a, T: Deserialize<'a>>(
-    body: &'a [u8],
-    mut take: impl FnMut(T) -> Option<()>,
-) -> Result<(), Failure> {
-    #[derive(Deserialize)]
-    struct List<'a> {
-        #[serde(borrow)]
-        models: &'a RawValue,
-    }
-    let list: List = read_object(body).map_err(|_| Failure::BadReply)?;
-    let mut json = serde_json::Deserializer::from_str(list.models.get());
-    let mut is_good = true;
-    let read = read_items(&mut json, |entry| {
-        is_good = is_good && read_short_object(entry).ok().and_then(&mut take).is_some();
-    });
-    match read {
-        Ok(()) if is_good => Ok(()),
-        _ => Err(Failure::BadReply),
-    }
 }

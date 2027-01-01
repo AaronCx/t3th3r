@@ -429,7 +429,7 @@ pub struct Count {
 /// One port of a machine on which a model server is, or should be.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
 pub struct Server {
-    /// `ollama`. `unknown`: somebody has added this port, and no server there has said who it is.
+    /// `ollama`, `lm_studio`. `unknown`: somebody has added this port, and no server there has said who it is.
     pub kind: Cow<'static, str>,
     pub port: u16,
     /// `up`: it says which models are loaded. `loading`: it does not say it now, because it loads a model or is

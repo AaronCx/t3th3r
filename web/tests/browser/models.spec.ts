@@ -1,6 +1,6 @@
 // The model servers of the machines: on the cards, in the notes and in the details.
 import type { Page } from '@playwright/test';
-import { desk, type Device, laptop, ollama, port, serve, served, type Server, studio } from './answers.ts';
+import { desk, type Device, laptop, lmStudio, ollama, port, serve, served, type Server, studio } from './answers.ts';
 import { expect, test } from './fake.ts';
 import { cardOf, cards, LINE, misplaced, note, opened, part, resize, show, style, WIDTHS } from './look.ts';
 
@@ -82,6 +82,42 @@ test('each new value opens its own note, and Escape gives the focus back', async
     await expect(note(page)).toHaveCount(0);
     await expect(button).toBeFocused();
   }
+});
+
+test('each kind of server has its name and its shape, and one that the page does not know has none', async ({ page, hub }) => {
+  const chat = 'example/example-chat-8b';
+  await show(page, hub, served(
+    serve(studio(), lmStudio([chat, `${chat}:2`]), ollama(['example-chat:8b'], { port: 8080 })),
+    // That is a word of JavaScript too.
+    serve(studio('New'), ollama(['example-chat:8b'], { kind: 'constructor' })),
+  ));
+  await expect(part(page, 'Studio', '.server')).toHaveText(['LM Studio', 'Ollama'], LINE);
+  const shapes = (place: string) =>
+    part(page, 'Studio', `${place} path`).evaluateAll((all) => all.map((one) => one.getAttribute('d')));
+  const [first, second, third] = await shapes('.chip');
+  expect([first === second, first === third]).toEqual([true, false]);
+  expect(await shapes('.server')).toEqual([first, third]);
+  await expect(part(page, 'New', '.server')).toHaveText('constructor', LINE);
+  await expect(part(page, 'New', '.kind')).toHaveCount(0);
+
+  for (const width of [320, 390, 1360]) {
+    await resize(page, width);
+    await cardOf(page, 'Studio').locator('button.decode').click();
+    await expect(note(page)).toContainText('Ollama and LM Studio report no live speed.');
+    expect(await page.evaluate(misplaced), `${width} px`).toEqual([]);
+    await page.keyboard.press('Escape');
+  }
+  await cardOf(page, 'Studio').locator('.served').click();
+  await expect(note(page).locator('.row')).toHaveText([
+    `${chat} — LM Studio, port 1234, 3.2 s ago`, `${chat}:2 — LM Studio, port 1234, 3.2 s ago`,
+    'example-chat:8b 6.0 of 48 GB Ollama, 0.41.0, port 8080, 3.2 s ago',
+  ], LINE);
+  await page.keyboard.press('Escape');
+  await cardOf(page, 'Studio').locator('.head').click();
+  await expect(opened(page).locator('h4')).toHaveText(
+    ['LM Studio port 1234, 3.2 s ago', 'Ollama 0.41.0, port 8080, 3.2 s ago'], LINE);
+  await expect(opened(page).locator('.room .gauge')).toHaveText(
+    ['Context up to 16.4K', 'Context up to 16.4K', 'Context up to 32.8K', 'Memory 6.0 of 48 GB'], LINE);
 });
 
 test('from six models or three servers on there is a number, and everything is one tap away', async ({ page, hub }) => {

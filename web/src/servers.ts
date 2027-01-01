@@ -7,7 +7,7 @@ import type { components } from './api.d.ts';
 import { hasReading, isCard, mainGpu, valueOf } from './card.ts';
 import { HIDDEN, visible } from './names.ts';
 import { DASH, used, type Shown } from './numbers.ts';
-import { list, reasonWord, say } from './words.ts';
+import { list, reasonWord, say, withAnd } from './words.ts';
 
 type Schemas = components['schemas'];
 type Device = Schemas['Device'];
@@ -49,7 +49,7 @@ const UNKNOWN = 'unknown';
 /** The hub forgets the models of a server without an answer after the same time. */
 const GONE_MS = 60_000;
 
-const NAMES = { ollama: 'Ollama' };
+const NAMES = { ollama: 'Ollama', lm_studio: 'LM Studio' };
 const TEXTS = { loading: 'busy or loading', bad_answer: 'no usable answer' };
 /** Below a dash, if there is a server that could say more. */
 export const NOT_REPORTED = 'not reported';
@@ -69,7 +69,14 @@ const least = (count: Schemas['Count'] | null | undefined): string =>
 export const fit = <T>(all: T[], room: number): [shown: T[], more: number] =>
   (all.length > room ? [all.slice(0, room - 1), all.length - room + 1] : [all, 0]);
 
-export const kindName = (kind: string): string => visible(say(NAMES, kind));
+const kindName = (kind: string): string => visible(say(NAMES, kind));
+
+/** Why "Decode" is a dash. Ollama comes first, and then the others in the order of their names. */
+export function noSpeed(kinds: string[]): string {
+  const isFirst = (name: string): number => Number(name === NAMES.ollama);
+  const names = kinds.map(kindName).sort().sort((a, b) => isFirst(b) - isFirst(a));
+  return `${withAnd(names)} report${names.length > 1 ? '' : 's'} no live speed`;
+}
 
 /** With its port if there are two of its kind. */
 const nameOf = ({ kind, port }: Server, all: Server[]): string => (kind === UNKNOWN ? `port ${port}`

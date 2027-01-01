@@ -8,7 +8,7 @@ import { card, gpuNames, gpusOf, isCard, mainGpu, valueOf, type Card, type Field
 import { inWords, perHour } from './cost.ts';
 import { visible } from './names.ts';
 import { DASH, degrees, duration, joined, percent, rpm, used, watts, type Shown } from './numbers.ts';
-import { kindName, NOT_REPORTED, served, serversOf, type ServerDetails } from './servers.ts';
+import { noSpeed, NOT_REPORTED, served, serversOf, type ServerDetails } from './servers.ts';
 import { from, heatWord, how, list, pressureLevel, problemWord, sourceWord } from './words.ts';
 
 type Schemas = components['schemas'];
@@ -219,8 +219,8 @@ export function source(
   const part = parts.find(({ kind }) => kind === place);
   if (part) {
     const { value, below } = part;
-    const kinds = below === NOT_REPORTED && names.length > 0 ? device.servers!.sum.silent_kinds.map(kindName) : [];
-    const speed = kinds.length > 0 ? `${list(kinds)} report${kinds.length > 1 ? '' : 's'} no live speed.` : '';
+    const hasReason = below === NOT_REPORTED && names.length > 0;
+    const speed = hasReason ? `${noSpeed(device.servers!.sum.silent_kinds)}.` : '';
     return note({ value, unit: '', below: below || missing }, place === 'streams' ? { texts: [STREAMS] }
       : place === 'decode' ? { texts: [DECODE, speed] }
         : modelsOf(device, serversOf(device, now, later, isHidden), value, last(device, isOld)));

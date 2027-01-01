@@ -107,7 +107,7 @@ fn port(word: &str) -> Option<u16> {
 #[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
 #[derive(Debug, PartialEq)]
 enum ServersCommand {
-    /// At this port, or at the usual one and those on the list.
+    /// At this port, or at the usual ones and those on the list.
     Look(Option<u16>),
     Add(u16),
     Remove(u16),
@@ -438,7 +438,8 @@ fn main() -> ExitCode {
                 let mut collector = NativeCollector;
                 // First, so that a server that hangs holds up no reading.
                 let seen = servers.then(|| {
-                    let ports = visit::ports(&background::ports::added());
+                    let usual = visit::usual(std::env::home_dir().as_deref());
+                    let ports = visit::ports(&usual, &background::ports::added());
                     visit::once(&visit::Native(&collector), ports)
                 });
                 let out = io::stdout().lock();

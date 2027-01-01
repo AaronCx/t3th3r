@@ -9,7 +9,7 @@ import { addEvent, addHistory, asked, begin, graph, lastGap, scale, type Lines }
 import { fullName } from '../../src/names.ts';
 import { DASH, energy, installed, joined, percent, used, watts } from '../../src/numbers.ts';
 import { nextSort, programOf, table, type Table, type View } from '../../src/programs.ts';
-import { noAnswer, served, splitName, tokens } from '../../src/servers.ts';
+import { noAnswer, noSpeed, served, splitName, tokens } from '../../src/servers.ts';
 import { alertLines, totals, type Sum } from '../../src/totals.ts';
 import { heatWord, reasonWord } from '../../src/words.ts';
 
@@ -304,6 +304,7 @@ const RULES: Record<string, (from: any) => unknown> = {
     };
   },
   'no answer': ({ now, age }) => noAnswer(age ?? undefined, timeOf(now)),
+  'no speed': (kinds) => noSpeed(kinds),
   'model name': (name) => splitName(name),
   context: (limit) => tokens(limit),
   points: (steps) => pointsOf(steps),

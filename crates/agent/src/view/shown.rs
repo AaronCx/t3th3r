@@ -1028,6 +1028,10 @@ mod tests {
                     let name = words::visible(from.as_str().unwrap());
                     json!(models::split(name.trim()))
                 }
+                "no speed" => {
+                    let kinds = from.as_array().unwrap().iter();
+                    json!(models::no_speed(kinds.map(|kind| kind.as_str().unwrap())))
+                }
                 "context" => json!(models::tokens(from.as_u64().unwrap())),
                 "highest watts" => {
                     let watts: Vec<f64> = serde_json::from_value(from.clone()).unwrap();

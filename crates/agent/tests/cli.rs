@@ -2,6 +2,7 @@ use fake::{Answer, FakeServer, answer};
 use serde_json::{Value, json};
 use std::io::ErrorKind;
 use std::net::{TcpListener, TcpStream};
+use std::path::Path;
 use std::process::{Command, Output};
 use std::time::{Duration, Instant};
 use t3th3r_proto::v2::{
@@ -18,8 +19,20 @@ const LISTS_PROGRAMS: bool = cfg!(any(
     all(windows, target_pointer_width = "64")
 ));
 
+/// A folder without anything of LM Studio, whatever this computer has.
+const HOME: &str = env!("CARGO_TARGET_TMPDIR");
+
+/// The program with this home folder, so that no test looks into the real one.
+fn program_in(home: impl AsRef<Path>) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_t3th3r"));
+    for name in ["HOME", "USERPROFILE", "LOCALAPPDATA"] {
+        command.env(name, home.as_ref());
+    }
+    command
+}
+
 fn run(args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_t3th3r"))
+    program_in(HOME)
         .args(args)
         .output()
         .unwrap_or_else(|_| panic!("could not run agent"))
@@ -425,12 +438,26 @@ fn once_can_list_the_programs() {
 
 /// Every other test here leaves this option out, or uses it only where the program refuses it.
 #[test]
-#[ignore = "asks port 11434, so only the CI runs it"]
+#[ignore = "asks the usual ports, so only the CI runs it"]
 fn once_can_look_for_the_model_servers() {
     assert_eq!(std::env::var("CI").as_deref(), Ok("true"), "only in CI");
     let args = ["agent", "--servers", "--once", "--programs", "--json"];
     let servers = snapshots(&args, 1).remove(0).servers;
     assert!(matches!(servers, Some(Servers::Measured { .. })));
+
+    // The port of LM Studio is asked only if that is installed.
+    let home = Path::new(HOME).join("with LM Studio");
+    std::fs::create_dir_all(home.join(".lmstudio")).unwrap();
+    let start = Instant::now();
+    for (home, text) in [
+        (Path::new(HOME), "\nPort 1234 was not asked, "),
+        (&home, "\nNothing answers on port 1234 (LM Studio).\n"),
+    ] {
+        let said = || program_in(home).args(["agent", "servers"]).output();
+        while !String::from_utf8_lossy(&said().unwrap().stdout).contains(text) {
+            assert!(start.elapsed() < Duration::from_secs(60), "never {text}");
+        }
+    }
 }
 
 /// Late or failed passes make the windows longer, but these rules hold on a busy computer too.
@@ -476,12 +503,9 @@ fn assert_servers(port: u16, code: i32, expected: &str) {
     let address = format!("http://{}", proxy.local_addr().unwrap());
     let start = Instant::now();
     loop {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_t3th3r"));
+        let mut command = program_in("relative");
         for name in ["HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"] {
             command.env(name, &address);
-        }
-        for name in ["HOME", "LOCALAPPDATA"] {
-            command.env(name, "relative");
         }
         let port = port.to_string();
         let output = command.args(["agent", "servers", &port]).output();
@@ -547,12 +571,53 @@ In the cloud: 2 models
 }
 
 #[test]
+fn servers_prints_the_loaded_models_of_an_lm_studio_on_this_computer() {
+    let server = FakeServer::start("127.0.0.1", |request| {
+        let body = if request.starts_with("GET /api/v1/models HTTP/1.1\r\n") {
+            include_str!("../../adapters/tests/fixtures/lm_studio/0.4.32/models.json")
+        } else {
+            r#"{"error":"Unexpected endpoint or method. (GET /)"}"#
+        };
+        answer(200, body)
+    });
+    let port = server.place.port();
+    let expected = format!(
+        "\
+LM Studio, port {port}
+
+Loaded now: 4 models
+  example/example-chat-8b
+    Memory:  not reported
+    Context: up to 16,384 tokens
+  example/example-chat-8b:2
+    Memory:  not reported
+    Context: up to 4,096 tokens
+  desk-helper
+    Memory:  not reported
+    Context: up to 32,768 tokens
+  text-embedding-example-v1
+    Memory:  not reported
+    Context: up to 2,048 tokens
+On disk: 5 models
+"
+    );
+    assert_servers(port, 0, &expected);
+    // On a port that somebody names, the kinds come one after the other.
+    let list = "/api/v1/models";
+    let asked = ["/", list, list, list].map(|path| {
+        format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n")
+    });
+    let requests = server.requests();
+    assert!(requests.ends_with(&asked), "{requests:?}");
+}
+
+#[test]
 fn servers_says_if_nobody_answers_on_a_port() {
     // Nobody listens on this port, and nobody else can get it.
     let other = TcpListener::bind("127.0.0.1:0").unwrap();
     let taken = TcpStream::connect(other.local_addr().unwrap()).unwrap();
     let port = taken.local_addr().unwrap().port();
-    let nobody = format!("No model server found.\nNothing answers on port {port} (Ollama).\n");
+    let nobody = format!("No model server found.\nNothing answers on port {port}.\n");
     assert_servers(port, 0, &nobody);
 
     let server = FakeServer::start("127.0.0.1", |_| Answer::Silence);
@@ -601,7 +666,7 @@ fn rejected_arguments_emit_only_usage() {
         &["agent", "--once", "run"],
         &["agent", "install", "--force"],
         &["agent", "uninstall", "uninstall"],
-        // Never "servers" alone: that asks a real Ollama on this computer.
+        // Never "servers" alone: that asks the real servers on this computer.
         &["agent", "servers", "0"],
         &["agent", "servers", "65536"],
         &["agent", "servers", "synthetic-sensitive-input"],
@@ -700,12 +765,7 @@ fn a_command_without_a_home_folder_prints_an_error_and_returns_1() {
         &["status", "--line"],
     ] {
         // Without the full path of a home folder nothing is installed or changed.
-        let output = Command::new(env!("CARGO_BIN_EXE_t3th3r"))
-            .args(command)
-            .env("HOME", "relative")
-            .env("LOCALAPPDATA", "relative")
-            .output()
-            .unwrap();
+        let output = program_in("relative").args(command).output().unwrap();
         assert_eq!(output.status.code(), Some(1));
         assert!(output.stdout.is_empty());
         assert_eq!(
@@ -721,7 +781,7 @@ mod background {
     use std::fs::{self, File};
     use std::io::Read;
     use std::path::{Path, PathBuf};
-    use std::process::{Child, Command, Stdio};
+    use std::process::{Child, Stdio};
     use std::thread::sleep;
     use std::time::{Duration, Instant};
 
@@ -784,10 +844,8 @@ mod background {
         /// Its stderr goes into a file, because nobody can read a pipe with a time limit.
         fn start(home: &Path, stderr: &str) -> Self {
             let stderr = home.join(stderr);
-            let process = Command::new(env!("CARGO_BIN_EXE_t3th3r"))
+            let process = super::program_in(home)
                 .args(["agent", "run"])
-                .env("HOME", home)
-                .env("LOCALAPPDATA", home)
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
                 .stderr(File::create(&stderr).unwrap())
@@ -832,9 +890,8 @@ mod background {
     fn a_port_stays_on_the_list_until_somebody_removes_it() {
         let home = Home::new("ports");
         let say = |verb: &str, port: u16| {
-            let mut command = Command::new(env!("CARGO_BIN_EXE_t3th3r"));
+            let mut command = super::program_in(&home.0);
             command.args(["agent", "servers", verb, &port.to_string()]);
-            command.env("HOME", &home.0).env("LOCALAPPDATA", &home.0);
             let output = command.output().unwrap();
             let text = |bytes| String::from_utf8(bytes).unwrap();
             let code = output.status.code().unwrap();
@@ -845,7 +902,7 @@ mod background {
             good(&format!(
                 "Port {port} is on the list.\n\
                  A paired agent asks it from now on,\n\
-                 so far only for Ollama.\n\n\
+                 for Ollama and LM Studio.\n\n\
                  See what answers there:\n  \
                  t3th3r agent servers {port}"
             ))
@@ -868,6 +925,16 @@ mod background {
         );
         let text = fs::read_to_string(file).unwrap();
         assert_eq!(text, "2\n3\n4\n5\n6\n7\n8\n9\n");
+
+        // Only with LM Studio in this home folder is its port a usual one.
+        assert_eq!(say("remove", 1234), good("Port 1234 was not on the list."));
+        fs::create_dir(home.0.join(".lmstudio")).unwrap();
+        let usual = "Port 1234 was not on the list.\n\
+                     But it is a usual port, so a paired agent\n\
+                     still asks it, only for LM Studio. To stop\n\
+                     all questions, create the file\n\
+                     agent.no-servers in the data folder.";
+        assert_eq!(say("remove", 1234), good(usual));
     }
 
     #[test]

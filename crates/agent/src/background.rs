@@ -49,6 +49,7 @@ pub fn run() -> Result<(), &'static str> {
     let asking = Asking::start(|| asking::Native {
         clock: NativeCollector::default(),
         ports,
+        home: std::env::home_dir(),
     });
     let collector = &mut NativeCollector::default();
     let wait = std::thread::sleep;
@@ -249,7 +250,7 @@ mod tests {
         asked: Arc<Mutex<Vec<(u64, String)>>>,
     }
 
-    /// What is on the usual port.
+    /// What is on the usual port of Ollama. Nobody is on the one of LM Studio.
     #[derive(Clone, Default)]
     enum OnPort {
         #[default]
@@ -265,8 +266,12 @@ mod tests {
         }
 
         fn open(&self, port: u16, _: &'static [Allowed]) -> Box<dyn Http> {
-            assert_eq!(port, 11434);
-            Box::new(self.clone())
+            let mut servers = self.clone();
+            if port != 11434 {
+                assert_eq!(port, 1234);
+                servers.on_port = OnPort::Nobody;
+            }
+            Box::new(servers)
         }
     }
 
@@ -275,6 +280,10 @@ mod tests {
 
         fn added(&self) -> io::Result<Option<Vec<u16>>> {
             Ok(None)
+        }
+
+        fn usual(&self) -> Vec<u16> {
+            vec![11434, 1234]
         }
     }
 
@@ -632,8 +641,11 @@ mod tests {
         words.flatten().map(String::from).collect()
     }
 
-    /// A visit that finds everything.
-    const WHOLE: &str = "//api/version/api/ps/api/tags";
+    /// A visit to an Ollama that says everything, and then the question for an LM Studio.
+    const WHOLE: &str = "//api/version/api/ps/api/tags/api/v1/models";
+    /// Both visits if nobody is there.
+    #[cfg(unix)]
+    const NOBODY: &str = "//api/v1/models";
 
     #[test]
     fn an_agent_asks_the_model_servers_from_the_moment_in_which_it_has_a_hub() {
@@ -728,9 +740,9 @@ mod tests {
         drop(end);
     }
 
-    /// The other tests here invent the waits and the file, and only the CI lets a real agent ask.
+    /// The other tests here invent the waits and the files, and only the CI lets a real agent ask.
     #[test]
-    fn the_real_system_waits_and_reads_the_added_ports() {
+    fn the_real_system_waits_reads_the_added_ports_and_looks_for_lm_studio() {
         use asking::System;
         let home = TestHome::new("real system");
         let files = home.files();
@@ -738,10 +750,14 @@ mod tests {
         let system = asking::Native {
             clock: Fake::default(),
             ports: files.ports.clone(),
+            home: Some(home.0.clone()),
         };
         assert_eq!(system.added().unwrap(), None);
         fs::write(&files.ports, "8080\n").unwrap();
         assert_eq!(system.added().unwrap(), Some(vec![8080]));
+        assert_eq!(system.usual(), [11434]);
+        fs::create_dir(home.0.join(".lmstudio")).unwrap();
+        assert_eq!(system.usual(), [11434, 1234]);
         let start = Instant::now();
         system.wait(Duration::from_millis(100));
         assert!(start.elapsed() >= Duration::from_millis(50));
@@ -769,7 +785,7 @@ mod tests {
         });
         assert_eq!(result, Err("Could not read the system clocks."));
         assert_eq!(collector.read_ms, [4_000, 5_000]);
-        assert_eq!(collector.asked(), [(4, "/".into())]);
+        assert_eq!(collector.asked(), [(4, NOBODY.into())]);
     }
 
     /// The agent sends names and asks for them only if the file is surely not there. For root this test fails, because
@@ -800,7 +816,7 @@ mod tests {
         assert_eq!(collector.read_ms, seconds.map(|second| second * 1_000));
         assert_eq!(
             collector.asked(),
-            [2, 10].map(|second| (second, "/".into()))
+            [2, 10].map(|second| (second, NOBODY.into()))
         );
     }
 

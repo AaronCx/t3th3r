@@ -1844,7 +1844,7 @@ fn the_last_row_has_only_the_keys_that_do_something() {
             LIVE,
             "q Quit t Theme ? Explain",
         ),
-        (Link::Live(&three), (80, 60), explained(0), "q Quit ? Close"),
+        (Link::Live(&three), (80, 62), explained(0), "q Quit ? Close"),
         (
             Link::Live(&three),
             (45, 12),

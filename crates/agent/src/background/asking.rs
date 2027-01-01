@@ -37,6 +37,8 @@ pub trait System: visit::System {
     fn wait(&self, time: Duration);
     /// The ports that somebody added. None if there is no file.
     fn added(&self) -> io::Result<Option<Vec<u16>>>;
+    /// The usual ports of the servers that can be here. See `visit::usual`.
+    fn usual(&self) -> Vec<u16>;
 }
 
 /// The collector only gives the time. Nobody opens it.
@@ -44,6 +46,7 @@ pub struct Native<C> {
     pub clock: C,
     /// The file with the added ports.
     pub ports: PathBuf,
+    pub home: Option<PathBuf>,
 }
 
 impl<C: Collector> visit::System for Native<C> {
@@ -63,6 +66,10 @@ impl<C: Collector> System for Native<C> {
 
     fn added(&self) -> io::Result<Option<Vec<u16>>> {
         ports::read(&self.ports)
+    }
+
+    fn usual(&self) -> Vec<u16> {
+        visit::usual(self.home.as_deref())
     }
 }
 
@@ -345,6 +352,8 @@ struct Asker<S> {
     seats: Vec<Seat>,
     /// What the file said the last time that somebody could read it.
     added: Vec<u16>,
+    /// The answers of the last two looks at the home folder, the newest one first.
+    usual: [Vec<u16>; 2],
     read_ms: Option<u64>,
     /// Whether the file was missing the last time.
     is_missing: bool,
@@ -362,6 +371,7 @@ impl<S: System + 'static> Asker<S> {
             line: Rc::new(line),
             seats: Vec::new(),
             added: Vec::new(),
+            usual: Default::default(),
             read_ms: None,
             is_missing: false,
         }
@@ -381,11 +391,14 @@ impl<S: System + 'static> Asker<S> {
             }
         }
         let Some(era) = era else { return false };
-        self.read_added(now);
+        self.read_disk(now);
         self.set_seats(now);
 
         let due = self.seats.iter_mut();
         let due = due.filter(|seat| seat.next_ms <= now + EARLY_MS);
+        // Nobody connects to the port of a server that was not there a moment ago.
+        let due =
+            due.filter(|seat| seat.port.is_added || self.usual[0].contains(&seat.port.number));
         // The good servers first, because a visit to another port can take four seconds. But no port waits for ever.
         let due = due.min_by_key(|seat| seat.next_ms + if seat.is_good { 0 } else { BEHIND_MS });
         let is_due = due.is_some();
@@ -403,14 +416,18 @@ impl<S: System + 'static> Asker<S> {
         is_due
     }
 
-    /// Reads the file at most twice a second. If nobody can read it, the ports of before stay.
-    fn read_added(&mut self, now: u64) {
+    /// Looks at the home folder and reads the file, at most twice a second. If nobody can read the file, its ports of
+    /// before stay.
+    fn read_disk(&mut self, now: u64) {
         if self.read_ms.is_some_and(|then| now - then < APART_MS) {
             return;
         }
         self.read_ms = Some(now);
+        self.usual.swap(0, 1);
+        self.usual[0] = self.line.system.usual();
         let added = self.line.system.added();
-        // Windows can miss a file for a moment while it is replaced. So it is gone only if it is missing twice in a row.
+        // Windows can miss a file for a moment while it is replaced. So it is gone only if it is missing twice in a
+        // row. In the home folder it is the same.
         let was_missing = mem::replace(&mut self.is_missing, matches!(added, Ok(None)));
         match added {
             Ok(Some(ports)) => self.added = ports,
@@ -419,15 +436,21 @@ impl<S: System + 'static> Asker<S> {
         }
     }
 
-    /// Makes one for each port of now. Those that were there keep their times.
+    /// Makes one for each port of now. Those that were there keep their times, unless others are asked there now.
     fn set_seats(&mut self, now: u64) {
         let mut old = mem::take(&mut self.seats);
-        for port in visit::ports(&self.added) {
+        for port in visit::ports(&self.usual.concat(), &self.added) {
             let place = old.iter().position(|seat| seat.port.number == port.number);
             self.seats.push(match place {
                 Some(place) => {
                     let mut seat = old.swap_remove(place);
-                    seat.port.is_added = port.is_added;
+                    let is_new = port.is_added && !seat.port.is_added;
+                    if seat.port.set_added(port.is_added) {
+                        seat = Seat::new(seat.port, now);
+                    } else if is_new && !seat.is_good {
+                        // Another server can have taken the place of the one that it knows.
+                        seat.next_ms = now;
+                    }
                     seat
                 }
                 None => Seat::new(port, now),
