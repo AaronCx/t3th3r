@@ -404,9 +404,9 @@ pub struct ServerSum {
     /// How many answers run now. It is null with `unknown`.
     #[schema(required = true)]
     pub streams: Option<Count>,
-    /// How many models are loaded. An agent sends 32 for its machine at most. It is null if nobody knows one
-    /// and a server does not say it, and without a server. Then a port of the kind `unknown` can still be in a
-    /// list.
+    /// How many models are loaded. An agent sends 32 for its machine at most, and with so many it is `at_least`.
+    /// It is null if nobody knows one and a server does not say it, and without a server. Then a port of the kind
+    /// `unknown` can still be in a list.
     #[schema(required = true)]
     pub models: Option<Count>,
     /// How many models are on the disks. It is null as `models` is.
@@ -421,7 +421,7 @@ pub struct ServerSum {
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
 pub struct Count {
     pub value: u64,
-    /// Whether there can be more, because a server does not say it.
+    /// Whether there can be more, because a server does not say it, or because a machine has 32 models here.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub at_least: bool,
 }
@@ -469,7 +469,7 @@ pub struct Server {
     /// How many answers run now. It is null if the server does not say it. No agent sends it yet.
     #[schema(required = true)]
     pub streams: Option<u64>,
-    /// The models that are loaded, in the order of the server. An empty list says that none is. But if all
+    /// The models that are loaded, in the order of their names. An empty list says that none is. But if all
     /// servers of the machine together have 32 here, more can be loaded, also on one with an empty list. It is
     /// null if nobody knows it: with `up` they are always here, and with any other state for a minute after the
     /// server last named one.

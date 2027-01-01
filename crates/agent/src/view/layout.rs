@@ -6,6 +6,7 @@ use super::cells::{Grid, Style, cut, ink, width, wrap};
 use super::colors::*;
 use super::explain;
 use super::machines::{self, Form, Graphs, Plan, last_machine, plan};
+use super::models;
 use super::past::Past;
 use super::programs::{self, List, ORDER_MS, Sort, View};
 use super::schemes::Scheme;
@@ -61,7 +62,7 @@ pub struct State {
     /// How many rows stand above the visible ones, in the list that the arrows scroll.
     pub scrolled: usize,
     pub sort: Sort,
-    /// Whether the names of the programs are hidden.
+    /// Whether the names of the programs and models are hidden.
     pub is_hidden: bool,
     /// An arrow has chosen the program, so its row stays visible. After `s` the list begins with its first row.
     pub is_followed: bool,
@@ -168,6 +169,10 @@ fn usable(fleet: Option<&Fleet>, body: Option<&Body>, state: &State) -> Vec<Key>
     let has_many = fleet.is_some_and(|fleet| fleet.machines.len() > 1);
     let has_programs =
         body.is_some_and(|body| body.plan.programs > 0 && !body.list.rows.is_empty());
+    let has_models = body.is_some_and(|body| {
+        let mut models = body.machines.iter().filter_map(|one| one.models.as_ref());
+        body.plan.has_models && models.any(|models| !models.names.is_empty())
+    });
     let (names, sort) = match state.is_hidden {
         true => ("Show names", "Sort by CPU or memory"),
         false => ("Hide names", "Sort by CPU, memory, name"),
@@ -185,7 +190,10 @@ fn usable(fleet: Option<&Fleet>, body: Option<&Body>, state: &State) -> Vec<Key>
             has_many && body.is_some(),
             ("m", "Machine", "All machines, or one of them"),
         ),
-        (has_programs, ("h", names, "Hide or show names of programs")),
+        (
+            has_programs || has_models,
+            ("h", names, "Hide or show the names of programs and models"),
+        ),
         (
             state.scheme.is_some(),
             ("t", "Theme", "Other colors for this view"),
@@ -197,24 +205,38 @@ fn usable(fleet: Option<&Fleet>, body: Option<&Body>, state: &State) -> Vec<Key>
     keys.map(|(_, key)| key).collect()
 }
 
-/// What the keys do now: whether there are programs that they can change, and the arrows.
-pub fn uses(link: Link, size: (usize, usize), state: &State) -> (bool, Arrows) {
+/// What the keys do now.
+pub struct Uses {
+    /// Whether there are programs that they can sort.
+    pub can_sort: bool,
+    /// Whether there are names of programs or models that they can hide.
+    pub can_hide: bool,
+    pub arrows: Arrows,
+}
+
+pub fn uses(link: Link, size: (usize, usize), state: &State) -> Uses {
+    let of_arrows = |arrows| Uses {
+        can_sort: false,
+        can_hide: false,
+        arrows,
+    };
     let (columns, rows) = size;
     if columns < LEAST.0 || rows < LEAST.1 {
-        return (false, Arrows::Nothing);
+        return of_arrows(Arrows::Nothing);
     }
     let fleet = link.devices().map(shown::fleet);
     let body = Body::new(link, fleet.as_ref(), size, state);
     let keys = usable(fleet.as_ref(), body.as_ref(), state);
     if state.explained.is_some() {
         let last = explain::last_line(columns, rows - 1 - head_rows(columns), &keys);
-        return (false, Arrows::Explanation(last));
+        return of_arrows(Arrows::Explanation(last));
     }
-    let has_programs = keys.iter().any(|(key, ..)| *key == "s");
-    (
-        has_programs,
-        body.map_or(Arrows::Nothing, |body| body.arrows),
-    )
+    let has = |own: &str| keys.iter().any(|(key, ..)| *key == own);
+    Uses {
+        can_sort: has("s"),
+        can_hide: has("h"),
+        arrows: body.map_or(Arrows::Nothing, |body| body.arrows),
+    }
 }
 
 /// How many lines an arrow scrolls in the explanation: half of what is visible.
@@ -233,10 +255,11 @@ pub fn draw(link: Link, past: &Past, now_ms: u64, size: (usize, usize), state: &
         return grid;
     }
     let mut fleet = link.devices().map(shown::fleet);
-    if let (Link::Reconnecting(_), Some(fleet)) = (link, &mut fleet) {
-        // Nobody knows about any of them now.
-        for one in &mut fleet.machines {
-            one.card.is_old = true;
+    for one in fleet.iter_mut().flat_map(|fleet| &mut fleet.machines) {
+        // Without the hub nobody knows about any of them now.
+        one.card.is_old |= matches!(link, Link::Reconnecting(_));
+        if let Some(models) = one.models.as_mut().filter(|_| state.is_hidden) {
+            models.hide();
         }
     }
     let fleet = fleet.as_ref();
@@ -379,7 +402,20 @@ fn draw_head(grid: &mut Grid, link: Link, fleet: Option<&Fleet>, now_ms: u64) {
             let on = fleet.machines.iter().filter(|one| one.is_online()).count();
             let x = grid.put(1, 1, &on.to_string(), ink(WHITE).bold());
             let text = format!(" of {} online, 0 alerts", fleet.machines.len());
-            grid.put(x, 1, &text, ink(QUIET));
+            let x = grid.put(x, 1, &text, ink(QUIET));
+            // With the room of "32+ models loaded", so that it does not come and go with the number.
+            let loaded = fleet.loaded.as_ref().filter(|text| !text.is_empty());
+            if let Some(loaded) = loaded.filter(|_| x + 2 + 17 <= end) {
+                let text = &models::count(loaded)[loaded.len()..];
+                let x = grid.right(end, 1, &format!("{text} loaded"), ink(QUIET));
+                // As on the page it is old as soon as one of its names is.
+                let on = fleet.machines.iter().filter(|one| one.is_online());
+                let mut names = on
+                    .filter_map(|one| one.models.as_ref())
+                    .flat_map(|one| &one.names);
+                let is_gray = loaded == "no" || names.any(|name| name.is_old);
+                grid.right(x, 1, loaded, if is_gray { ink(QUIET) } else { amount });
+            }
         }
         return;
     }

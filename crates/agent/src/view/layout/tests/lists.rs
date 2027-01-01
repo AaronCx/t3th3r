@@ -371,24 +371,28 @@ fn the_arrows_move_the_one_list_that_needs_it() {
     };
     let (none, large) = (alert(), many(20));
     for (all, size, expected, last) in [
-        (&three, (120, 40), Arrows::Choice(13), "↑↓ Program"),
+        (&three, (120, 40), Arrows::Choice(10), "↑↓ Program"),
         (&small, (120, 40), Arrows::Choice(10), "↑↓ Program"),
         (&three, (120, 24), Arrows::Programs(18), "↑↓ More"),
-        (&three, (116, 40), Arrows::Programs(10), "↑↓ More"),
-        (&three, (45, 42), Arrows::Programs(17), "↑↓"),
+        (&three, (116, 40), Arrows::Programs(13), "↑↓ More"),
+        (&three, (45, 42), Arrows::Programs(20), "↑↓"),
         (&small, (80, 40), Arrows::Nothing, "Explain"),
         (&none, (120, 40), Arrows::Nothing, "Explain"),
         // The machines are first, and then there is no other list.
         (&large, (120, 20), Arrows::Machines(7), "↑↓ More"),
     ] {
         let link = Link::Live(all);
-        let (has_programs, arrows) = uses(link, size, &LIVE);
+        let Uses {
+            can_sort: has_programs,
+            can_hide,
+            arrows,
+        } = uses(link, size, &LIVE);
         let text = text(link, size, &LIVE);
         assert_eq!(arrows, expected, "{size:?}\n{text}");
         let keys = keys(link, size, &LIVE);
         assert!(keys.ends_with(last), "{keys}");
         assert_eq!(keys.contains("s Sort"), has_programs, "{keys}");
-        assert_eq!(keys.contains(" h "), has_programs, "{keys}");
+        assert_eq!(keys.contains(" h "), can_hide, "{keys}");
         assert_eq!(text.contains(" ▼ CPU "), has_programs, "{text}");
         let explained = text_of_all(link, size);
         for (sentence, arrow) in [
@@ -437,7 +441,7 @@ fn the_list_scrolls_to_its_last_program() {
     let link = Link::Live(&all);
     // With the rows of the 20 machines there are 100 columns and enough lines for both.
     let size = (100, 50);
-    let Arrows::Programs(last) = uses(link, size, &LIVE).1 else {
+    let Arrows::Programs(last) = uses(link, size, &LIVE).arrows else {
         panic!("{}", text(link, size, &LIVE));
     };
     let at = |scrolled| text(link, size, &State { scrolled, ..LIVE });
@@ -453,9 +457,9 @@ fn the_list_scrolls_to_its_last_program() {
     let all = many(3);
     let link = Link::Live(&all);
     for (place, edge) in [
-        (0, " 1–13 of 30 "),
-        (6, " 7–19 of 30 "),
-        (1_000, " 18–30 of 30 "),
+        (0, " 1–10 of 30 "),
+        (6, " 7–16 of 30 "),
+        (1_000, " 21–30 of 30 "),
     ] {
         let state = State {
             scrolled: place,
@@ -749,7 +753,7 @@ fn without_the_hub_there_is_no_program() {
             !text.contains("model-server") && !text.contains(" Programs "),
             "{text}"
         );
-        assert_eq!(uses(link, (120, 40), &state), (false, Arrows::Nothing));
+        assert_eq!(uses(link, (120, 40), &state).arrows, Arrows::Nothing);
         assert!(list(link, &state).is_none());
     }
 }

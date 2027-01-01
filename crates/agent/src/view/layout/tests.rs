@@ -6,9 +6,10 @@ use machines::Form;
 use serde_json::{Value as Json, json};
 use std::collections::BTreeMap;
 use std::time::Instant;
-use t3th3r_proto::api::{Break, Device, History, Point, Series, Value};
+use t3th3r_proto::api::{Break, Count, Device, History, Point, Series, Value};
 
 mod lists;
+mod models;
 
 /// Four machines and two alerts.
 const FOUR: &str = include_str!("../../../../hub/tests/fixtures/devices.json");
@@ -117,12 +118,13 @@ fn studio() -> Json {
         "memory_total": 48, "memory_used": 31.2, "memory_pressure": 0, "swap_used": 6.2, "system_power": 58,
         "system_fan_speed": 1_450, "uptime": 932_400,
     });
-    machine(
+    let one = machine(
         "Studio",
         true,
         metrics,
         json!({"active_residency": 72, "cores": 20}),
-    )
+    );
+    serving(one, &[server("ollama", 11_434, "up", Some(4), &[])])
 }
 
 fn desk() -> Json {
@@ -134,7 +136,8 @@ fn desk() -> Json {
         "busiest_engine_usage": 96, "vram_total": 16, "vram_used": 12.8, "board_power": 221, "temperature": 64,
         "fan_speed": 1_620,
     });
-    machine("Desk", false, metrics, of_gpu)
+    let one = machine("Desk", false, metrics, of_gpu);
+    serving(one, &[server("ollama", 11_434, "up", Some(4), &three())])
 }
 
 fn laptop() -> Json {
@@ -143,12 +146,13 @@ fn laptop() -> Json {
         "memory_total": 16, "memory_used": 9.6, "memory_pressure": 0, "swap_used": 0, "system_power": 13.6,
         "uptime": 34_560,
     });
-    machine(
+    let one = machine(
         "Laptop",
         true,
         metrics,
         json!({"active_residency": 9, "cores": 8}),
-    )
+    );
+    serving(one, &[])
 }
 
 fn named(mut one: Json, name: &str) -> Json {
@@ -188,6 +192,7 @@ fn away(mut one: Json, state: &str, minutes: i32) -> Json {
     one["state"] = json!(state);
     one["last_seen_ms"] = json!(at(NOW - minutes));
     one["power"] = json!(null);
+    one["servers"] = json!(null);
     let stays = ["cpu_physical_cores", "gpu_count", "memory_total"];
     let keep = |metrics: &mut Json| {
         let metrics = metrics.as_object_mut().unwrap();
@@ -224,7 +229,74 @@ fn bare() -> Json {
         "cpu_usage": 23, "cpu_physical_cores": 4, "gpu_count": 0, "memory_total": 8, "memory_used": 5.2,
         "page_file_used": 3.1, "uptime": 15_120,
     });
-    machine("DESKTOP-EXAMPLE", false, metrics, json!({}))
+    let one = machine("DESKTOP-EXAMPLE", false, metrics, json!({}));
+    serving(one, &[])
+}
+
+/// A model server as the hub gives it. `age` is in seconds.
+fn server(kind: &str, port: u16, state: &str, age: Option<u64>, models: &[&str]) -> Json {
+    let is_up = state == "up";
+    let is_known = age.is_some_and(|age| is_up || age < 60);
+    let has = is_known && (is_up || !models.is_empty());
+    let names: Vec<_> = models
+        .iter()
+        .map(|name| json!({"name": name, "context": 32_768}))
+        .collect();
+    let mut one = json!({"kind": kind, "port": port, "state": state, "streams": null,
+        "models": if has { json!(names) } else { json!(null) },
+        "attention": matches!(state, "no_answer" | "bad_answer"),
+        "is_silent": (kind != "unknown" && !(has && names.is_empty()))});
+    if let Some(age) = age {
+        one["age_ms"] = json!(age * 1_000);
+    }
+    if is_known && kind != "unknown" {
+        one["on_disk"] = json!(7);
+    }
+    one
+}
+
+/// The sum that the hub makes. Each machine has a list, and one with 32 models can have more.
+fn sum_of(lists: &[&[Json]]) -> Json {
+    let loaded = |one: &Json| Some(one["models"].as_array()?.len() as u64);
+    let is_full = |list: &&[Json]| list.iter().filter_map(loaded).sum::<u64>() >= 32;
+    let has_full = lists.iter().any(is_full);
+    let list = lists.iter().copied().flatten();
+    let known: Vec<_> = list.filter(|one| one["kind"] != "unknown").collect();
+    let count = |parts: Vec<Option<u64>>| {
+        let least = parts.contains(&None);
+        let value: u64 = parts.iter().flatten().sum();
+        match parts.iter().flatten().next() {
+            Some(_) if value > 0 || !least => json!({"value": value, "at_least": least}),
+            _ => json!(null),
+        }
+    };
+    let silent: Vec<_> = known
+        .iter()
+        .filter(|one| one["is_silent"] == true)
+        .collect();
+    let mut kinds: Vec<_> = silent.iter().map(|one| one["kind"].clone()).collect();
+    kinds.dedup();
+    let mut models = count(known.iter().map(|one| loaded(one)).collect());
+    if has_full {
+        models["at_least"] = json!(true);
+    }
+    json!({"work": "unknown", "streams": null, "models": models,
+        "on_disk": count(known.iter().map(|one| one["on_disk"].as_u64()).collect()),
+        "silent": silent.len(), "silent_kinds": kinds})
+}
+
+fn serving(mut one: Json, list: &[Json]) -> Json {
+    let sum = sum_of(&[list]);
+    one["servers"] = json!({"status": "measured", "sum": sum, "list": list});
+    one
+}
+
+fn three() -> [&'static str; 3] {
+    [
+        "example-chat:8b",
+        "example-embed:latest",
+        "example-small:3b",
+    ]
 }
 
 /// What the hub says about these machines. An alert has a kind, the place of its machine and a minute.
@@ -252,7 +324,7 @@ fn fleet(devices: &[Json], alerts: &[(&str, usize, i32)]) -> Devices {
         .map(|one| one["gpus"].as_array().unwrap().len())
         .collect();
     let others = (!cards.is_empty()).then(|| cards.iter().sum::<usize>() as f64);
-    let all = json!({
+    let mut all = json!({
         "now_ms": at(NOW), "hub_version": "0.1.0", "price": {"cents_per_kwh": 25.0, "from": "2026-01-01"},
         "machines": {
             "online": on.len(), "stale": count("stale"), "offline": count("offline"), "paused": count("paused"),
@@ -265,6 +337,14 @@ fn fleet(devices: &[Json], alerts: &[(&str, usize, i32)]) -> Devices {
         },
         "alerts": alerts.iter().map(alert).collect::<Vec<_>>(), "devices": devices,
     });
+    let lists = on
+        .iter()
+        .filter(|one| one["servers"]["status"] == "measured");
+    let lists: Vec<_> = lists
+        .map(|one| &**one["servers"]["list"].as_array().unwrap())
+        .collect();
+    let sum = sum_of(&lists);
+    all["totals"]["servers"] = json!({"machines": lists.len(), "sum": sum});
     serde_json::from_value(all).unwrap()
 }
 
@@ -474,8 +554,10 @@ fn shown(link: Link, size: (usize, usize), state: &State) -> Screen {
     shown_with(link, &past, size, state)
 }
 
+/// The letters of the picture, without the way through the codes, which takes much longer.
 fn text(link: Link, size: (usize, usize), state: &State) -> String {
-    shown(link, size, state).text()
+    let past = link.devices().map(past_of).unwrap_or_default();
+    lines(&mut draw(link, &past, at(NOW), size, state)).join("\n")
 }
 
 /// The code of a color, as the cells of a `Screen` have it.
@@ -504,7 +586,7 @@ fn ink_of(screen: &Screen, text: &str) -> String {
 
 /// How many lines the arrows can scroll away.
 fn last_scroll(link: Link, size: (usize, usize), state: &State) -> usize {
-    match uses(link, size, state).1 {
+    match uses(link, size, state).arrows {
         Arrows::Machines(last) | Arrows::Programs(last) | Arrows::Explanation(last) => last,
         Arrows::Nothing | Arrows::Choice(_) => 0,
     }
@@ -534,6 +616,34 @@ fn the_screens_are_the_frozen_ones() {
     let hot = fleet(&[hot(), desk(), laptop()], &[("heat", 0, 14 * 60 + 12)]);
     let [away, hot, one] = [away, hot, fleet(&[studio()], &[])].map(running);
     let none = fleet(&[], &[]);
+    // A name that is short enough for "not reported" beside it.
+    let short = ["example:14b", "test-embed:latest", "test-small:3b"];
+    let short = serving(desk(), &[server("ollama", 11_434, "up", Some(4), &short)]);
+    let [calm, short, two] = [
+        fleet(&[studio(), desk(), laptop()], &[]),
+        fleet(&[studio(), short, laptop()], &[]),
+        fleet(&[studio(), desk()], &[]),
+    ]
+    .map(running);
+    let port = server("unknown", 8_080, "no_answer", None, &[]);
+    let empty = server("ollama", 11_434, "up", Some(4), &[]);
+    let silent = server("ollama", 11_434, "no_answer", Some(20), &three());
+    let busy = server("ollama", 11_434, "loading", None, &[]);
+    let needy = running(fleet(
+        &[
+            serving(studio(), &[empty, port]),
+            serving(desk(), &[silent]),
+            serving(laptop(), &[busy]),
+        ],
+        &[],
+    ));
+    let older = [studio(), desk(), laptop()].map(|mut one| {
+        one["servers"] = json!(null);
+        one
+    });
+    let agents = running(fleet(&older, &[]));
+    let mut hub = agents.clone();
+    hub.totals.servers = None;
     let hidden = State {
         is_hidden: true,
         sort: Sort::Memory,
@@ -579,6 +689,10 @@ fn the_screens_are_the_frozen_ones() {
             LIVE,
         ),
         ("One in a very wide window", live(&one), (200, 14), LIVE),
+        ("Three machines", live(&calm), (108, 31), LIVE),
+        ("Three machines", live(&calm), (83, 49), LIVE),
+        ("One of three", live(&calm), (108, 31), only("Desk")),
+        ("One of three", live(&calm), (83, 49), only("Desk")),
     ];
     let narrow = [
         ("Three machines", live(&alert), (45, 42), LIVE),
@@ -594,6 +708,9 @@ fn the_screens_are_the_frozen_ones() {
         ("Three", live(&alert), (40, 30), LIVE),
         ("Twelve", live(&twelve), (38, 12), LIVE),
         ("Large numbers", live(&large), (38, 12), LIVE),
+        ("Three machines", live(&short), (47, 32), LIVE),
+        ("Two", live(&two), (47, 32), LIVE),
+        ("One of two", live(&two), (47, 32), only("Desk")),
     ];
     let gone = |problem| Link::Gone(problem, Some(&alert));
     let states = [
@@ -652,6 +769,11 @@ fn the_screens_are_the_frozen_ones() {
             (45, 24),
             explained(20),
         ),
+        ("A server needs somebody", live(&needy), (108, 31), LIVE),
+        ("A server needs somebody", live(&needy), (47, 32), LIVE),
+        ("Older agents", live(&agents), (83, 49), LIVE),
+        ("Older agents", live(&agents), (47, 32), LIVE),
+        ("An older hub", live(&hub), (80, 24), LIVE),
     ];
     let mut wrong = String::new();
     for (name, frozen, screens) in [
@@ -675,7 +797,7 @@ fn the_screens_are_the_frozen_ones() {
             String::from("What `watch` shows of invented machines, without the colors.\n");
         for (title, link, size, state) in screens {
             own += &format!("\n# {title}, {} x {}\n", size.0, size.1);
-            for line in text(*link, *size, state).lines() {
+            for line in shown(*link, *size, state).text().lines() {
                 own += &format!("|{line}|\n");
             }
         }
@@ -815,6 +937,57 @@ fn the_head_says_what_is_wrong_in_each_window() {
         let head = head(Link::Live(&two), columns);
         let has_text = head.contains("▲ 2 alerts  Desk is offline, 1 more ");
         assert!(has_text && head.ends_with(cost), "{head}");
+    }
+}
+
+/// The number of the loaded models has no room beside an alert. It comes and goes only with the window.
+#[test]
+fn the_narrow_head_says_how_many_models_are_loaded() {
+    let calm = fleet(&[studio(), desk(), laptop()], &[]);
+    let with = |all: &Devices, value, at_least| {
+        let mut all = all.clone();
+        let sum = &mut all.totals.servers.as_mut().unwrap().sum;
+        sum.models = Some(Count { value, at_least });
+        all
+    };
+    let texts = [
+        (0, false, "no models loaded"),
+        (1, false, "1 model loaded"),
+        (9, false, "9 models loaded"),
+        (10, false, "10 models loaded"),
+        (32, true, "32+ models loaded"),
+    ];
+    for (value, at_least, text) in texts {
+        let all = with(&calm, value, at_least);
+        for columns in 38..76 {
+            let head = head(Link::Live(&all), columns);
+            assert_eq!(
+                head.ends_with(&format!("  {text} ")),
+                columns >= 44,
+                "{head}"
+            );
+            assert_eq!(head.contains("model"), columns >= 44, "{head}");
+        }
+    }
+    let alert = head(Link::Live(&with(&alert(), 3, false)), 75);
+    assert!(!alert.contains("model"), "{alert}");
+    // A white number, and a gray one if the answer is old.
+    let (none, one) = (with(&calm, 0, false), with(&calm, 1, false));
+    // The server of this model does not answer. On a machine that is silent it is not in the number.
+    let silent = server("ollama", 11_434, "no_answer", Some(20), &["example-chat"]);
+    let silent = serving(desk(), &[silent]);
+    let old = fleet(&[studio(), silent.clone()], &[]);
+    let new = server("ollama", 11_434, "up", Some(4), &["example-chat"]);
+    let other = fleet(&[serving(studio(), &[new]), stale(silent)], &[]);
+    for (link, text, color) in [
+        (Link::Live(&one), "1 model", WHITE),
+        (Link::Live(&old), "1 model", QUIET),
+        (Link::Live(&other), "1+ model", WHITE),
+        (Link::Reconnecting(&one), "1 model", QUIET),
+        (Link::Live(&none), "no models", QUIET),
+    ] {
+        let screen = shown(link, (47, 24), &LIVE);
+        assert_eq!(ink_of(&screen, text), code(color), "{text}");
     }
 }
 
@@ -1663,7 +1836,7 @@ fn the_last_row_has_only_the_keys_that_do_something() {
             Link::Live(&three),
             wide,
             LIVE,
-            "q Quit m Machine t Theme ? Explain",
+            "q Quit m Machine h Hide names t Theme ? Explain",
         ),
         (
             Link::Gone(Problem::NoAnswer, Some(&three)),
@@ -1713,7 +1886,7 @@ fn the_last_row_has_only_the_keys_that_do_something() {
             Link::Live(&three),
             wide,
             plain,
-            "q Quit m Machine ? Explain",
+            "q Quit m Machine h Hide names ? Explain",
         ),
     ] {
         assert_eq!(keys(link, size, &state), expected);
@@ -1766,7 +1939,7 @@ fn the_explanation_scrolls_to_its_last_line() {
             assert_ne!(at(last - 1), at(last));
             assert_eq!(at(last), at(last + 1));
         }
-        assert_eq!(last_scroll(link, (45, 70), &explained(0)), 0);
+        assert_eq!(last_scroll(link, (45, 90), &explained(0)), 0);
     }
 }
 
@@ -1778,12 +1951,18 @@ fn the_explanation_has_the_sentences_of_the_page() {
     let own = SIGNS.iter().map(|(_, _, text)| text);
     let own = own.chain(WORDS.iter().map(|(_, text)| text));
     let other: Vec<_> = own.filter(|text| !PAGE.contains(**text)).collect();
-    assert_eq!(other.len(), 5, "{other:?}");
+    assert_eq!(other.len(), 11, "{other:?}");
     let starts = [
+        "An old value: its machine",
+        "At least so many",
         "The memory of the computer, and",
         "In °C.",
         "Watts and their",
         "The largest, not all.",
+        "A program that runs AI",
+        "A loaded model is in",
+        "How fast the models",
+        "The most text that",
         "The page has more",
     ];
     for (text, start) in other.iter().zip(starts) {
@@ -1799,23 +1978,25 @@ fn the_heights_are_those_of_the_drawings() {
         shown::fleet(&fleet(&names.collect::<Vec<_>>(), &[])).machines
     };
     for (size, count, expected) in [
-        ((200, 50), 3, (Form::Normal, 18, 26)),
-        ((120, 40), 3, (Form::Normal, 18, 16)),
+        ((200, 50), 3, (Form::Normal, 21, 23)),
+        ((120, 40), 3, (Form::Normal, 21, 13)),
         ((100, 30), 3, (Form::Normal, 18, 8)),
         ((80, 24), 3, (Form::Small, 12, 8)),
-        ((45, 50), 3, (Form::Normal, 27, 17)),
-        ((45, 42), 3, (Form::Normal, 27, 9)),
+        ((45, 50), 3, (Form::Normal, 30, 14)),
+        ((45, 42), 3, (Form::Normal, 30, 6)),
         ((45, 24), 3, (Form::Short, 11, 8)),
-        ((40, 30), 3, (Form::Short, 11, 14)),
+        ((40, 30), 3, (Form::Short, 14, 11)),
         ((120, 40), 6, (Form::Small, 24, 10)),
-        ((45, 42), 6, (Form::Short, 20, 16)),
+        ((45, 42), 6, (Form::Short, 26, 10)),
         ((120, 40), 1, (Form::Full, 21, 13)),
         ((80, 24), 1, (Form::Full, 12, 8)),
         ((45, 42), 1, (Form::Full, 23, 13)),
         ((45, 24), 1, (Form::Full, 11, 8)),
+        // The large form would have a graph of the CPU here, and none of the GPU.
+        ((45, 23), 1, (Form::Normal, 10, 8)),
         // Heat and power have no room beside the graphs of so few lines, but they have some at their right.
-        ((80, 20), 1, (Form::Normal, 6, 10)),
-        ((45, 22), 1, (Form::Normal, 9, 8)),
+        ((80, 20), 1, (Form::Normal, 7, 9)),
+        ((45, 22), 1, (Form::Normal, 10, 7)),
         ((45, 12), 1, (Form::Normal, 9, 0)),
         ((38, 12), 3, (Form::List, 6, 0)),
         ((80, 12), 3, (Form::List, 6, 0)),
@@ -1823,6 +2004,21 @@ fn the_heights_are_those_of_the_drawings() {
         ((45, 24), 12, (Form::List, 15, 0)),
         ((45, 25), 12, (Form::List, 15, 5)),
         ((38, 12), 12, (Form::List, 9, 0)),
+        // Windows as somebody has them.
+        ((108, 31), 1, (Form::Full, 16, 11)),
+        ((108, 31), 2, (Form::Normal, 14, 13)),
+        ((108, 31), 3, (Form::Normal, 18, 9)),
+        ((108, 31), 4, (Form::Small, 16, 11)),
+        ((108, 31), 5, (Form::List, 8, 19)),
+        ((83, 49), 1, (Form::Full, 31, 13)),
+        ((83, 49), 2, (Form::Normal, 14, 30)),
+        ((83, 49), 3, (Form::Normal, 21, 23)),
+        ((83, 49), 6, (Form::Normal, 36, 8)),
+        ((47, 32), 1, (Form::Full, 18, 9)),
+        ((47, 32), 2, (Form::Normal, 20, 7)),
+        ((47, 32), 3, (Form::Short, 14, 13)),
+        ((47, 32), 4, (Form::Short, 18, 9)),
+        ((47, 32), 5, (Form::Short, 17, 10)),
     ] {
         let plan = plan(size, &machines(count));
         let own = (plan.form, plan.rows, plan.programs);
@@ -1847,8 +2043,30 @@ fn the_heights_are_those_of_the_drawings() {
     }
 }
 
-/// The letters of the last line of the first graph with this name.
-fn graph(screen: &Screen, name: &str) -> String {
+/// The first height with the models of all machines, and the first one with their graphs.
+#[test]
+fn the_models_come_before_the_graphs() {
+    for (columns, expected) in [
+        (80, [(20, 24), (24, 30), (28, 37), (32, 43), (37, 49)]),
+        (45, [(23, 31), (27, 41), (31, 51), (35, 61), (40, 71)]),
+    ] {
+        for (count, expected) in (2..).zip(expected) {
+            let names = (0..count).map(|index| named(studio(), &format!("Rack {index}")));
+            let machines = shown::fleet(&fleet(&names.collect::<Vec<_>>(), &[])).machines;
+            let first = |has: &dyn Fn(&Plan) -> bool| {
+                let mut rows = 12..80;
+                rows.find(|rows| has(&plan((columns, *rows), &machines)))
+            };
+            let models = first(&|plan| plan.has_models);
+            let graphs = first(&|plan| plan.form == Form::Normal);
+            let own = models.zip(graphs);
+            assert_eq!(own, Some(expected), "{count} in {columns} columns");
+        }
+    }
+}
+
+/// The last line of the first graph with this name, and where its letters begin.
+fn place_of_graph(screen: &Screen, name: &str) -> (usize, usize) {
     let start = format!("{name} ");
     let is_block =
         |text: &&str| !text.is_empty() && text.chars().all(|letter| ('▁'..='█').contains(&letter));
@@ -1866,7 +2084,12 @@ fn graph(screen: &Screen, name: &str) -> String {
         });
         place.map(|x| (y, x + width(&start)))
     });
-    let (last, x) = last.unwrap_or_else(|| panic!("no graph of {name} in\n{}", screen.text()));
+    last.unwrap_or_else(|| panic!("no graph of {name} in\n{}", screen.text()))
+}
+
+/// The letters there.
+fn graph(screen: &Screen, name: &str) -> String {
+    let (last, x) = place_of_graph(screen, name);
     let line: String = screen.line(last).chars().skip(x).collect();
     line.trim_start().into()
 }
@@ -1878,7 +2101,8 @@ fn a_machine_has_its_graphs_where_they_have_room() {
     for (size, state, captions, scales) in [
         ((200, 50), LIVE, 3, 0),
         ((120, 40), LIVE, 3, 0),
-        ((100, 30), LIVE, 3, 0),
+        ((102, 30), LIVE, 3, 0),
+        ((100, 30), LIVE, 0, 0),
         // Bars in pairs, with graphs beside them only in a wide window.
         ((120, 24), LIVE, 3, 0),
         ((109, 24), LIVE, 0, 0),
@@ -1890,7 +2114,7 @@ fn a_machine_has_its_graphs_where_they_have_room() {
         ((120, 40), only("Desk"), 1, 1),
         ((80, 24), only("Desk"), 1, 1),
         ((45, 42), only("Desk"), 1, 1),
-        ((45, 24), only("Studio"), 1, 0),
+        ((45, 25), only("Studio"), 1, 0),
     ] {
         let text = text(live, size, &state);
         assert_eq!(
@@ -2059,7 +2283,6 @@ fn a_gap_is_empty_and_a_short_one_is_said() {
     for (size, state) in [
         ((120, 40), &LIVE),
         ((120, 24), &LIVE),
-        ((100, 30), &LIVE),
         ((76, 40), &LIVE),
         ((45, 42), &LIVE),
         ((38, 42), &LIVE),

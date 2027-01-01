@@ -15,6 +15,8 @@ mod line;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod machines;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod models;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod past;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod programs;

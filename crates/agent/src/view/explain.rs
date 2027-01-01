@@ -5,7 +5,7 @@ use super::cells::{Grid, Style, ink, width, wrap};
 use super::colors::*;
 use super::layout::{Key, is_wide};
 
-pub const SIGNS: [(&str, Color, &str); 12] = [
+pub const SIGNS: [(&str, Color, &str); 13] = [
     ("● online", GREEN, "Sends readings"),
     ("◐ waiting", QUIET, "No reading since the hub started"),
     ("◐ stale", QUIET, "Silent for over 5 s"),
@@ -20,14 +20,15 @@ pub const SIGNS: [(&str, Color, &str); 12] = [
     (
         "pale",
         QUIET,
-        "An old number: its machine or the hub is silent",
+        "An old value: its machine, its server or the hub is silent",
     ),
     ("— dash", WHITE, "No value, and never a 0"),
     ("est.", QUIET, "The real one can differ"),
+    ("3+", WHITE, "At least so many. The rest is not known"),
     ("███░░ bar", CPU, "Full part: this value. Dots: the rest"),
     ("▃▃  ▃ gap", CPU, "No reading for over 5 s"),
 ];
-pub const WORDS: [(&str, &str); 10] = [
+pub const WORDS: [(&str, &str); 14] = [
     (
         "CPU, GPU",
         "The processor, and the chip for graphics and AI: how busy they are.",
@@ -59,6 +60,22 @@ pub const WORDS: [(&str, &str); 10] = [
     (
         "Programs",
         "The largest, not all. On a Mac only those of one account.",
+    ),
+    (
+        "Model server",
+        "A program that runs AI models, such as Ollama.",
+    ),
+    (
+        "Loaded, on disk",
+        "A loaded model is in the memory and can answer at once. On disk are all that are stored, also the loaded ones.",
+    ),
+    (
+        "Decode",
+        "How fast the models write, in tokens a second (tok/s). A token is a piece of a word.",
+    ),
+    (
+        "up to 32.8K",
+        "The most text that a model can take into account at once, in tokens. 32.8K are about 32,800.",
     ),
     (
         "Alert",

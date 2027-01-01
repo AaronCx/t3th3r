@@ -26,7 +26,7 @@ Linux metrics, adapters for more model servers and for their speed, the rest of 
 The plan is one dashboard that shows every machine you own, the models each one is serving and how much of your AI subscriptions you have used. **Most of this is planned.** Only the readings in the table above, the background agent, a hub with [a first page](#the-page) and [a look at Ollama](#model-servers-on-this-computer) exist today.
 
 1. One install per machine, with no required setup on a local or Tailscale network. *Planned.*
-2. Support for any inference server through adapters. *Begun: `agent servers` lists the models of Ollama, and a paired agent sends them to its hub, which gives them as JSON.*
+2. Support for any inference server through adapters. *Begun: `agent servers` lists the models of Ollama, and a paired agent sends them to its hub, which gives them as JSON and shows them [in the terminal](#watch-live).*
 3. Apple Silicon and Windows as equals, with Linux close behind. *In progress on macOS and Windows. Linux is planned.*
 4. Local hardware and cloud subscription usage side by side, read only through methods the vendors document. *Planned.*
 5. A stable, versioned API that other tools can build on. *Planned.*
@@ -96,7 +96,7 @@ On disk: 5 models
 
 **It only reads.** It asks four addresses with GET: `/`, `/api/version`, `/api/ps` and `/api/tags`. It loads no model and keeps none loaded. It connects only to this computer, first to `127.0.0.1` and, if nobody listens there, to `[::1]`. It uses no proxy, and the command sends nothing to a hub. Ollama writes a line into its log for each question.
 
-**What it cannot do yet:** it shows no speed, no running answers and no other servers. The hub gives the model servers of all paired machines [as JSON](#read-the-newest-state), but its page and the terminal do not show them yet. If a tunnel or a container brings the Ollama of another computer to this port, the agent cannot tell.
+**What it cannot do yet:** it shows no speed, no running answers and no other servers. The hub gives the model servers of all paired machines [as JSON](#read-the-newest-state), and [`t3th3r watch`](#watch-live) shows them. The page does not show them yet. If a tunnel or a container brings the Ollama of another computer to this port, the agent cannot tell.
 
 The exit code is 0 if the look was complete, also if it found no server. It is 1 if a program did not give all answers or if the list of ports could not be changed, and 2 for wrong arguments.
 
@@ -132,7 +132,7 @@ On Windows the second line is `target\release\t3th3r.exe agent install`.
 
 - **Use a normal terminal.** The command refuses `sudo` on a Mac, and a terminal that runs as administrator on Windows.
 - On a Mac you must be signed in on the Mac itself, also if you install over SSH. macOS can show a notice about a new background item. If you switch that item off in **System Settings → General → Login Items & Extensions**, the agent does not run.
-- The command copies the program, so you can delete the source checkout afterwards. To update, build again and install again. That replaces the running agent. **If it is paired and from a build that did not ask model servers, read [what it does from now on](#a-paired-agent-asks-by-itself) before you update.**
+- The command copies the program, so you can delete the source checkout afterwards. To update, build again and install again. That replaces the running agent. It also helps if [`t3th3r watch`](#watch-live) says at a machine `this agent needs a restart to show models`. **If it is paired and from a build that did not ask model servers, read [what it does from now on](#a-paired-agent-asks-by-itself) before you update.**
 - At the end it prints `Installed.` and the path of the log. It does so only after the new agent has run for 5 seconds without a break.
 - The system starts the agent with `agent run`. You can also run this in a terminal, but not with `sudo`. If another agent is running, it waits until that one ends.
 
@@ -218,7 +218,7 @@ The first line of each pair stops the names with the next sample. After the seco
 
 ### Send no names of models
 
-A paired agent [asks the model servers on its computer by itself](#a-paired-agent-asks-by-itself), so far only Ollama, and sends [what they say](#what-an-agent-sends) with its readings, also the names of the loaded models. **The name of a model can say what you work on, and it can contain an account name or the address of a private registry.** A port belongs to the whole computer, so this can also be the Ollama of another account, with the models that other people load. **Every paired browser can read these names, for all machines, and so can every program of your account on the computer with the hub.** That is also true for the browsers that you paired before you updated the hub. The page and the terminal do not show the names yet. The hub never stores them. If a machine should not ask and not send anything about models, create an empty file with the name `agent.no-servers` in its data folder. It counts only in the data folder of the account that runs the agent, so other people on the computer cannot stop the names this way. On a Mac:
+A paired agent [asks the model servers on its computer by itself](#a-paired-agent-asks-by-itself), so far only Ollama, and sends [what they say](#what-an-agent-sends) with its readings, also the names of the loaded models. **The name of a model can say what you work on, and it can contain an account name or the address of a private registry.** A port belongs to the whole computer, so this can also be the Ollama of another account, with the models that other people load. **Every paired browser can read these names, for all machines, and so can every program of your account on the computer with the hub.** That is also true for the browsers that you paired before you updated the hub. [`t3th3r watch`](#watch-live) shows them on the computer with the hub, and there `h` hides them. The page does not show them yet. The hub never stores them. If a machine should not ask and not send anything about models, create an empty file with the name `agent.no-servers` in its data folder. It counts only in the data folder of the account that runs the agent, so other people on the computer cannot stop the names this way. On a Mac:
 
 ```sh
 touch ~/Library/"Application Support"/T3TH3R/agent.no-servers
@@ -425,8 +425,8 @@ A machine that is offline or paused has only its hardware, the time of its last 
 
 The field `servers` has [the model servers](#model-servers-on-this-computer) of the machine, the names of their loaded models, and in `sum` what they do together. It is `null` for a machine that is offline or paused, until its first message after a start of the hub, and if its agent is from an older build. `totals.servers` has the same sum for all machines that are online, and how many of them have a list.
 
-- **If a server stops saying which models are loaded, its last answer stays for a minute.** Then its `models` are `null`, because nobody knows what is loaded now. An empty list means that none is. But if a machine has 32 models here, [more can be loaded](#model-servers-in-a-snapshot), also on a server with an empty list.
-- **`"at_least": true` stands beside a sum** if a server does not say its part of it. A sum of which nobody knows anything is `null`, and never 0.
+- **If a server stops saying which models are loaded, its last answer stays for a minute.** Then its `models` are `null`, because nobody knows what is loaded now. An empty list means that none is. But if a machine has 32 models here, [more can be loaded](#model-servers-in-a-snapshot), also on a server with an empty list. The sum of such a machine then has `at_least`.
+- **`"at_least": true` stands beside a sum** if a server does not say its part of it, or if a machine has 32 models here. A sum of which nobody knows anything is `null`, and never 0.
 - **No agent says yet whether an answer is running.** So `streams` is always `null` and `work` always `unknown`. For the same reason each server with a loaded model is marked with `is_silent`, and `silent` in a sum counts these servers. **That does not mean that they are down.**
 
 Other programs use the same paths without `/t3th3r`, with a token in an `Authorization: Bearer` header. On the computer with the hub they can take the one in [`hub.viewer`](#what-can-reach-it), but not for the stream. For other computers the hub gives no tokens yet. [docs/openapi.json](docs/openapi.json) describes the answers. **They can change in any way until M5,** the step that makes this interface stable.
@@ -527,7 +527,7 @@ The same browser can read the past of one machine at `http://127.0.0.1:7433/t3th
 On the computer with the hub, also over SSH, `t3th3r status --line` prints the state of all machines in one line, and [`t3th3r watch`](#watch-live) shows them live. Both need no code and change nothing on the hub.
 
 ```
-● 3 of 3 │ Studio GPU 72% CPU 41% │ Desk GPU 96% CPU 34% │ Laptop GPU  9% CPU 17% │ 358 W est.
+● 3 of 3  3 models │ Studio GPU 72% CPU 41% │ Desk GPU 96% CPU 34% │ Laptop GPU  9% CPU 17% │ 358 W est.
 ```
 
 | Option | What it does |
@@ -537,8 +537,9 @@ On the computer with the hub, also over SSH, `t3th3r status --line` prints the s
 | `--width N` | The room for the line, at least 12. Without it the line takes `COLUMNS` minus 4 if that is set for programs. Otherwise it takes the whole width of the terminal on a Mac, and 100 in a pipe and on Windows. |
 | `--tmux` | Writes the colors for tmux. |
 
-- **The line takes the longest text that fits,** also while the watts and the cost change. With more room it has small bars, RAM and cost. With less these leave first, then the machines, then the sums. An alert, or a machine that is away, always stays: `▲ Studio RAM 93%`, `○ Laptop offline`.
+- **The line takes the longest text that fits,** also while the watts and the cost change. With more room it has small bars, RAM and cost. With less these leave first, then the number of loaded models, then the machines, then the sums. If there is no room for the machines, the number stands in their place. An alert, or a machine that is away, always stays: `▲ Studio RAM 93%`, `○ Laptop offline`.
 - **First comes what matters most:** an alert, such as `▲ Studio is hot, 1 more`. Without one it is who is away or how many machines are online.
+- **`3 models` are those that Ollama has loaded now** on all machines that are online. T3TH3R knows no other model server yet. `3+` means at least so many, because not each machine or server says it. If nobody can say it, there is an empty place. With an alert, or if no machine has a model server, the line leaves it out.
 - **The numbers and words are those of [the page](#the-page).** What nobody knows is left out. The RAM of a Mac is always an estimate, also without `est.` in the line.
 - **Without an answer the line says why:** `Hub not running`, `Hub does not answer`, `No hub on this computer` or `Install the hub again`. It waits less than a second for an answer.
 - **`Install the hub again` means** that the hub is from another build, or that the file with [its token](#what-can-reach-it) is missing or old. On Windows, stop the hub and start the new program with `t3th3r hub run`. If the text stays, look into [the log of the hub](#files-of-the-hub).
@@ -564,10 +565,13 @@ alias fleet='t3th3r status --line'
 
 - **At the top** are the state of the hub, the first alert, what today has cost and, from 18 rows on, the sums of all machines.
 - **Each machine has** bars for CPU, GPU, RAM and VRAM. A Mac has its swap in place of the VRAM, and a PC without a graphics card its page file. With enough room, heat, power, cost, fan and the time since its start stand beside them.
+- **The models of each machine** stand in a line below its bars or in the lower edge of its frame: the names of those that are loaded, or how many are on the disk. So far T3TH3R finds only Ollama. If only another server runs, the machine says `no model server found here`. `tok/s` has a dash, because Ollama reports no live speed. Look at one machine with `m`: if there is room, up to three models have a line each, with the most text that they can take, such as `up to 32.8K`. More are only counted, and `t3th3r agent servers` on that machine lists all.
+- **A server that does not answer,** or only with an error, stands there in the color of the numbers, such as `port 8080 no answer`. Start it, or take its port [off the list](#model-servers-on-this-computer). An Ollama that you closed disappears after about 10 minutes if its port is not on the list. The name of a model is pale while its server does not say what is loaded, for example because it loads another one. `switched off on this machine` is only about model servers: the file [`agent.no-servers`](#send-no-names-of-models) is there.
+- **An agent from an older build sends no models.** Its machine says `this agent needs an update to show models`, and everything else works as before. [Install the new build](#install-and-uninstall) on it, but first read [what the agent does from then on](#a-paired-agent-asks-by-itself). Until all agents are new, the number of loaded models has a `+` or is left out. `this hub needs an update to show models` means that the hub is older than `watch`: [install it again](#the-hub).
 - **Graphs show the last 5 minutes** of the CPU and the GPU, where there is room for them, and of the power too if you look at one machine. They are complete from the start, because the hub has kept the readings. Without a reading for over 5 seconds a graph has a gap. The line below a graph says if nothing new has come since a certain time. If there is room, it also names a gap that is too short to see.
 - **Below them are the programs** that use the most, as [on the page](#the-programs-on-the-page): the largest of each machine, not all, and from a Mac only those of one account. From 117 columns on, and if the list has at least 10 lines, the details of one stand beside it, such as its part of all that is in use and the watts of its machine. With fewer lines the list gets shorter, and then it goes away. Its order changes at most every 5 seconds, and not for 5 seconds after an arrow key.
-- **The names of programs are visible in it,** also to somebody who sees your screen. `h` hides them in the whole view until you press it again or end the view. The next start shows them. The line of `status` never has one.
-- **The numbers and words are those of [the page](#the-page).** The color of an alert means that there is something to look at, orange in the first theme.
+- **The names of programs and models are visible in it,** also to somebody who sees your screen. `h` hides them in the whole view until you press it again or end the view. The next start shows them. The line of `status` never has one.
+- **The numbers and words are those of [the page](#the-page),** which does not show the models yet. The color of an alert means that there is something to look at, orange in the first theme.
 - **Pale numbers are old.** If the hub is silent for 5 seconds, all of them turn pale, and only an alert keeps its color. After a minute they are gone, and the view says what to do. When the hub is back, it goes on by itself.
 
 | Key | What it does |
@@ -575,14 +579,14 @@ alias fleet='t3th3r status --line'
 | `q` | Ends it, like Ctrl+C |
 | `s` | Sorts the programs by CPU, by memory or by name. By name only while the names are visible. |
 | `m` | Shows one machine with all that there is room for, such as three large graphs, the parts of its watts and only its programs. Then the next one, and after the last one all again. |
-| `h` | Hides the names of the programs, or shows them again |
+| `h` | Hides the names of the programs and models, or shows them again |
 | `t` | Opens the list of [the color themes](#color-themes-in-the-terminal) |
 | `?` | Explains the signs, colors and words. `?` or Esc closes it. |
 | `↑` `↓` | Choose a program if its details stand beside the list. Otherwise they scroll the programs, a long list of machines, or the explanation. |
 
 The last row has only the keys that do something at the moment.
 
-**It fits into each window from 38 columns and 12 rows on.** With less room the machines get smaller, down to one line for each. If even that is too much, those with an alert stay and the arrows scroll the others. 80 columns and 24 rows show three machines with all their bars. On a phone, 45 columns are enough for that. The three have their graphs too from 110 columns or from 30 rows on, and on a phone from 41 rows on.
+**It fits into each window from 38 columns and 12 rows on.** With less room the machines get smaller, down to one line for each. If even that is too much, those with an alert stay and the arrows scroll the others. 80 columns and 24 rows show three machines with all their bars. On a phone, 45 columns are enough for that. The three have their graphs too from 110 columns or from 30 rows on, and on a phone from 41 rows on. In a small window the models leave before the bars, and `last 5 minutes` before the models. Then `m` still shows both for one machine, except in a very small window.
 
 **Only on the page** are where a number comes from and how old it is, the value at one moment of a graph, and all the other readings, such as the heat of a second GPU.
 
@@ -1014,7 +1018,7 @@ This example is invented:
 
 **What a paired agent sends can have a reason instead of the list,** without a time beside it: `{ "status": "unavailable", "reason": "not_yet" }`. The messages of the first seconds after each start say `not_yet`, and `switched_off` means that [`agent.no-servers`](#send-no-names-of-models) is there. With `read_failed` the part of the agent that asks has stopped because of a fault. The other readings go on, the log has a line with `panic`, and only a new start of the agent helps. In a pause the field is missing, and also in what an older agent sends.
 
-**The hub gives the newest list of each machine [as JSON](#read-the-newest-state) to every paired browser,** and never stores it. The page and the terminal do not show it yet. A series with `--count` cannot have model servers yet.
+**The hub gives the newest list of each machine [as JSON](#read-the-newest-state) to every paired browser,** and never stores it. The terminal [shows it](#watch-live). The page does not show it yet. A series with `--count` cannot have model servers yet.
 
 ## Verify the build
 
@@ -1085,7 +1089,7 @@ On Windows, run `py -3.12 -B scripts/capture_m1_accuracy.py --gpu-temperature` s
 
 ## What’s next
 
-M1, the agent for one machine, is finished, and M2, a hub with one dashboard for several machines, has passed [its check of 24 hours](#check-a-run-of-24-hours). The agent can already run in the background. It prints snapshot format 2 and can send it to a hub. The types of that format are in `crates/proto`. What the agent asks model servers is in `crates/adapters`. The hub is in `crates/hub`. It can pair machines, store what they send, and give the newest readings, the programs that use the most, the model servers, alerts, the energy of today, the price of electricity and the history to a paired browser as JSON. Its page shows the newest readings of each machine, their last 5 minutes as a graph, the sums with their cost, the alerts, the programs that use the most, and where each reading comes from and how old it is. A terminal shows the state [in one line](#in-the-terminal), also [in tmux and Claude Code](#in-tmux-and-claude-code), and [all machines live](#watch-live) with the same graphs and programs.
+M1, the agent for one machine, is finished, and M2, a hub with one dashboard for several machines, has passed [its check of 24 hours](#check-a-run-of-24-hours). The agent can already run in the background. It prints snapshot format 2 and can send it to a hub. The types of that format are in `crates/proto`. What the agent asks model servers is in `crates/adapters`. The hub is in `crates/hub`. It can pair machines, store what they send, and give the newest readings, the programs that use the most, the model servers, alerts, the energy of today, the price of electricity and the history to a paired browser as JSON. Its page shows the newest readings of each machine, their last 5 minutes as a graph, the sums with their cost, the alerts, the programs that use the most, and where each reading comes from and how old it is. A terminal shows the state [in one line](#in-the-terminal), also [in tmux and Claude Code](#in-tmux-and-claude-code), and [all machines live](#watch-live) with the same graphs and programs, and with the loaded models of each machine.
 
 Linux collectors, adapters for LM Studio, llama.cpp, vLLM and oMLX, and the speed of model servers follow. Other planned work includes optional local inference routing, vendor API spending and estimates of the electricity cost per million tokens where measured power and throughput are available. The standalone agent has no provider or account integration. Planned subscription readings would use documented Claude Code and Codex interfaces. A versioned API for optional consumers is planned for M5.
 

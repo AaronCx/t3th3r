@@ -5,7 +5,7 @@ use super::cells::cut;
 use t3th3r_proto::v2::clean_name;
 
 /// A half goes up here, as in `toFixed` of a browser. Rust takes the even number.
-fn fixed(value: f64, places: i32) -> String {
+pub fn fixed(value: f64, places: i32) -> String {
     let is_half = (value * 2_f64.powi(places + 1)) % 2.0 == 1.0;
     let value = if is_half { value.next_up() } else { value };
     format!("{value:.*}", places as usize)

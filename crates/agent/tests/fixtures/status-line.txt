@@ -86,3 +86,30 @@ What `status --line` says about three invented machines, without the colors. The
      |Studio GPU ■■■■■··· 72% CPU ■■■····· 41% │ Desk GPU ■■■■■■■· 96% CPU ■■······ 34% │ Laptop offline|
   41 |○ Laptop offline  344 W est.|
      |GPU  Studio 72%  Desk 96%  Laptop offline|
+
+# One model on one machine
+ 135 |● 3 of 3  1 model │ Studio GPU 72% CPU 41% │ Desk GPU 96% CPU 34% │ Laptop GPU  9% CPU 17% │ 358 W  8.9 ¢/h, all est.|
+  98 |● 3 of 3  1 model │ Studio GPU 72% │ Desk GPU 96% │ Laptop GPU  9% │ 358 W est.|
+  75 |● 3 of 3 │ Studio GPU 72% │ Desk GPU 96% │ Laptop GPU  9% │ 358 W est.|
+  41 |● 3 of 3  1 model  358 W est.|
+  35 |● 3 of 3  1 model  358 W est.|
+  25 |● 3 of 3  358 W est.|
+  20 |● 3 of 3 online|
+
+# Not each machine says it
+ 135 |● 3 of 3  3+ models │ Studio GPU 72% CPU 41% │ Desk GPU 96% CPU 34% │ Laptop GPU  9% CPU 17% │ 358 W  8.9 ¢/h, all est.|
+  98 |● 3 of 3  3+ models │ Studio GPU 72% │ Desk GPU 96% │ Laptop GPU  9% │ 358 W est.|
+  75 |● 3 of 3 │ Studio GPU 72% │ Desk GPU 96% │ Laptop GPU  9% │ 358 W est.|
+  41 |● 3 of 3  3+ models  358 W est.|
+  35 |● 3 of 3  3+ models  358 W est.|
+  25 |● 3 of 3  358 W est.|
+  20 |● 3 of 3 online|
+
+# No model is loaded
+ 135 |● 3 of 3  no models │ Studio GPU 72% CPU 41% │ Desk GPU 96% CPU 34% │ Laptop GPU  9% CPU 17% │ 358 W  8.9 ¢/h, all est.|
+  98 |● 3 of 3  no models │ Studio GPU 72% │ Desk GPU 96% │ Laptop GPU  9% │ 358 W est.|
+  75 |● 3 of 3 │ Studio GPU 72% │ Desk GPU 96% │ Laptop GPU  9% │ 358 W est.|
+  41 |● 3 of 3  no models  358 W est.|
+  35 |● 3 of 3  no models  358 W est.|
+  25 |● 3 of 3  358 W est.|
+  20 |● 3 of 3 online|

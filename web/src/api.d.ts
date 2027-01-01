@@ -197,7 +197,7 @@ export interface components {
             to_ms: number;
         };
         Count: {
-            /** @description Whether there can be more, because a server does not say it. */
+            /** @description Whether there can be more, because a server does not say it, or because a machine has 32 models here. */
             at_least?: boolean;
             /** Format: int64 */
             value: number;
@@ -564,7 +564,7 @@ export interface components {
             /** @description `ollama`. `unknown`: somebody has added this port, and no server there has said who it is. */
             kind: string;
             /**
-             * @description The models that are loaded, in the order of the server. An empty list says that none is. But if all
+             * @description The models that are loaded, in the order of their names. An empty list says that none is. But if all
              *     servers of the machine together have 32 here, more can be loaded, also on one with an empty list. It is
              *     null if nobody knows it: with `up` they are always here, and with any other state for a minute after the
              *     server last named one.

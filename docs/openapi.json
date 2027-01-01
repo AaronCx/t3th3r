@@ -75,7 +75,7 @@
       "Count": {
         "properties": {
           "at_least": {
-            "description": "Whether there can be more, because a server does not say it.",
+            "description": "Whether there can be more, because a server does not say it, or because a machine has 32 models here.",
             "type": "boolean"
           },
           "value": {
@@ -843,7 +843,7 @@
             "type": "string"
           },
           "models": {
-            "description": "The models that are loaded, in the order of the server. An empty list says that none is. But if all\nservers of the machine together have 32 here, more can be loaded, also on one with an empty list. It is\nnull if nobody knows it: with `up` they are always here, and with any other state for a minute after the\nserver last named one.",
+            "description": "The models that are loaded, in the order of their names. An empty list says that none is. But if all\nservers of the machine together have 32 here, more can be loaded, also on one with an empty list. It is\nnull if nobody knows it: with `up` they are always here, and with any other state for a minute after the\nserver last named one.",
             "items": {
               "$ref": "#/components/schemas/Model"
             },
@@ -902,7 +902,7 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/Count",
-                "description": "How many models are loaded. An agent sends 32 for its machine at most. It is null if nobody knows one\nand a server does not say it, and without a server. Then a port of the kind `unknown` can still be in a\nlist."
+                "description": "How many models are loaded. An agent sends 32 for its machine at most, and with so many it is `at_least`.\nIt is null if nobody knows one and a server does not say it, and without a server. Then a port of the kind\n`unknown` can still be in a list."
               },
               {
                 "type": "null"
