@@ -55,7 +55,7 @@ test('the sums of the frozen answer of the hub', () => {
     power: sum('204', 'W est.', 'PCs: CPU and GPU only'),
     cost: sum('4.1', '¢/h est.', '$29 a month est. at this draw'),
     energy: sum('0.5', 'kWh est.', `11 cents est. since ${since}, partly measured`, 'partly measured'),
-    streams: sum('—', '', 'not there yet', 'not yet'),
+    streams: sum('—', '', 'no machine reports it', 'not reported'),
     alerts: { ...sum('2', '', '1 more'), first: alertLines(read(), NOW)[0] },
     spend: '$0.11',
   });
@@ -333,7 +333,7 @@ test('without news from the hub no sum is known', () => {
     power: sum('—'),
     cost: sum('—'),
     energy: sum('—'),
-    streams: sum('—', '', 'not there yet', 'not yet'),
+    streams: sum('—'),
     alerts: { ...sum('—', '', 'not known now'), first: null },
     spend: '—',
   });

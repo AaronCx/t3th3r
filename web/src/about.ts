@@ -17,8 +17,8 @@ export interface About {
   sum: Sum;
   /** The number has the color of an alert. */
   isHigh: boolean;
-  /** `kind` is the one of the color, if not all rows have the same. */
-  rows: (Row & { kind?: string; isHigh?: boolean })[];
+  /** `kind` is the one of the color, if not all rows have the same. `isOld`: only this row, so a part of the sum. */
+  rows: (Row & { kind?: string; isHigh?: boolean; isOld?: boolean })[];
   texts: string[];
   /** Empty if there is nothing to type. */
   command: string;
@@ -36,10 +36,12 @@ const TITLES: Record<Behind, string> = {
   power: 'Power',
   cost: 'Cost',
   energy: 'Energy today',
+  streams: 'Active streams',
 };
 const LEAST = 'At least this much. The loss in power supplies, monitors, parts of a PC that nobody measures, '
   + 'and fixed fees are not in it.';
 const MONTH = 'For the month: only if they draw this much for 30 days. It is no forecast.';
+export const STREAMS = 'A stream is one answer that a model writes right now. T3TH3R does not ask for them yet.';
 /** Also if the hub could not read the price that it has. */
 const SET = 'If you have not set a price yet, do it on the computer with the hub, in dollars for a kilowatt-hour:';
 
@@ -50,7 +52,7 @@ export function about(kind: Behind, all: Devices, now: number, isKnown: boolean)
   };
   const { price } = all;
   if (kind !== 'cost' && kind !== 'energy') {
-    return { ...one, rows: rows(kind, all, now, isKnown) };
+    return { ...one, rows: rows(kind, all, now, isKnown), texts: kind === 'streams' ? [STREAMS] : [] };
   }
   if (!price) {
     const list = kind === 'cost' ? [] : rows(kind, all, now, isKnown);

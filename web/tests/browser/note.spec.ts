@@ -169,7 +169,7 @@ for (const width of [1360, 390]) {
 test('the views that are not there yet are visible and disabled', async ({ page, hub }) => {
   await show(page, hub, three());
   await views(page).click();
-  const soon = 'Not there yet: needs your model servers';
+  const soon = 'Not there yet';
   await expect(note(page).locator('.row')).toHaveText([
     'Fleet Monitor All machines, now', 'Color theme T3TH3R', `Models ${soon}`, `Benchmark ${soon}`, `Race ${soon}`,
   ], LINE);

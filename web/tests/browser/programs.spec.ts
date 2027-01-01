@@ -490,7 +490,8 @@ test('a silent hub leaves gray values, and after a minute none', async ({ page, 
 });
 
 test('hidden names are nowhere on the page', async ({ page, hub }) => {
-  const secret = ['model-server', 'Example Browser', 'python3', 'svchost', 'Windows services', 'node', 'invented-tool'];
+  const secret = ['model-server', 'Example Browser', 'python3', 'svchost', 'Windows services', 'node', 'invented-tool',
+    'example-chat', 'example-small'];
   const all = fleet(mac(...MAC), pc(...PC, ['svchost', 1, 1], ['invented-tool', 0, .1]), laptop());
   await show(page, hub, all);
   const found = async () => {
@@ -500,14 +501,16 @@ test('hidden names are nowhere on the page', async ({ page, hub }) => {
   };
   expect(await found()).toEqual(secret);
   const key = page.locator('.keys').getByRole('button', { name: /names/ });
-  await expect(key).toHaveAccessibleName('Hide names: in this browser, the names of all programs become “hidden”');
+  await expect(key).toHaveAccessibleName(
+    'Hide names: in this browser, the names of all programs and models become “hidden”');
   await page.keyboard.press('h');
   await expect(names(page).first()).toHaveText('hidden');
   expect(await found()).toEqual([]);
   await expect(title(page)).toHaveText('hidden');
   await expect(lines(page).first()).toHaveText('Names are hidden in this browser. The h button shows them again.');
   await expect(key).toHaveText(page.viewportSize()!.width < 814 ? 'h Show' : 'h Show names', LINE);
-  await expect(key).toHaveAccessibleName('Show names: in this browser, the names of all programs are hidden now');
+  await expect(key).toHaveAccessibleName(
+    'Show names: in this browser, the names of all programs and models are hidden now');
   // Nobody can see an order by name.
   await expect(column(page, 'Program').getByRole('button')).toBeDisabled();
   await page.keyboard.press('s');

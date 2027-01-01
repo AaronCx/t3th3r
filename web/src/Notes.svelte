@@ -60,7 +60,7 @@
         <DetailsOf {details} {program} {lines} {time} {isOld} />
       {:else if about}
         {const { sum: { value, unit, isEstimated, below }, isHigh, rows, texts, command, code } = $derived(about)}
-        <p class={['big', isHigh && 'high']}>
+        <p class={['big', isHigh && 'high', rows.some(({ isOld }) => isOld) && 'pale']}>
           <span>{value}{#if unit}<small>{` ${unit}`}</small>{/if}</span>{#if isEstimated}{' '}<small>est.</small>{/if}
         </p>
         {#if below}<p class="ok">{below}</p>{/if}
@@ -68,8 +68,8 @@
           <!-- A class of a card would bring its whole style. -->
           <ul class={open.kind === 'more' ? 'gpu' : open.kind}>
             <!-- Two GPUs can have the same name. -->
-            {#each rows as { name, value, about, kind, isHigh }, index (index)}
-              <li class={['row', kind, isHigh && 'high']}>
+            {#each rows as { name, value, about, kind, isHigh, isOld }, index (index)}
+              <li class={['row', kind, isHigh && 'high', isOld && 'pale']}>
                 <span class="name"><Name {name} /></span>
                 <b class={{ none: value === DASH }}>{value}</b>
                 <i><Parts text={about} /></i>

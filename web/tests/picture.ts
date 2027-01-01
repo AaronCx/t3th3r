@@ -3,7 +3,7 @@ import { webkit } from '@playwright/test';
 import { statSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { SCHEMES } from '../src/schemes.ts';
-import { type Device, desk, fleet, later, list, type Series, studio, sums } from './browser/answers.ts';
+import { type Device, desk, fleet, later, list, ollama, serve, type Series, studio, sums } from './browser/answers.ts';
 import { Fake } from './browser/fake.ts';
 
 const file = (name: string) => fileURLToPath(new URL(`../../docs/images/${name}`, import.meta.url));
@@ -36,6 +36,7 @@ const machines = [
     device.facts.form_factor!.value = 'desktop';
     list(device, ['model-server', 21.4, 24.6], ['python3', 9.1, 3.8], ['Example Browser', 5.2, 4.1],
       ['Example Editor', 2.3, 1.9], ['Terminal', 0.6, 0.4]);
+    serve(device, ollama(['example-chat:27b']));
   }),
   desk('Desk', (device) => {
     // Only the graphics card.
@@ -45,6 +46,7 @@ const machines = [
     put(device, { ...own, processor_power: 65 }, { ...main, vram_used: 12.8 * GB, board_power: 221 }, 286, 2_380);
     list(device, ['model-server', 23.8, 9.7], ['Example Game', 4.4, 2.6], ['Example Browser', 2.9, 2.2],
       ['svchost', 1.2, 0.9], ['node', 0.7, 0.5]);
+    serve(device, ollama(['example-chat:8b', 'example-embed:latest']));
   }),
   studio('Laptop', (device) => {
     const own = { cpu_usage: 17, die_temperature: 46, thermal_state: 0, memory_pressure: 0, memory_total: 16 * GB };
@@ -52,6 +54,7 @@ const machines = [
     put(device, { ...own, ...more }, { active_residency: 9, cores: 8 }, 13.6, 90);
     list(device, ['Example Browser', 8.3, 3.2], ['Example Mail', 1.9, 0.8], ['Example Music', 1.4, 0.5],
       ['Terminal', 0.8, 0.3], ['node', 0.5, 0.4]);
+    serve(device, ollama());
   }),
 ];
 

@@ -6,8 +6,8 @@ import { cardOf, cards, chip, isBeside, LINE, misplaced, note, opened, resize, s
 
 const three = () => fleet(studio(), desk(), laptop());
 const close = (page: Page) => note(page).getByRole('button', { name: 'Close' });
-/** The values of a card. The keyboard does not stop at them. */
-const values = (page: Page, name: string) => cardOf(page, name).locator('button[tabindex="-1"]');
+/** The values of a card that the agent measures. The keyboard does not stop at them. models.spec.ts has the others. */
+const values = (page: Page, name: string) => cardOf(page, name).locator('button[tabindex="-1"]:not(.say, .served)');
 const value = (page: Page, name: string, place: string) => cardOf(page, name).locator(`button${place}`);
 const head = (page: Page, name: string) => cardOf(page, name).getByRole('heading').getByRole('button');
 const list = (page: Page) => opened(page).getByRole('button', { name: /^All \d+ readings with source and age$/ });
@@ -125,6 +125,7 @@ for (const width of [1360, 390]) {
       await expect(page.locator('.cap').last()).toContainText('last 5 minutes');
       // The picture and the line of the hardware belong to it too.
       for (const place of ['.picture', 'h2', 'header p']) {
+        await cardOf(page, 'Desk').locator(place).scrollIntoViewIfNeeded();
         const { x, y, width: w, height } = (await cardOf(page, 'Desk').locator(place).boundingBox())!;
         await page.mouse.click(x + Math.min(w / 2, 60), y + height / 2);
         await expect(opened(page).locator('legend')).toHaveText('Desk');
@@ -148,7 +149,8 @@ for (const width of [1360, 390]) {
       if (hasDialog) expect(await note(page).evaluate((one) => one.matches(':modal'))).toBe(true);
       const headings = opened(page).getByRole('heading', { level: 3 });
       await expect(headings).toHaveText(
-        ['Hardware', 'The whole machine', 'Example GPU (2)', 'Example GPU (1)', 'Power 186 W est.'], LINE);
+        ['Hardware', 'The whole machine', 'Example GPU (2)', 'Example GPU (1)', 'Model servers', 'Power 186 W est.'],
+        LINE);
       await expect(opened(page).locator('.bar')).toHaveCount(6);
       await expect(opened(page).locator('.line')).toHaveText([
         /^Example GPU \(2\)\s120 W\smeasured/, /^Example GPU \(1\)\s120 W\smeasured/, /^Processor\s65\.4 W\sestimate/,
@@ -286,7 +288,7 @@ for (const width of [1360, 390]) {
       // The hub takes a GPU without a key.
       hub.send(fleet(desk('Desk', (device) => { device.gpus[1]!.key = device.main_gpu = ''; })));
       await head(page, 'Desk').click();
-      await expect(opened(page).getByRole('heading', { level: 3 })).toHaveCount(5);
+      await expect(opened(page).getByRole('heading', { level: 3 })).toHaveCount(6);
       await list(page).click();
       await expect(readings(page)).toHaveCount(21);
     });
@@ -550,7 +552,7 @@ test('the bars of the details have the colors of the card', async ({ page, hub }
     const card = await colors(cardOf(page, name).locator('button:is(.cpu, .ram, .gpu)'));
     await head(page, name).click();
     const [cpu, gpu, ram] = card;
-    expect(await colors(opened(page).locator('.gauge'))).toEqual([cpu, ram, gpu]);
+    expect(await colors(opened(page).locator('.gauge:not(.room *)'))).toEqual([cpu, ram, gpu]);
     expect(ram).toBe(name === 'Studio' ? '#F97316' : '#A8A29E');
     await expect(opened(page).locator('.gauge.ram .value b'))
       .toHaveCSS('color', name === 'Studio' ? 'rgb(249, 115, 22)' : 'rgb(245, 245, 244)');
@@ -636,6 +638,8 @@ test.describe('with a mouse', () => {
   });
 
   test('a note is there whole and covers neither its value nor the bar at the bottom', async ({ page, hub }) => {
+    // 120 notes.
+    test.slow();
     // Three beside each other, so that the last one has no room on its right.
     await show(page, hub, { ...fleet(studio(), twins(), twins('Rack')),
       price: { cents_per_kwh: 20, from: '2026-01-01' } });

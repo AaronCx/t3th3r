@@ -9,6 +9,7 @@ import { addEvent, addHistory, asked, begin, graph, lastGap, scale, type Lines }
 import { fullName } from '../../src/names.ts';
 import { DASH, energy, installed, joined, percent, used, watts } from '../../src/numbers.ts';
 import { nextSort, programOf, table, type Table, type View } from '../../src/programs.ts';
+import { noAnswer, served, splitName, tokens } from '../../src/servers.ts';
 import { alertLines, totals, type Sum } from '../../src/totals.ts';
 import { heatWord, reasonWord } from '../../src/words.ts';
 
@@ -61,7 +62,7 @@ const footOf = (foot: Card['foot']): string[] => foot.flatMap((part) =>
 /** What the live view shows of a card: the hardware, the numbers with the percent of their bars and the words about
  * them, the lines below, what is in the watts of a PC, and a problem. */
 const cardOf = (device: Devices['devices'][number], all: Devices): unknown => {
-  const { hardware, fields, foot, isSilent, bottom } = card(device, all, all.now_ms, true);
+  const { hardware, fields, foot, isSilent, problem } = card(device, all, all.now_ms, true);
   const numbers = fields.map(({ kind, label, value, unit, isEstimated, bar, below, tone }) => {
     // The page has the percent of a memory and its "est." in the words below.
     const isPart = value !== DASH && (kind === 'ram' || kind === 'vram');
@@ -71,7 +72,7 @@ const cardOf = (device: Devices['devices'][number], all: Devices): unknown => {
     return number + (words && `, ${words}`) + (tone === 'high' ? '!' : '');
   });
   const { cost } = fields.at(-1)!;
-  const { parts } = details(device, all, all.now_ms, true, false);
+  const { parts } = details(device, all, all.now_ms, true, false, false);
   return {
     hardware: hardware.filter(Boolean).join(' '), numbers, cost,
     // The other lines have a time, and "foot" has the cases for them.
@@ -79,7 +80,7 @@ const cardOf = (device: Devices['devices'][number], all: Devices): unknown => {
     // Of a Mac, one number is the whole machine.
     parts: device.platform === 'macos' ? []
       : parts.map(({ label, value, how }) => `${label} ${value}, ${how.split(', ')[0]}`),
-    problem: bottom.isProblem ? bottom.text : '',
+    problem,
   };
 };
 /** The numbers of the whole fleet, and what is missing in them. A terminal says "since midnight" and "at this draw"
@@ -292,6 +293,19 @@ const RULES: Record<string, (from: any) => unknown> = {
   // What the upper line of a graph with these watts stands for.
   'highest watts': (watts: number[]) =>
     scale([{ key: '', points: watts.map((value, index) => [index * 1_000, value]) }]),
+  // What the hub says about the model servers of a machine. The terminal makes its short lines of the same.
+  servers: ({ servers, hidden = false, silent = false, readings = true }) => {
+    const device = { ...answer('devices').devices[0]!, servers, ...(readings ? {} : { metrics: {}, gpus: [] }) };
+    const { parts: [, decode, loaded], names, rows, text } = served(device, 0, 0, silent, hidden);
+    return {
+      decode: decode!.below, loaded: loaded!.value, disk: loaded!.below, text,
+      names: names.map(({ name: [start, end], isOld }) => (isOld ? '~' : '') + start + (end && `|${end}`)),
+      rows: rows.map(({ name, text, isBright }) => (isBright ? '! ' : '') + name + (text && ` | ${text}`)),
+    };
+  },
+  'no answer': ({ now, age }) => noAnswer(age ?? undefined, timeOf(now)),
+  'model name': (name) => splitName(name),
+  context: (limit) => tokens(limit),
   points: (steps) => pointsOf(steps),
   programs: (steps) => programsOf(steps),
   // What `s` does, also while the names are hidden.
@@ -308,14 +322,11 @@ const RULES: Record<string, (from: any) => unknown> = {
   },
 };
 
-/** Those that only the terminal shows so far. */
-const LATER = ['servers', 'no answer', 'model name', 'context'];
-
 test('the page says what the terminal says', () => {
   const known = Object.keys(RULES);
-  for (const { rule, in: from, out } of CASES.filter((one) => !LATER.includes(one.rule))) {
+  for (const { rule, in: from, out } of CASES) {
     assert.ok(known.includes(rule), `nobody here knows the rule "${rule}"`);
     assert.deepEqual(RULES[rule]!(from), out, `${rule}: ${JSON.stringify(from)}`);
   }
-  assert.deepEqual([...new Set(CASES.map(({ rule }) => rule))].sort(), [...known, ...LATER].sort(), 'a rule without a case');
+  assert.deepEqual([...new Set(CASES.map(({ rule }) => rule))].sort(), known.sort(), 'a rule without a case');
 });

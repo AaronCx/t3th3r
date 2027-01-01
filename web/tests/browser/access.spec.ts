@@ -86,7 +86,7 @@ test('the Tab key goes through the page from the top to the bottom', async ({ pa
   expect(found.map((name) => name.replace(/[:,].*/, ''))).toEqual([
     'fleet monitor', 'connection to the hub', expect.stringMatching(/today$/),
     'one column', 'two columns', 'three columns',
-    'machines online', 'cpu cores', 'gpu', 'memory', 'power', 'cost', 'energy today', 'alerts',
+    'machines online', 'cpu cores', 'gpu', 'memory', 'power', 'cost', 'energy today', 'active streams', 'alerts',
     'studio', 'desk', 'laptop', 'all 3', expect.stringMatching(/^▶/),
     'sort', 'machine', 'chart', 'hide names', 'columns', 'theme', 'explain',
   ]);

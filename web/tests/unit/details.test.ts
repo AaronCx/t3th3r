@@ -19,7 +19,7 @@ const [MAC, PC, OFF, PAUSED] = [0, 1, 2, 3];
 function of(index: number, change: Change = () => {}, later = 0, isKnown = true, isOld = false): Details {
   const all = read();
   change(all.devices[index]!);
-  return details(all.devices[index]!, all, NOW + later, isKnown, isOld);
+  return details(all.devices[index]!, all, NOW + later, isKnown, isOld, false);
 }
 const facts = ({ hardware }: Details): string[] =>
   hardware.map(({ label, value, source }) => `${label} | ${value} | ${source}`);

@@ -22,6 +22,7 @@
   import { nextSort, nextTab, programOf, table, type Sort, type Table } from './programs.ts';
   import Programs from './Programs.svelte';
   import { keepPage, load, save, type Settings } from './settings.ts';
+  import { served } from './servers.ts';
   import { gone, source, type Place } from './source.ts';
   import { hub } from './state.svelte.ts';
   import Told from './Told.svelte';
@@ -49,7 +50,7 @@
     const one = all.devices.find(({ id }) => id === device);
     if (!one) return gone('The hub does not have this machine any more.');
     if (kind === 'machine' || kind === 'program') return null;
-    const own = source(kind as Place, one, all, now, isKnown, age === 'old');
+    const own = source(kind as Place, one, all, now, isKnown, age === 'old', settings.hide);
     return own ?? gone('The card does not show this any more.');
   }
 
@@ -59,8 +60,12 @@
     const { all } = hub;
     const isKnown = age !== 'gone';
     try {
-      return all && {
-        cards: all.devices.map((one) => card(one, all, now, isKnown)),
+      if (!all) return null;
+      const cards = all.devices.map((one) => card(one, all, now, isKnown));
+      return {
+        cards,
+        served: all.devices.map((one, index) =>
+          served(one, now, now - all.now_ms, cards[index]!.isSilent, settings.hide)),
         totals: totals(all, now, isKnown),
         alerts: isKnown ? alertLines(all, now) : null,
         note: note.open && noteOf(note.open, all, now, isKnown),
@@ -91,7 +96,7 @@
       return {
         table: before,
         lines: own,
-        details: details(device, all, now, isKnown, age === 'old'),
+        details: details(device, all, now, isKnown, age === 'old', settings.hide),
         program: machine === null
           ? programOf(
             program!, device, cards[index]!, own, all, now, isKnown, settings.hide || before.secret.has(device.id),
@@ -185,9 +190,11 @@
       key: 'c', text: 'Chart', next: `show ${chart === 'power' ? 'CPU and GPU' : 'power'}`,
       about: 'Graphs of CPU and GPU, or of watts', run: () => change({ chart: chart === 'power' ? 'usage' : 'power' }),
     });
-    if (low && (low.table.rows.length > 0 || low.table.program)) {
-      const next = `in this browser, the names of all programs ${hide ? 'are hidden now' : 'become “hidden”'}`;
-      const about = 'Hide or show the names of programs';
+    const hasModels = shown!.served.some(({ names }) => names.length > 0);
+    if (hasModels || (low && (low.table.rows.length > 0 || low.table.program))) {
+      const done = hide ? 'are hidden now' : 'become “hidden”';
+      const next = `in this browser, the names of all programs and models ${done}`;
+      const about = 'Hide or show the names of programs and models';
       all.push({ key: 'h', text: hide ? 'Show names' : 'Hide names', next, about, run: () => change({ hide: !hide }) });
     }
     if (most > 1) {
@@ -299,8 +306,11 @@
     scrollTo(0, top);
     top = 0;
   });
+  /** What makes a card higher or lower. Somebody can read below it, and only Chromium holds that place by itself. */
+  const heights = $derived(shown?.served.map(({ names, rows }, index) =>
+    [shown.cards[index]!.problem, names.map(({ name }) => name), rows.length]).join());
   $effect.pre(() => {
-    void wanted;
+    void [wanted, heights];
     tick().then(keepSight());
   });
   $effect(() => {
@@ -345,9 +355,10 @@
     </main>
   {:else}
     <main class={['cards', `c${wanted}`]}>
-      {#each shown.cards as one (one.id)}
+      {#each shown.cards as one, index (one.id)}
         <Card
-          card={one} isOld={age === 'old'} lines={hub.lines.get(one.id) ?? NO_LINES} chart={settings.chart} {time}
+          card={one} served={shown.served[index]!} isOld={age === 'old'} lines={hub.lines.get(one.id) ?? NO_LINES}
+          chart={settings.chart} {time}
         />
       {/each}
     </main>

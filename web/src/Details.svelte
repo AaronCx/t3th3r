@@ -2,6 +2,7 @@
   import Bar from './Bar.svelte';
   import type { Bar as Gauge, Details } from './details.ts';
   import Graph from './Graph.svelte';
+  import Kind from './Kind.svelte';
   import { lastGap, type Lines } from './lines.ts';
   import Name from './Name.svelte';
   import { DASH } from './numbers.ts';
@@ -16,7 +17,7 @@
     onback?: () => void;
   } = $props();
   const { name, state: { sign, word }, seen, heard, silence, problems, hardware } = $derived(details);
-  const { groups, power, parts, readings, count } = $derived(details);
+  const { groups, servers, power, parts, readings, count } = $derived(details);
   const gap = $derived(lastGap(lines, time));
   let isOpen = $state(false);
 </script>
@@ -24,7 +25,7 @@
 {#snippet gauge({ kind, label, value, unit, percent, rest = 0, isEstimated, isHigh, why }: Gauge)}
   <div class={['gauge', 'm', kind, value === DASH && 'missing', isHigh && 'high']}>
     <span>{label}</span>
-    <Bar {percent} {rest} />
+    {#if percent === null}<span></span>{:else}<Bar {percent} {rest} />{/if}
     <span class="value">
       <b>{value}</b>{unit && ` ${unit}`}{isEstimated ? ' est.' : ''}{#if why}{' '}<i>{why}</i>{/if}
     </span>
@@ -67,6 +68,25 @@
           {#each bars as bar (bar.kind)}{@render gauge(bar)}{/each}
         {/each}
       </div>
+      {#if servers}
+        <hr />
+        <h3>Model servers</h3>
+        {#if servers.text}<p>{servers.text}</p>{/if}
+        {#each servers.all as { kind, name, about, text, isBright, isOld, more, models }, index (index)}
+          <h4><bdi>{name}</bdi><i>{about}</i></h4>
+          {#if text}<p class={{ problem: isBright }}>{text}</p>{/if}
+          {#if more}<p>{more}</p>{/if}
+          {#each models as { name, context, memory, percent }, index (index)}
+            <p class={['model', isOld && 'pale']}><Kind name={kind} /><bdi>{name}</bdi></p>
+            <div class="gauges room">
+              {#if context}
+                {@render gauge({ kind: 'context', label: 'Context', value: context, unit: '', percent: null })}
+              {/if}
+              {#if memory}{@render gauge({ kind: 'vram', label: 'Memory', ...memory, percent })}{/if}
+            </div>
+          {/each}
+        {/each}
+      {/if}
     {/if}
     <hr />
     <h3>{#if program}<bdi>{name.text}{name.number}</bdi>, power{:else}Power{/if} {power}</h3>

@@ -1,5 +1,7 @@
 import type { Locator, Page } from '@playwright/test';
-import { alert, attic, desk, type Devices, extremes, fleet, laptop, nobody, studio, sums } from './answers.ts';
+import {
+  alert, attic, desk, type Devices, extremes, fleet, laptop, nobody, ollama, serve, served, studio, sums,
+} from './answers.ts';
 import { expect, test } from './fake.ts';
 import {
   cardOf, cards, chip, edges, LINE, misplaced, note, part, resize, seconds, show, showWithClock, style, total, WIDTHS,
@@ -41,7 +43,7 @@ test('the row of totals has the sums, and the next event changes them', async ({
   await expect(totals(page)).toHaveText([
     'Machines online 2 of 3 1 paused, 1 offline', 'CPU cores 20', 'GPU 20 cores and 2 other GPUs',
     'Memory 88 GB RAM and VRAM', 'Power 204 W est. PCs: CPU and GPU only',
-    'Cost 4.1 ¢/h est. $29 a month est. at this draw', TODAY, 'Active streams — not there yet',
+    'Cost 4.1 ¢/h est. $29 a month est. at this draw', TODAY, 'Active streams — no machine reports it',
     'Alerts 2 Studio is offline, 1 more',
   ], LINE);
   await expect(page.locator('.spend')).toHaveText('$0.11 est. today', LINE);
@@ -63,7 +65,7 @@ test('a phone has short names, the alerts first, and the lines that say what is 
   await expect(totals(page)).toHaveText([
     'Online 2 of 3', 'CPU cores 20', 'GPU 20 cores', 'Memory 88 GB', 'Power 204 W est. 1 of 2 machines',
     'Cost 4.1 ¢/h est. 1 of 2 machines', 'Energy today 0.5 kWh est. 2 of 3 machines, partly measured',
-    'Streams — not yet', 'Alerts 0',
+    'Streams — not reported', 'Alerts 0',
   ], LINE);
   const places = await totals(page).evaluateAll((all) => all.map((one) => {
     const { x, y } = one.getBoundingClientRect();
@@ -152,7 +154,7 @@ test('the totals turn gray after 5 s and are gone after 60 s', async ({ page, hu
   await seconds(page, 55);
   await expect(totals(page)).toHaveText([
     'Machines online — of 3', 'CPU cores —', 'GPU —', 'Memory —', 'Power —', 'Cost —', 'Energy today —',
-    'Active streams — not there yet', 'Alerts — not known now',
+    'Active streams —', 'Alerts — not known now',
   ], LINE);
   await expect(page.locator('.spend')).toHaveText('— today', LINE);
   // Nothing says "since" about a time that nobody knows, also not in the note.
@@ -176,9 +178,10 @@ test('before the first answer there are only dashes, and no note about them', as
   await expect(chip(page)).toHaveText('Connecting');
   await expect(totals(page)).toHaveText([
     'Machines online —', 'CPU cores —', 'GPU —', 'Memory —', 'Power —', 'Cost —', 'Energy today —',
-    'Active streams — not there yet', 'Alerts — not known now',
+    'Active streams —', 'Alerts — not known now',
   ], LINE);
   await expect(total(page, 'power')).toBeDisabled();
+  await expect(total(page, 'streams')).toBeDisabled();
   await waits(page, 'power');
   await expect(page.locator('.spend')).toHaveText('— today', LINE);
   // The connection has one already.
@@ -195,7 +198,7 @@ test('without a machine there is nothing to add up', async ({ page, hub }) => {
   await show(page, hub, nobody());
   await expect(totals(page)).toHaveText([
     'Machines online 0 of 0', 'CPU cores —', 'GPU —', 'Memory —', 'Power —', 'Cost —',
-    'Energy today —', 'Active streams — not there yet', 'Alerts 0',
+    'Energy today —', 'Active streams — no machine reports it', 'Alerts 0',
   ], LINE);
   await expect(page.locator('.spend')).toHaveText('— today', LINE);
 });
@@ -264,6 +267,24 @@ test('nothing moves when a number gets another digit', async ({ page, hub }) => 
       }
       expect(places[0], `${pair} W at ${width} px`).toEqual(places[1]);
     }
+  }
+});
+
+test('nothing moves when a model loads, although the text below the streams is another one', async ({ page, hub }) => {
+  const other = { 'no model loaded': served(serve(studio(), ollama())), 'no model server': served(serve(studio())),
+    'no machine reports it': served(serve(studio(), ollama(['example-chat:8b']))) };
+  await show(page, hub, other['no model loaded']);
+  for (const width of [...WIDTHS, 1512, 1728, 1920]) {
+    await resize(page, width);
+    const places = [];
+    for (const [text, all] of Object.entries(other)) {
+      hub.send(all);
+      await expect(total(page, 'streams').locator('.s')).toHaveText(text);
+      places.push([await cards(page).first().evaluate((one) => one.getBoundingClientRect().y),
+        ...await totals(page).evaluateAll((all) => all.map((one) => one.getBoundingClientRect().x))]);
+    }
+    expect(places[1], `${width} px`).toEqual(places[0]);
+    expect(places[2], `${width} px`).toEqual(places[0]);
   }
 });
 

@@ -72,7 +72,8 @@ export interface Card {
   fields: Field[];
   foot: [Part | null, Part | null];
   more: MoreGpus | null;
-  bottom: { text: string; isProblem: boolean };
+  /** What is wrong with the machine, or nothing. */
+  problem: string;
 }
 
 const CARD_BYTES = 2 * 2 ** 30;
@@ -127,13 +128,11 @@ export function card(device: Device, { alerts, price }: Hub, now: number, isKnow
     fields: fields(device, price, isSilent),
     foot: isSilent ? silentFoot(device, own, now, isKnown) : foot(device),
     more: moreGpus(device, isSilent),
-    bottom: isKnown && problem !== undefined
-      ? { text: problemWord(problem), isProblem: true }
-      : { text: 'not there yet, needs your model servers', isProblem: false },
+    problem: isKnown && problem !== undefined ? problemWord(problem) : '',
   };
 }
 
-function hasReading({ metrics, gpus }: Device): boolean {
+export function hasReading({ metrics, gpus }: Device): boolean {
   const all = [metrics, ...gpus.map((gpu) => gpu.metrics)].flatMap((some) => Object.values(some));
   // Only hardware has no age.
   return all.some((metric) => metric.age_ms !== undefined);

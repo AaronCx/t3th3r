@@ -40,7 +40,6 @@ const failed = (metric: Metric, reason: string): Metric => {
 const text = ({ value, unit, isEstimated, below }: Field): string =>
   [value, unit, isEstimated ? 'est.' : '', '|', below].filter(Boolean).join(' ');
 
-const SOON = { text: 'not there yet, needs your model servers', isProblem: false };
 const some = (kind: Field['kind'], label: string, more: Partial<Field>): Field => ({
   kind, label, value: '—', unit: '', isEstimated: false, bar: null, cost: '', below: '', tone: 'normal', ...more,
 });
@@ -81,7 +80,7 @@ test('every machine of the frozen answer of the hub', () => {
       ],
       foot: [null, part('Up', '1 d 1 h')],
       more: null,
-      bottom: SOON,
+      problem: '',
     },
     {
       id: '00000000000000000000000000000002',
@@ -106,7 +105,7 @@ test('every machine of the frozen answer of the hub', () => {
       ],
       foot: [part('GPU fan', '1,200 rpm'), part('Up', '2 h 0 min')],
       more: { label: 'GPU', value: '0%', bar: 0, rest: [], isHigh: false },
-      bottom: { text: 'Clock wrong by over a minute. The readings are right.', isProblem: true },
+      problem: 'Clock wrong by over a minute. The readings are right.',
     },
     {
       id: '00000000000000000000000000000003',
@@ -122,7 +121,7 @@ test('every machine of the frozen answer of the hub', () => {
       fields: empty,
       foot: [part('Last seen', clock(1800006800000, NOW)), part('Laptops may sleep, no alert')],
       more: null,
-      bottom: SOON,
+      problem: '',
     },
     {
       id: '00000000000000000000000000000004',
@@ -138,7 +137,7 @@ test('every machine of the frozen answer of the hub', () => {
       fields: empty,
       foot: [part('Paused since', clock(1800009400000, NOW)), part('No alert in a pause')],
       more: null,
-      bottom: SOON,
+      problem: '',
     },
   ];
   assert.equal(cards.length, expected.length);
@@ -251,7 +250,7 @@ test('without news from the hub nothing on a card looks alive', () => {
     assert.equal(one.isDimmed, false);
     assert.equal(one.foot[0]?.label, 'Last seen');
     assert.equal(one.foot[1], null);
-    assert.deepEqual(one.bottom, SOON);
+    assert.equal(one.problem, '');
     // The names and the hardware stay.
     assert.deepEqual(one.hardware, online(device).hardware);
     assert.match(field(one, 'ram').unit, /^of \d\d GB$/);
@@ -266,8 +265,7 @@ test('a machine with another version needs an update, and that is the first prob
   }));
   assert.deepEqual(one.state, { sign: 'look', word: 'update needed' });
   assert.equal(one.foot[0]?.label, 'Last seen');
-  assert.match(one.bottom.text, /^Its agent does not fit this hub/);
-  assert.equal(one.bottom.isProblem, true);
+  assert.match(one.problem, /^Its agent does not fit this hub/);
 });
 
 test('the words of a newer hub are shown as they came', () => {
@@ -278,7 +276,7 @@ test('the words of a newer hub are shown as they came', () => {
     device.power!.scope = 'future_scope';
   }), [{ kind: 'future_kind', device: mac().id, since_ms: null }]);
   assert.deepEqual(one.state, { sign: 'unknown', word: 'future_state' });
-  assert.deepEqual(one.bottom, { text: 'future_problem', isProblem: true });
+  assert.equal(one.problem, 'future_problem');
   assert.equal(text(field(one, 'cpu')), '— | future_reason');
   assert.equal(text(field(one, 'power')), '18.5 W | future_scope');
   assert.equal(one.isAlert, true);

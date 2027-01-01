@@ -109,6 +109,12 @@ test.describe('in one browser', { tag: '@once' }, () => {
     await expect(cardOf(page, 'Studio').locator('.picture circle')).toHaveCount(0);
     await expect(total(page, 'machines').locator('.big')).toHaveText('2 of 2', LINE);
     await expect(total(page, 'power').locator('.big')).toHaveText('204 W est.', LINE);
+    // The hub adds the servers up and sorts the models.
+    await expect(part(page, 'Studio', '.say')).toHaveText(
+      ['Active streams — not reported', 'Decode — not reported', 'Models loaded 2 7 on disk'], LINE);
+    await expect(part(page, 'Studio', '.chip')).toHaveText(['example-chat:8b', 'Example-Small:3b']);
+    await expect(part(page, 'Desk', '.served')).toHaveText('This agent needs an update to show models.', LINE);
+    await expect(total(page, 'streams').locator('.s')).toHaveText('no machine reports it');
     // The graph grows, so the events come.
     await expect(cardOf(page, 'Desk').locator('.chart .cpu polyline').first()).toBeAttached();
     await cardOf(page, 'Desk').locator('button.power').click();

@@ -1,4 +1,5 @@
-import { alert, attic, desk, type Device, extremes, fleet, laptop, nobody, studio, unread } from './answers.ts';
+import { alert, attic, desk, type Device, extremes, fleet, laptop, nobody, ollama, serve, studio, unread }
+  from './answers.ts';
 import { expect, hide, test } from './fake.ts';
 import { cardOf, cards, chip, edges, LINE, misplaced, part, resize, seconds, show, showWithClock, style, WIDTHS }
   from './look.ts';
@@ -17,9 +18,11 @@ test('a card has the values of its machine, and the next event changes them', as
   ], LINE);
   await expect(part(page, 'Desk', '.foot')).toHaveText('GPU fan 1,200 rpm Up 2 h 0 min', LINE);
   await expect(part(page, 'Desk', '.more')).toHaveText('GPU 0%', LINE);
-  await expect(part(page, 'Desk', '.ai')).toHaveText('Active streams — Decode — Models loaded —', LINE);
-  await expect(part(page, 'Desk', '.bottom')).toHaveText('Clock wrong by over a minute. The readings are right.');
-  await expect(part(page, 'Laptop', '.bottom')).toHaveText('not there yet, needs your model servers');
+  await expect(part(page, 'Desk', '.ai')).toHaveText(
+    'Active streams — no model Decode — no model Models loaded 0 7 on disk', LINE);
+  await expect(part(page, 'Desk', '.served')).toHaveText(
+    'Clock wrong by over a minute. The readings are right. Ollama no model loaded', LINE);
+  await expect(part(page, 'Laptop', '.served')).toHaveText('');
   await expect(cardOf(page, 'Studio')).toHaveClass(/alert/);
   await expect(cardOf(page, 'Desk')).not.toHaveClass(/alert/);
 
@@ -57,7 +60,7 @@ test('each state has its word and its sign', async ({ page, hub }) => {
   await expect(cardOf(page, 'Desk')).not.toHaveClass(/dim/);
   await expect(part(page, 'Laptop', '.foot')).toHaveText(/^Last seen .+Laptops may sleep, no alert$/);
   await expect(part(page, 'Attic', '.foot')).toHaveText(/^Paused since .+No alert in a pause$/);
-  await expect(part(page, 'Bench', '.bottom')).toHaveText(/^Its agent does not fit this hub\./);
+  await expect(part(page, 'Bench', '.served')).toHaveText(/^\s*Its agent does not fit this hub\./);
 });
 
 test('a name is text and never HTML', async ({ page, hub }) => {
@@ -79,19 +82,27 @@ test('nothing overlaps at any width, also with the longest values', async ({ pag
 });
 
 test('a card has the same height in every state', async ({ page, hub }) => {
+  const off = (device: Device, state = 'offline') => { Object.assign(device, { state, servers: null }); };
+  // Each has one server with one model, as far as it says so. More of them need more room.
   const states: ((device: Device) => void)[] = [
     () => {},
     (device) => { device.state = 'stale'; },
-    (device) => { device.state = 'paused'; },
-    (device) => { device.state = 'offline'; },
-    (device) => { device.state = 'offline'; device.last_seen_ms! -= 400 * 24 * 3_600_000; },
-    (device) => { device.state = 'offline'; device.last_seen_ms = null; device.facts.form_factor = null; },
-    (device) => { device.problems = ['unsupported_version']; },
-    (device) => { device.problems = ['wrong_clock']; },
+    (device) => { off(device, 'paused'); },
+    (device) => { off(device); },
+    (device) => { off(device); device.last_seen_ms! -= 400 * 24 * 3_600_000; },
+    (device) => { off(device); device.last_seen_ms = null; device.facts.form_factor = null; },
+    // A problem beside a model needs more room, so these two have no model. The hub takes nothing from the first one,
+    // so it is soon offline.
+    (device) => { off(device); device.problems = ['unsupported_version']; },
+    (device) => { device.problems = ['wrong_clock']; serve(device, ollama()); },
     unread,
     ({ power }) => { power!.value = 4_250; power!.status = 'estimated'; },
   ];
-  const all = [studio, desk].flatMap((one, kind) => states.map((state, index) => one(`${kind} ${index}`, state)));
+  const all = [studio, desk].flatMap((one, kind) => states.map((state, index) => one(`${kind} ${index}`, (device) => {
+    device.problems = [];
+    serve(device, ollama(['example-chat:8b']));
+    state(device);
+  })));
   await show(page, hub, alert(fleet(...all), '0 3', '1 4'));
   // Without this, the cards of a row are as high as the highest one.
   await page.locator('.cards').evaluate((grid) => { grid.style.alignItems = 'start'; });

@@ -7,6 +7,7 @@ import { covers, isCard, valueOf } from './card.ts';
 import { cents, costOf, dollars, monthly, perHour } from './cost.ts';
 import { nameOf, type Name } from './names.ts';
 import { DASH, count, duration, energy, installed, joined, memory, watts, type Shown } from './numbers.ts';
+import { served } from './servers.ts';
 import { alertWords, list } from './words.ts';
 
 type Schemas = components['schemas'];
@@ -70,7 +71,7 @@ const UNKNOWN: Totals = {
   power: sum(DASH),
   cost: sum(DASH),
   energy: sum(DASH),
-  streams: sum(DASH, '', 'not there yet', 'not yet'),
+  streams: sum(DASH),
   alerts: { ...sum(DASH, '', 'not known now'), first: null },
   spend: null,
 };
@@ -97,7 +98,7 @@ export function totals(all: Devices | null, now: number, isKnown: boolean): Tota
     power: power(all),
     cost: cost(all),
     energy: today(all, now),
-    streams: UNKNOWN.streams,
+    streams: streams(all),
     alerts: alerts(all, now),
     spend: spend(all),
   };
@@ -226,16 +227,32 @@ function begin({ since_ms }: Total, now: number): string {
   return `since ${time === '00:00' ? 'midnight' : time}`;
 }
 
+/** No agent sends streams yet, so there is only a reason. "No" is said only if every machine says it. The models of a
+ * stale one are on its card, but not in the sum. */
+function streams({ totals: { servers }, machines: { online, stale }, devices }: Devices): Sum {
+  const isAll = online > 0 && stale === 0 && servers?.machines === online;
+  if (isAll && servers.sum.models?.value === 0) {
+    return sum(DASH, '', 'no model loaded', 'no model');
+  }
+  return isAll && devices.filter(isOnline).every((one) => one.servers?.list.length === 0)
+    ? sum(DASH, '', 'no model server', 'no server') : sum(DASH, '', 'no machine reports it', 'not reported');
+}
+
 const ORDER = ['offline', 'heat', 'memory_pressure', 'stale'];
 
 /** The most important one first. */
 export function alertLines({ alerts, devices }: Devices, now: number): AlertLine[] {
   const rank = ({ kind }: Alert): number => (ORDER.includes(kind) ? ORDER.indexOf(kind) : ORDER.length);
-  return [...alerts].sort((a, b) => rank(a) - rank(b)).map(({ kind, device, since_ms }) => {
+  return [...alerts].sort((a, b) => rank(a) - rank(b)).map(({ kind, device, since_ms, ports = [] }) => {
     const [before, after] = alertWords(kind);
     const name = nameOf(devices.find(({ id }) => id === device)?.name ?? '');
-    const since = since_ms === null ? 'beginning not known' : `since ${clock(since_ms, now)}`;
-    return { kind, device, before, name, after, since };
+    const areMore = ports.length > 1;
+    // With several ports it is the time of the first one.
+    const since = since_ms === null ? 'beginning not known'
+      : `${areMore ? 'the first ' : ''}since ${clock(since_ms, now)}`;
+    const all = ports.join(', ').replace(/, (?=\d+$)/, ' and ');
+    const at = all && `port${areMore ? 's' : ''} ${all}`;
+    return { kind, device, before, name, after, since: list([at, since]) };
   });
 }
 
@@ -252,7 +269,7 @@ export interface Row {
   about: string;
 }
 
-export type Behind = 'machines' | 'cores' | 'gpu' | 'memory' | 'power' | 'cost' | 'energy';
+export type Behind = 'machines' | 'cores' | 'gpu' | 'memory' | 'power' | 'cost' | 'energy' | 'streams';
 
 /** All machines, also those that are missing in the sum. */
 export function rows(kind: Behind, all: Devices, now: number, isKnown: boolean): Row[] {
@@ -279,6 +296,10 @@ function share(
   const { platform, metrics, gpus, state, last_seen_ms: seen, power, energy_today } = device;
   const age = (ms: number): string => `${old(ms + later)} old`;
   switch (kind) {
+    case 'streams': {
+      const { parts: [first], text } = served(device, now, later, false, false);
+      return [first!.value, first!.below || text.replace(/\.$/, '')];
+    }
     case 'machines':
       return [state, isOnline(device) || seen === null ? '' : `last seen ${clock(seen, now)}`];
     case 'cores': {

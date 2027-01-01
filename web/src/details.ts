@@ -5,6 +5,7 @@ import type { components } from './api.d.ts';
 import { card, gpuNames, gpusOf, valueOf, type Card, type Field } from './card.ts';
 import { nameOf, visible, type Name } from './names.ts';
 import { DASH, exact, installed, joined, memory, percent, used, watts, type Shown } from './numbers.ts';
+import { serversOf, whyNone, type ServerDetails } from './servers.ts';
 import { partsOf, seenAt } from './source.ts';
 import { from, heatWord, how, placeOf, pressureLevel, problemWord, readingWord, reasonWord } from './words.ts';
 
@@ -17,13 +18,13 @@ type Metric = Schemas['Metric'];
 type Metrics = Record<string, Metric | undefined>;
 
 export interface Bar {
-  kind: Field['kind'];
+  kind: Field['kind'] | 'context';
   label: string;
   value: string;
   unit: string;
   isEstimated?: boolean;
-  /** 0 to 100, and what else is in use behind it. */
-  percent: number;
+  /** 0 to 100, and what else is in use behind it. Null if there is no bar. */
+  percent: number | null;
   rest?: number;
   isHigh?: boolean;
   /** Why there is no value. */
@@ -60,6 +61,8 @@ export interface Details {
   problems: string[];
   hardware: { label: string; value: string; source: string }[];
   groups: { title: string; bars: Bar[] }[];
+  /** Null if nobody knows anything about them now. `text` is there if the machine has none. */
+  servers: { text: string; all: ServerDetails[] } | null;
   /** With "W est.", or why there is no sum. */
   power: string;
   /** Of the watts, and what is on the disk instead of in the RAM. */
@@ -72,7 +75,9 @@ export interface Details {
 const WHOLE = 'The whole machine';
 
 /** `isOld`: the hub has been silent for some seconds. */
-export function details(device: Device, all: Devices, now: number, isKnown: boolean, isOld: boolean): Details {
+export function details(
+  device: Device, all: Devices, now: number, isKnown: boolean, isOld: boolean, isHidden: boolean,
+): Details {
   const { state, isDimmed, isSilent } = card(device, all, now, isKnown);
   const later = now - all.now_ms;
   const isMac = device.platform === 'macos';
@@ -81,6 +86,8 @@ export function details(device: Device, all: Devices, now: number, isKnown: bool
   // After a minute without news nobody knows more than of a machine that is off.
   const live = (metrics: Metrics): Metrics => (isSilent ? {} : metrics);
   const metrics = live(device.metrics);
+  const text = isSilent ? '' : whyNone(device);
+  const servers = isSilent ? [] : serversOf(device, now, later, isHidden);
 
   const bar = (kind: Bar['kind'], label: string, metric: Metric | undefined, shown: Shown, full = 0): Bar => ({
     kind, label, ...shown, percent: Math.min(full, 100), isEstimated: metric?.status === 'estimated',
@@ -139,6 +146,7 @@ export function details(device: Device, all: Devices, now: number, isKnown: bool
       },
       ...gpus.map(ofGpu),
     ],
+    servers: text || servers.length > 0 ? { text, all: servers } : null,
     power: isSilent ? DASH : power ? `${watts(power.value)} W${power.status === 'estimated' ? ' est.' : ''}`
       : `${DASH}, ${reasonWord(undefined)}`,
     parts: lines,
