@@ -1426,6 +1426,8 @@ fn a_browser_reads_the_history() {
 
 #[test]
 fn a_stream_brings_the_whole_state_each_second() {
+    /// A slow computer can bring each state so many milliseconds too late.
+    const LATE: u64 = 900;
     let hub = Hub::start("stream");
     let of_machine = hub.token(FIRST, "First\u{2028}line");
     let token = hub.viewer("Browser");
@@ -1464,8 +1466,8 @@ fn a_stream_brings_the_whole_state_each_second() {
                     let mut states = Vec::new();
                     for second in 0..3 {
                         states.push(client.state().unwrap());
-                        let took = start.elapsed().as_millis();
-                        let expected = second * 1_000..second * 1_000 + 900;
+                        let took = start.elapsed().as_millis() as u64;
+                        let expected = second * 1_000..second * 1_000 + LATE;
                         assert!(expected.contains(&took), "{second} {took}");
                         // Only when each of the four has the state from before the sample.
                         if second == 0 && with_a_state.fetch_add(1, SeqCst) == 3 {
@@ -1482,8 +1484,10 @@ fn a_stream_brings_the_whole_state_each_second() {
                     };
                     let times = states.iter().map(|one| one["now_ms"].as_u64().unwrap());
                     let times: Vec<_> = times.collect();
+                    // The one behind a late one comes sooner, because the hub keeps its rhythm.
                     for pair in times.windows(2) {
-                        assert!((900..1_500).contains(&(pair[1] - pair[0])), "{times:?}");
+                        let took = pair[1] - pair[0];
+                        assert!(took.abs_diff(1_000) < LATE, "{times:?}");
                     }
                     assert_eq!(states[0]["devices"][0]["name"], "First\u{2028}line");
                     assert_eq!(states[0]["devices"][0]["state"], "stale");
