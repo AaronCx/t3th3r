@@ -2,6 +2,7 @@ use fake::{Answer, FakeServer, answer};
 use serde_json::{Value, json};
 use std::io::ErrorKind;
 use std::net::{TcpListener, TcpStream};
+use std::path::Path;
 use std::process::{Command, Output};
 use std::time::{Duration, Instant};
 use t3th3r_proto::v2::{
@@ -18,8 +19,20 @@ const LISTS_PROGRAMS: bool = cfg!(any(
     all(windows, target_pointer_width = "64")
 ));
 
+/// A folder without anything of LM Studio, whatever this computer has.
+const HOME: &str = env!("CARGO_TARGET_TMPDIR");
+
+/// The program with this home folder, so that no test looks into the real one.
+fn program_in(home: impl AsRef<Path>) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_t3th3r"));
+    for name in ["HOME", "USERPROFILE", "LOCALAPPDATA"] {
+        command.env(name, home.as_ref());
+    }
+    command
+}
+
 fn run(args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_t3th3r"))
+    program_in(HOME)
         .args(args)
         .output()
         .unwrap_or_else(|_| panic!("could not run agent"))
@@ -431,6 +444,20 @@ fn once_can_look_for_the_model_servers() {
     let args = ["agent", "--servers", "--once", "--programs", "--json"];
     let servers = snapshots(&args, 1).remove(0).servers;
     assert!(matches!(servers, Some(Servers::Measured { .. })));
+
+    // The port of LM Studio is asked only if that is installed.
+    let home = Path::new(HOME).join("with LM Studio");
+    std::fs::create_dir_all(home.join(".lmstudio")).unwrap();
+    let start = Instant::now();
+    for (home, text) in [
+        (Path::new(HOME), "\nPort 1234 was not asked, "),
+        (&home, "\nNothing answers on port 1234 (LM Studio).\n"),
+    ] {
+        let said = || program_in(home).args(["agent", "servers"]).output();
+        while !String::from_utf8_lossy(&said().unwrap().stdout).contains(text) {
+            assert!(start.elapsed() < Duration::from_secs(60), "never {text}");
+        }
+    }
 }
 
 /// Late or failed passes make the windows longer, but these rules hold on a busy computer too.
@@ -476,12 +503,9 @@ fn assert_servers(port: u16, code: i32, expected: &str) {
     let address = format!("http://{}", proxy.local_addr().unwrap());
     let start = Instant::now();
     loop {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_t3th3r"));
+        let mut command = program_in("relative");
         for name in ["HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"] {
             command.env(name, &address);
-        }
-        for name in ["HOME", "LOCALAPPDATA"] {
-            command.env(name, "relative");
         }
         let port = port.to_string();
         let output = command.args(["agent", "servers", &port]).output();
@@ -741,12 +765,7 @@ fn a_command_without_a_home_folder_prints_an_error_and_returns_1() {
         &["status", "--line"],
     ] {
         // Without the full path of a home folder nothing is installed or changed.
-        let output = Command::new(env!("CARGO_BIN_EXE_t3th3r"))
-            .args(command)
-            .env("HOME", "relative")
-            .env("LOCALAPPDATA", "relative")
-            .output()
-            .unwrap();
+        let output = program_in("relative").args(command).output().unwrap();
         assert_eq!(output.status.code(), Some(1));
         assert!(output.stdout.is_empty());
         assert_eq!(
@@ -762,7 +781,7 @@ mod background {
     use std::fs::{self, File};
     use std::io::Read;
     use std::path::{Path, PathBuf};
-    use std::process::{Child, Command, Stdio};
+    use std::process::{Child, Stdio};
     use std::thread::sleep;
     use std::time::{Duration, Instant};
 
@@ -825,10 +844,8 @@ mod background {
         /// Its stderr goes into a file, because nobody can read a pipe with a time limit.
         fn start(home: &Path, stderr: &str) -> Self {
             let stderr = home.join(stderr);
-            let process = Command::new(env!("CARGO_BIN_EXE_t3th3r"))
+            let process = super::program_in(home)
                 .args(["agent", "run"])
-                .env("HOME", home)
-                .env("LOCALAPPDATA", home)
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
                 .stderr(File::create(&stderr).unwrap())
@@ -873,9 +890,8 @@ mod background {
     fn a_port_stays_on_the_list_until_somebody_removes_it() {
         let home = Home::new("ports");
         let say = |verb: &str, port: u16| {
-            let mut command = Command::new(env!("CARGO_BIN_EXE_t3th3r"));
+            let mut command = super::program_in(&home.0);
             command.args(["agent", "servers", verb, &port.to_string()]);
-            command.env("HOME", &home.0).env("LOCALAPPDATA", &home.0);
             let output = command.output().unwrap();
             let text = |bytes| String::from_utf8(bytes).unwrap();
             let code = output.status.code().unwrap();
@@ -909,6 +925,16 @@ mod background {
         );
         let text = fs::read_to_string(file).unwrap();
         assert_eq!(text, "2\n3\n4\n5\n6\n7\n8\n9\n");
+
+        // Only with LM Studio in this home folder is its port a usual one.
+        assert_eq!(say("remove", 1234), good("Port 1234 was not on the list."));
+        fs::create_dir(home.0.join(".lmstudio")).unwrap();
+        let usual = "Port 1234 was not on the list.\n\
+                     But it is a usual port, so a paired agent\n\
+                     still asks it, only for LM Studio. To stop\n\
+                     all questions, create the file\n\
+                     agent.no-servers in the data folder.";
+        assert_eq!(say("remove", 1234), good(usual));
     }
 
     #[test]

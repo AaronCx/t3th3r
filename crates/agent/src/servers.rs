@@ -9,7 +9,7 @@ use t3th3r_proto::v2::ServerKind;
 
 /// Whether `agent servers add` works on this system.
 const HAS_LIST: bool = cfg!(any(target_os = "macos", target_os = "windows"));
-/// The window of LM Studio can be open while nobody listens on its port.
+/// The window of LM Studio can be open while nobody listens on its port. Only for a computer that has it.
 const SWITCH: &str = "Is one running? In LM Studio also switch on\n\
                       its server (Developer tab, \"Start server\").";
 
@@ -23,14 +23,16 @@ enum Said {
     Nobody(String),
 }
 
-/// What it prints, and whether every question got its answer. Without a port it asks the usual ones, and then those
-/// that somebody added.
+/// What it prints, and whether every question got its answer. Without a port it asks the usual ones of the servers that
+/// can be here, and then those that somebody added.
 pub fn look(port: Option<u16>) -> (String, bool) {
-    look_at(port, &ports::added(), Local::new)
+    let usual = visit::usual(std::env::home_dir().as_deref());
+    look_at(port, &usual, &ports::added(), Local::new)
 }
 
 fn look_at<H: Http>(
     named: Option<u16>,
+    usual: &[u16],
     added: &[u16],
     open: impl Fn(u16, &'static [Allowed]) -> H,
 ) -> (String, bool) {
@@ -38,7 +40,7 @@ fn look_at<H: Http>(
         // Whoever names a port wants to know what is there, so every kind is asked.
         Some(port) => vec![(port, true)],
         None => {
-            let ports = visit::ports(added).into_iter();
+            let ports = visit::ports(usual, added).into_iter();
             ports.map(|port| (port.number, port.is_added)).collect()
         }
     };
@@ -62,20 +64,39 @@ fn look_at<H: Http>(
     }
     if !has_server && !has_failed {
         texts[0].insert_str(0, "No model server found.\n");
+        let has_switch =
+            |port: &u16| usual.contains(port) && has_lm_studio(&visit::adapters(*port, false));
         match named {
-            None => texts.push(help()),
-            Some(port) if !silent.is_empty() && has_lm_studio(&visit::adapters(port, false)) => {
-                texts.push(SWITCH.into());
+            None => {
+                let all = visit::ADAPTERS.iter();
+                let all = all.flat_map(|one| one.ports().iter().map(|port| (*port, one.name())));
+                let away = all.filter(|(port, _)| !usual.contains(port) && !added.contains(port));
+                texts.extend(away.map(|(port, name)| not_asked(port, name)));
+                texts.push(help(usual.iter().any(has_switch)));
             }
+            Some(port) if !silent.is_empty() && has_switch(&port) => texts.push(SWITCH.into()),
             Some(_) => {}
         }
     }
     (texts.join("\n\n"), !has_failed && !has_gap)
 }
 
-fn help() -> String {
+fn not_asked(port: u16, name: &str) -> String {
+    format!(
+        "Port {port} was not asked, because {name}\n\
+         is not installed for this account. If it is\n\
+         somewhere else, name the port:\n  t3th3r agent servers {port}"
+    )
+}
+
+fn help(has_switch: bool) -> String {
+    let begin = if has_switch {
+        SWITCH
+    } else {
+        "Is one running?"
+    };
     let mut text =
-        format!("{SWITCH}\nIf yours uses another port, name it:\n  t3th3r agent servers PORT");
+        format!("{begin}\nIf yours uses another port, name it:\n  t3th3r agent servers PORT");
     if HAS_LIST {
         text += "\nOr keep the port on a list:\n  t3th3r agent servers add PORT";
     }
@@ -260,6 +281,9 @@ mod tests {
     struct World {
         ports: Vec<(u16, RefCell<Table>)>,
         nobody: RefCell<Table>,
+        has_lm_studio: bool,
+        /// Each port to which the command connects.
+        opened: RefCell<Vec<u16>>,
     }
 
     /// Each question for a kind has a connection of its own, but they all go to the same table.
@@ -277,11 +301,16 @@ mod tests {
             Self {
                 ports: ports.map(|(port, table)| (port, table.into())).collect(),
                 nobody: failing(Failure::NoConnection).into(),
+                has_lm_studio: true,
+                opened: RefCell::default(),
             }
         }
 
         fn look(&self, port: Option<u16>, added: &[u16]) -> (String, bool) {
-            let seen = look_at(port, added, |port, _| {
+            let usual = [11434, 1234];
+            let usual = &usual[..if self.has_lm_studio { 2 } else { 1 }];
+            let seen = look_at(port, usual, added, |port, _| {
+                self.opened.borrow_mut().push(port);
                 let table = self.ports.iter().find(|one| one.0 == port);
                 Shared(table.map_or(&self.nobody, |one| &one.1))
             });
@@ -426,7 +455,8 @@ On disk: 1 model",
     #[test]
     fn the_ports_come_in_their_order_and_then_those_without_anybody() {
         // What is on the ports 11434, 1234 and 8080, a "+" if somebody has added the port, and the port that somebody
-        // names. Then the parts of the text with their ports, and the exit code.
+        // names. Then the parts of the text with their ports, and the exit code. With a "?" LM Studio is not installed
+        // for this account, whatever is on its port.
         let cases = "
             nobody  nobody   -        -     none silent-11434 silent-1234 / switch help = 0
             ollama  nobody   -        -     ollama-11434 = 0
@@ -454,6 +484,21 @@ On disk: 1 model",
             ollama  studio   +other   -     ollama-11434 / studio-1234 / other-8080 = 0
             ollama  +nobody  +late    -     ollama-11434 / late-8080 / silent-1234 = 1
             gap     studio   -        -     gap-11434 / studio-1234 = 1
+            nobody  ?nobody  -        -     none silent-11434 / away / plain help = 0
+            nobody  ?studio  -        -     none silent-11434 / away / plain help = 0
+            ollama  ?studio  -        -     ollama-11434 = 0
+            gap     ?studio  -        -     gap-11434 = 1
+            other   ?studio  -        -     none other-11434 / away / plain help = 0
+            late    ?studio  -        -     late-11434 = 1
+            nobody  ?studio  +nobody  -     none silent-11434 silent-8080 / away / plain help = 0
+            nobody  ?studio  +ollama  -     ollama-8080 = 0
+            ollama  ?studio  +nobody  -     ollama-11434 / silent-8080 = 0
+            nobody  ?+studio -        -     studio-1234 = 0
+            nobody  ?+ollama -        -     ollama-1234 = 0
+            nobody  ?+nobody -        -     none silent-11434 silent-1234 / plain help = 0
+            nobody  ?studio  -        1234  studio-1234 = 0
+            nobody  ?nobody  -        1234  none silent-1234 = 0
+            nobody  ?studio  -        11434 none silent-11434 = 0
         ";
         // Nobody can keep a list on Linux, but everybody can name a port.
         let (keep, add) = match cfg!(target_os = "linux") {
@@ -473,6 +518,12 @@ Require Authentication off.";
             ("none", _) => "No model server found.".into(),
             ("switch", _) => "Is one running? In LM Studio also switch on
 its server (Developer tab, \"Start server\")."
+                .into(),
+            ("plain", _) => "Is one running?".into(),
+            ("away", _) => "Port 1234 was not asked, because LM Studio
+is not installed for this account. If it is
+somewhere else, name the port:
+  t3th3r agent servers 1234"
                 .into(),
             ("help", _) => {
                 format!("If yours uses another port, name it:\n  t3th3r agent servers PORT{keep}")
@@ -505,7 +556,7 @@ Ollama answered with an error.\nTry again later."
             (_, port) => strange(port, "Ollama or LM Studio", needs),
         };
         let ollama = || Table::ollama("0.40.26", NONE, &stored(4, 0));
-        let on = |what: &str| match what.trim_start_matches('+') {
+        let on = |what: &str| match what.trim_start_matches(['?', '+']) {
             "ollama" => ollama(),
             "gap" => ollama().with(TAGS, 500, ""),
             "studio" => Table::lm_studio(r#"{"models":[{"key":"a","loaded_instances":[]}]}"#),
@@ -520,10 +571,17 @@ Ollama answered with an error.\nTry again later."
             let (before, code) = case.split_once(" = ").unwrap();
             let words: Vec<_> = before.split_whitespace().collect();
             let ports = || [11434, 1234, 8080].into_iter().zip(&words);
-            let world = World::new(ports().map(|(port, what)| (port, on(what))));
-            let added = ports().filter(|(_, what)| what.starts_with('+'));
+            let mut world = World::new(ports().map(|(port, what)| (port, on(what))));
+            world.has_lm_studio = !words[1].starts_with('?');
+            let added = ports().filter(|(_, what)| what.contains('+'));
             let added: Vec<_> = added.map(|(port, _)| port).collect();
-            let (text, is_complete) = world.look(words[3].parse().ok(), &added);
+            let named = words[3].parse().ok();
+            let (text, is_complete) = world.look(named, &added);
+            let is_asked = match named {
+                Some(port) => port == 1234,
+                None => world.has_lm_studio || added.contains(&1234),
+            };
+            assert_eq!(world.opened.borrow().contains(&1234), is_asked, "{case}");
 
             let parts = words[4..].split(|word| *word == "/");
             let parts = parts.map(|words| words.iter().copied().map(part).collect::<Vec<_>>());

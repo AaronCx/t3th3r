@@ -58,6 +58,12 @@ pub trait InferenceAdapter {
     fn name(&self) -> &'static str;
     /// Where such a server listens if nobody has changed it.
     fn ports(&self) -> &'static [u16];
+    /// What lies in the home folder of an account that has such a server, one of these or all. Without any of it
+    /// nobody asks its usual ports unless the user says so, because another program can be there. If this is empty,
+    /// they are always asked.
+    fn in_home(&self) -> &'static [&'static str] {
+        &[]
+    }
     fn allowed(&self) -> &'static [Allowed];
     /// None if another program answers here. That is no failure.
     fn discover(&self, http: &mut dyn Http) -> Result<Option<Found>, Failure>;

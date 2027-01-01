@@ -80,6 +80,8 @@ impl Home {
         let mut command = Command::new(env!("CARGO_BIN_EXE_t3th3r"));
         command.arg(role).args(words).stdin(Stdio::null());
         command.env("HOME", &self.0).env("LOCALAPPDATA", &self.0);
+        // There an agent looks for LM Studio on Windows.
+        command.env("USERPROFILE", &self.0);
         command
     }
 

@@ -49,6 +49,7 @@ pub fn run() -> Result<(), &'static str> {
     let asking = Asking::start(|| asking::Native {
         clock: NativeCollector::default(),
         ports,
+        home: std::env::home_dir(),
     });
     let collector = &mut NativeCollector::default();
     let wait = std::thread::sleep;
@@ -279,6 +280,10 @@ mod tests {
 
         fn added(&self) -> io::Result<Option<Vec<u16>>> {
             Ok(None)
+        }
+
+        fn usual(&self) -> Vec<u16> {
+            vec![11434, 1234]
         }
     }
 
@@ -734,9 +739,9 @@ mod tests {
         drop(end);
     }
 
-    /// The other tests here invent the waits and the file, and only the CI lets a real agent ask.
+    /// The other tests here invent the waits and the files, and only the CI lets a real agent ask.
     #[test]
-    fn the_real_system_waits_and_reads_the_added_ports() {
+    fn the_real_system_waits_reads_the_added_ports_and_looks_for_lm_studio() {
         use asking::System;
         let home = TestHome::new("real system");
         let files = home.files();
@@ -744,10 +749,14 @@ mod tests {
         let system = asking::Native {
             clock: Fake::default(),
             ports: files.ports.clone(),
+            home: Some(home.0.clone()),
         };
         assert_eq!(system.added().unwrap(), None);
         fs::write(&files.ports, "8080\n").unwrap();
         assert_eq!(system.added().unwrap(), Some(vec![8080]));
+        assert_eq!(system.usual(), [11434]);
+        fs::create_dir(home.0.join(".lmstudio")).unwrap();
+        assert_eq!(system.usual(), [11434, 1234]);
         let start = Instant::now();
         system.wait(Duration::from_millis(100));
         assert!(start.elapsed() >= Duration::from_millis(50));

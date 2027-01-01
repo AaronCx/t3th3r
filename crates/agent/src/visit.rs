@@ -1,5 +1,7 @@
 //! One visit to a port of this computer: who answers there, and which models are loaded.
 
+use std::fs;
+use std::path::Path;
 use t3th3r_adapters::http::Local;
 use t3th3r_adapters::lm_studio::LmStudio;
 use t3th3r_adapters::ollama::Ollama;
@@ -9,7 +11,7 @@ use t3th3r_proto::v2::{self, Collector, Server, ServerKind, ServerState};
 type Adapter = &'static dyn InferenceAdapter;
 
 /// The kinds of servers that it knows.
-const ADAPTERS: &[Adapter] = &[&Ollama, &LmStudio];
+pub const ADAPTERS: &[Adapter] = &[&Ollama, &LmStudio];
 /// So long after its last answer nobody knows whether a server is still up.
 const OLD_MS: u64 = 30_000;
 /// The names of models are private, so nobody repeats those of a list that is older than this.
@@ -48,10 +50,24 @@ pub fn adapters(port: u16, is_added: bool) -> Vec<Adapter> {
     all
 }
 
-/// Each port to ask: the usual ones, and then the others that somebody added. A usual one can be on that list too.
-pub fn ports(added: &[u16]) -> Vec<Port> {
-    let mut numbers: Vec<_> = ADAPTERS.iter().flat_map(|one| one.ports()).collect();
-    for number in added {
+/// The usual ports that are asked without a word of the user: of each kind that is installed for the account with this
+/// home folder, or that leaves nothing there.
+pub fn usual(home: Option<&Path>) -> Vec<u16> {
+    let home = home.filter(|home| home.is_absolute());
+    // Only the name counts, and nobody opens it.
+    let is_there = |name| home.is_some_and(|home| fs::symlink_metadata(home.join(name)).is_ok());
+    let may_be_here = |one: &&Adapter| {
+        let names = one.in_home();
+        names.is_empty() || names.iter().any(is_there)
+    };
+    let ports = ADAPTERS.iter().filter(may_be_here);
+    ports.flat_map(|one| one.ports()).copied().collect()
+}
+
+/// Each port to ask: these usual ones, and then the others that somebody added. A usual one can be on that list too.
+pub fn ports(usual: &[u16], added: &[u16]) -> Vec<Port> {
+    let mut numbers = Vec::new();
+    for number in usual.iter().chain(added) {
         if !numbers.contains(&number) {
             numbers.push(number);
         }
@@ -301,6 +317,7 @@ pub mod fake;
 mod tests {
     use super::fake::{FakeServer, answer};
     use super::*;
+    use crate::background::files::tests::TestHome;
     use crate::print_samples;
     use crate::servers::table::Table;
     use serde_json::{Value, json};
@@ -605,8 +622,9 @@ mod tests {
 
     #[test]
     fn a_usual_port_can_be_on_the_list_too_and_comes_only_once() {
-        let all = |added: &[u16]| {
-            let ports = ports(added).into_iter();
+        const BOTH: [u16; 2] = [11434, 1234];
+        let all = |usual: &[u16], added: &[u16]| {
+            let ports = ports(usual, added).into_iter();
             let kinds = |port: &Port| port.adapters.iter().map(|one| one.name()).collect();
             ports
                 .map(|port| (port.number, port.is_added, kinds(&port)))
@@ -622,17 +640,112 @@ mod tests {
             (1234, true, vec!["LM Studio", "Ollama"]),
         ];
         let other = |port| (port, true, vec!["Ollama", "LM Studio"]);
-        assert_eq!(all(&[]), usual);
+        assert_eq!(all(&BOTH, &[]), usual);
+        assert_eq!(all(&[11434], &[]), usual[..1]);
         let [ollama, lm_studio] = usual;
         let both = [ollama.clone(), lm_studio.clone(), other(9), other(8)];
-        assert_eq!(all(&[9, 8]), both);
+        assert_eq!(all(&BOTH, &[9, 8]), both);
         let [added_ollama, added_lm_studio] = added;
         assert_eq!(
-            all(&[9, 11434, 8]),
+            all(&BOTH, &[9, 11434, 8]),
             [added_ollama.clone(), lm_studio, other(9), other(8)]
         );
-        assert_eq!(all(&[9, 1234]), [ollama, added_lm_studio.clone(), other(9)]);
-        assert_eq!(all(&[1234, 11434]), [added_ollama, added_lm_studio]);
+        assert_eq!(
+            all(&BOTH, &[9, 1234]),
+            [ollama.clone(), added_lm_studio.clone(), other(9)]
+        );
+        assert_eq!(
+            all(&BOTH, &[1234, 11434]),
+            [added_ollama, added_lm_studio.clone()]
+        );
+        // Without LM Studio.
+        assert_eq!(
+            all(&[11434], &[9, 1234]),
+            [ollama, other(9), added_lm_studio]
+        );
+    }
+
+    /// What `usual` says about the port of LM Studio. The one of Ollama is always there.
+    fn is_usual(home: &Path) -> bool {
+        match usual(Some(home))[..] {
+            [11434, 1234] => true,
+            [11434] => false,
+            ref ports => panic!("{ports:?}"),
+        }
+    }
+
+    #[test]
+    fn the_port_of_lm_studio_is_asked_only_if_that_is_installed_for_this_account() {
+        let home = TestHome::new("installed");
+        assert_eq!(usual(None), [11434]);
+        assert!(!is_usual(&home.0));
+        assert!(!is_usual(&home.0.join("missing")));
+        for name in ["lmstudio", ".lmstudio2", ".ollama"] {
+            fs::create_dir(home.0.join(name)).unwrap();
+            assert!(!is_usual(&home.0), "{name}");
+        }
+        for name in [".lmstudio", ".lmstudio-home-pointer"] {
+            let path = home.0.join(name);
+            fs::create_dir(&path).unwrap();
+            assert!(is_usual(&home.0), "{name}");
+            fs::remove_dir(&path).unwrap();
+            assert!(!is_usual(&home.0), "{name}");
+            fs::write(&path, "").unwrap();
+            assert!(is_usual(&home.0), "{name}");
+            fs::remove_file(&path).unwrap();
+        }
+    }
+
+    /// For root this test fails, because root can read every folder.
+    #[cfg(unix)]
+    #[test]
+    fn only_the_name_counts_and_every_error_means_that_it_is_not_installed() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let home = TestHome::new("only the name");
+        let folder = home.0.join(".lmstudio");
+        let is_usual_with = |place: &Path, mode| {
+            let rights = |mode| fs::set_permissions(place, fs::Permissions::from_mode(mode));
+            rights(mode).unwrap();
+            let is_usual = is_usual(&home.0);
+            rights(0o700).unwrap();
+            is_usual
+        };
+        fs::create_dir(&folder).unwrap();
+        // Nobody can look into the folder, and nobody can list what is in the home folder.
+        assert!(is_usual_with(&folder, 0o000));
+        assert!(is_usual_with(&home.0, 0o100));
+        assert!(!is_usual_with(&home.0, 0o000));
+        assert!(is_usual(&home.0));
+
+        // The same home folder, but not with its full path.
+        let here = std::env::current_dir().unwrap();
+        let up = "../".repeat(here.components().count());
+        let relative = Path::new(&up).join(home.0.strip_prefix("/").unwrap());
+        assert!(relative.join(".lmstudio").exists());
+        assert!(!is_usual(&relative));
+
+        // The folder can be on a disk that is away.
+        fs::remove_dir(&folder).unwrap();
+        symlink(home.0.join("missing"), &folder).unwrap();
+        assert!(is_usual(&home.0));
+    }
+
+    /// As `--once --servers` does it.
+    #[test]
+    fn once_connects_to_the_port_of_lm_studio_only_if_it_is_installed_or_added() {
+        let home = TestHome::new("once");
+        let look = |added: &[u16]| {
+            let world = World::new([(11434, ollama()), (1234, lm_studio())]);
+            let seen = once(&world, ports(&usual(Some(&home.0)), added));
+            let found: Vec<_> = seen.iter().map(|one| one.server.port).collect();
+            assert_eq!(world.asked(11434), OLLAMA);
+            (found, world.asked(1234).len(), world.opened.take().len())
+        };
+        assert_eq!(look(&[]), (vec![11434], 0, 1));
+        assert_eq!(look(&[1234]), (vec![11434, 1234], 3, 2));
+        fs::create_dir(home.0.join(".lmstudio")).unwrap();
+        assert_eq!(look(&[]), (vec![11434, 1234], 3, 2));
+        assert_eq!(look(&[1234]), (vec![11434, 1234], 3, 2));
     }
 
     /// A port with those who are asked there.

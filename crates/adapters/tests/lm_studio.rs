@@ -328,6 +328,7 @@ fn lm_studio_is_asked_only_what_the_owner_of_this_project_has_allowed() {
     let allowed = LmStudio.allowed().iter().map(|one| (one.path, one.most));
     assert_eq!(allowed.collect::<Vec<_>>(), [(LIST, 1 << 20)]);
     assert_eq!(LmStudio.ports(), [1234]);
+    assert_eq!(LmStudio.in_home(), [".lmstudio", ".lmstudio-home-pointer"]);
     assert_eq!(LmStudio.kind(), ServerKind::LM_STUDIO);
     assert_eq!(LmStudio.name(), "LM Studio");
 

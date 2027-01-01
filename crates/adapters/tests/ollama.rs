@@ -367,6 +367,7 @@ fn ollama_is_asked_only_what_the_owner_of_this_project_has_allowed() {
     ];
     assert_eq!(allowed.collect::<Vec<_>>(), expected);
     assert_eq!(Ollama.ports(), [11434]);
+    assert_eq!(Ollama.in_home(), [""; 0]);
     assert_eq!(Ollama.kind(), ServerKind::OLLAMA);
 
     let (version, ps, tags) = FIXTURES[0];

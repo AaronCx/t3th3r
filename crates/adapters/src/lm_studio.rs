@@ -57,6 +57,12 @@ impl InferenceAdapter for LmStudio {
         &[1234]
     }
 
+    fn in_home(&self) -> &'static [&'static str] {
+        // The second one is not in the documentation. The public code of LM Studio writes it (`findLMStudioHome` in
+        // lmstudio-js): it says where the folder is, which can be an older or another place.
+        &[".lmstudio", ".lmstudio-home-pointer"]
+    }
+
     fn allowed(&self) -> &'static [Allowed] {
         ALLOWED
     }

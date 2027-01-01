@@ -438,7 +438,8 @@ fn main() -> ExitCode {
                 let mut collector = NativeCollector;
                 // First, so that a server that hangs holds up no reading.
                 let seen = servers.then(|| {
-                    let ports = visit::ports(&background::ports::added());
+                    let usual = visit::usual(std::env::home_dir().as_deref());
+                    let ports = visit::ports(&usual, &background::ports::added());
                     visit::once(&visit::Native(&collector), ports)
                 });
                 let out = io::stdout().lock();

@@ -104,6 +104,8 @@ struct World {
     ports: Vec<(u16, At<Acts>)>,
     /// What the file says. Without it, it has all ports but the usual ones.
     file: Option<At<io::Result<Option<Vec<u16>>>>>,
+    /// Whether LM Studio is installed for this account.
+    installed: At<bool>,
     /// None in a pause.
     may: At<Option<Result<(), Reason>>>,
     /// The first second in which the computer sleeps, and the one in which it wakes up.
@@ -115,6 +117,8 @@ struct World {
     /// When each question began, with its port and path.
     asked: RefCell<Vec<(u64, u16, String)>>,
     read_ms: RefCell<Vec<u64>>,
+    /// When somebody looked for LM Studio.
+    looked_ms: RefCell<Vec<u64>>,
 }
 
 impl World {
@@ -125,12 +129,14 @@ impl World {
             now_ms: Cell::default(),
             ports: Vec::new(),
             file: None,
+            installed: Box::new(|_| true),
             may: Box::new(|_| Some(Ok(()))),
             asleep: (0, 0),
             real: None,
             samples: RefCell::default(),
             asked: RefCell::default(),
             read_ms: RefCell::default(),
+            looked_ms: RefCell::default(),
         }
         .with(USUAL, usual)
     }
@@ -143,6 +149,11 @@ impl World {
 
     fn file(mut self, file: impl Fn(u64) -> io::Result<Option<Vec<u16>>> + 'static) -> Self {
         self.file = Some(Box::new(file));
+        self
+    }
+
+    fn installed(mut self, installed: impl Fn(u64) -> bool + 'static) -> Self {
+        self.installed = Box::new(installed);
         self
     }
 
@@ -230,6 +241,13 @@ impl System for Rc<World> {
             }
         }
     }
+
+    fn usual(&self) -> Vec<u16> {
+        self.looked_ms.borrow_mut().push(self.now_ms.get());
+        let usual = [USUAL, STUDIO].into_iter();
+        let usual = usual.filter(|port| *port == USUAL || (self.installed)(self.second()));
+        usual.collect()
+    }
 }
 
 struct Wire {
@@ -271,6 +289,7 @@ impl Run {
         assert!(asked.windows(2).all(is_apart), "two questions too close");
         let read_ms = self.world.read_ms.borrow();
         assert!(read_ms.windows(2).all(|pair| pair[1] - pair[0] >= 500));
+        assert_eq!(*self.world.looked_ms.borrow(), *read_ms);
         for (second, said) in &*self.world.samples.borrow() {
             let Some(Servers::Measured { list }) = said else {
                 continue;
@@ -598,6 +617,108 @@ fn a_server_on_its_own_port_keeps_everything_if_somebody_adds_that_port() {
         let without = world().run(HOUR);
         assert_eq!(*run.world.asked.borrow(), *without.world.asked.borrow());
     }
+}
+
+/// All questions to the port of LM Studio, in seconds.
+fn to_studio(run: &Run) -> Vec<u64> {
+    let asked = run.world.asked.borrow();
+    let asked = asked.iter().filter(|one| one.1 == STUDIO);
+    asked.map(|one| one.0 / 1_000).collect()
+}
+
+/// A mere connection stops a virtual machine of QEMU that waits for gdb there.
+#[test]
+fn nobody_asks_the_port_of_lm_studio_if_that_is_not_installed() {
+    for acts in [Studio, Good, Hangs, Acts::Stranger, Closed] {
+        let world = World::new(always(Good)).with(STUDIO, always(acts));
+        let run = world.installed(|_| false).run(HOUR);
+        run.assert_story(&[(1, "not_yet"), (3, "11434 up [a] 2")]);
+        assert_eq!(to_studio(&run), [0; 0], "{acts:?}");
+    }
+    let run = World::new(always(Closed)).with(STUDIO, always(Studio));
+    let run = run.installed(|_| false).run(HOUR);
+    run.assert_story(&[(1, "not_yet"), (2, "none")]);
+    assert_eq!(to_studio(&run), [0; 0]);
+    assert_eq!(run.asked(USUAL, "/").len(), 60);
+}
+
+#[test]
+fn an_lm_studio_that_somebody_installs_or_removes_counts_at_once() {
+    const UP: &str = "1234 lm_studio up [b] 2";
+    let run = World::new(always(Closed)).with(STUDIO, always(Studio));
+    let run = run.installed(|second| matches!(second, 1_000..2_000 | 3_000..));
+    let run = run.run(HOUR);
+    run.assert_story(&[
+        (1, "not_yet"),
+        (2, "none"),
+        (1_002, UP),
+        // After the second look without it.
+        (2_002, "none"),
+        (3_002, UP),
+    ]);
+    let asked = to_studio(&run);
+    assert_eq!(asked[0], 1_000);
+    assert!(asked.contains(&1_990) && asked.contains(&3_000));
+    assert!(asked.iter().all(|second| !(2_000..3_000).contains(second)));
+    // Ollama has the questions of before.
+    let without = World::new(always(Closed)).run(HOUR);
+    assert_eq!(run.asked(USUAL, "/"), without.asked(USUAL, "/"));
+
+    // It is gone while nobody looks: in a pause, while the switch is on, and in a sleep.
+    let may = [None, Some(Err(Reason::SWITCHED_OFF)), Some(Ok(()))];
+    for (number, may) in may.into_iter().enumerate() {
+        let run = World::new(always(Closed)).with(STUDIO, always(Studio));
+        let run = run.installed(|second| second < 110);
+        let run = run.may(move |second| match second {
+            100..200 => may.clone(),
+            _ => Some(Ok(())),
+        });
+        let run = if number == 2 {
+            run.asleep(100, 200)
+        } else {
+            run
+        };
+        let run = run.run(HOUR);
+        assert_eq!(to_studio(&run).last(), Some(&91), "{number}");
+        assert_eq!(run.story_of(None).last().unwrap().1, "none");
+    }
+}
+
+/// Windows can miss a file for a moment.
+#[test]
+fn an_lm_studio_that_is_missing_for_a_moment_stays_but_has_no_question_then() {
+    let world = || World::new(always(Closed)).with(STUDIO, always(Studio));
+    for missing in 100..120 {
+        let run = world().installed(move |second| second != missing).run(HOUR);
+        run.assert_story(&[(1, "not_yet"), (3, "1234 lm_studio up [b] 2")]);
+        let asked = to_studio(&run);
+        assert!(!asked.contains(&missing), "{missing}");
+        // Each recognition would have two questions more.
+        let without = to_studio(&world().run(HOUR)).len();
+        assert_eq!(asked.len(), without, "{missing}");
+    }
+}
+
+#[test]
+fn an_added_port_is_asked_without_an_lm_studio_too() {
+    let world = || World::new(always(Good)).with(STUDIO, always(Studio));
+    let all = |run: &Run| run.world.asked.borrow().clone();
+    let added = || world().file(|_| Ok(Some(vec![STUDIO])));
+    let expected = added().run(HOUR);
+    assert!(to_studio(&expected).len() > 300);
+    for installed in [|_| false, |second: u64| second % 2_000 < 1_000] {
+        let run = added().installed(installed).run(HOUR);
+        assert_eq!(all(&run), all(&expected));
+        assert_eq!(run.story_of(None), expected.story_of(None));
+    }
+
+    let run = world().file(added_for_a_while(STUDIO));
+    let run = run.installed(|_| false).run(HOUR);
+    const OLLAMA: &str = "11434 up [a] 2";
+    let both = format!("{OLLAMA}, +1234 lm_studio up [b] 2");
+    run.assert_story(&[(1, "not_yet"), (3, OLLAMA), (1_002, &both), (2_001, OLLAMA)]);
+    let asked = to_studio(&run);
+    assert!(asked.iter().all(|second| (1_000..2_000).contains(second)));
 }
 
 /// A good server and so many others. Up to this second they are good too.
@@ -1262,6 +1383,10 @@ impl System for Once {
 
     fn added(&self) -> io::Result<Option<Vec<u16>>> {
         Ok(None)
+    }
+
+    fn usual(&self) -> Vec<u16> {
+        vec![USUAL]
     }
 }
 
