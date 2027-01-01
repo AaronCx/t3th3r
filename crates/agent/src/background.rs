@@ -644,6 +644,7 @@ mod tests {
     /// A visit to an Ollama that says everything, and then the question for an LM Studio.
     const WHOLE: &str = "//api/version/api/ps/api/tags/api/v1/models";
     /// Both visits if nobody is there.
+    #[cfg(unix)]
     const NOBODY: &str = "//api/v1/models";
 
     #[test]
