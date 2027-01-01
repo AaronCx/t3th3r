@@ -4,14 +4,20 @@
 use serde::{Deserialize, Deserializer};
 use serde_json::value::RawValue;
 use std::fmt;
-use t3th3r_proto::v2::{MAX_WHOLE, ServerKind, clean_model, is_hidden};
+use t3th3r_proto::v2::{
+    MAX_WHOLE, ServerKind, clean_model, is_hidden, read_items, read_object, read_short_object,
+};
 
 pub mod http;
+pub mod lm_studio;
 pub mod ollama;
 
 #[cfg(test)]
 #[path = "../tests/fake/mod.rs"]
 mod fake;
+
+/// No computer holds more, so such an answer is wrong.
+const MAX_LOADED: usize = 1_000;
 
 /// One question to a server. In a test it can be a table of answers.
 pub trait Http {
@@ -63,7 +69,8 @@ pub trait InferenceAdapter {
 /// A server that an adapter knows.
 #[derive(Debug, PartialEq)]
 pub struct Found {
-    pub version: String,
+    /// None if the server does not say it.
+    pub version: Option<String>,
 }
 
 /// Its own `Debug` leaves the name out, so that it cannot get into a log.
@@ -107,9 +114,13 @@ pub fn shown_name(name: &str) -> Option<String> {
     let name: String = name.chars().filter(|letter| !is_hidden(*letter)).collect();
     let name = name.trim();
     let is_split = |letter| letter == '/' || letter == '\\';
-    let bytes = name.as_bytes();
-    let has_drive = matches!(bytes, [drive, b':', b'/' | b'\\', ..] if drive.is_ascii_alphabetic());
-    let is_file = bytes
+    let has_drive =
+        matches!(name.as_bytes(), [drive, b':', b'/' | b'\\', ..] if drive.is_ascii_alphabetic());
+    // LM Studio puts `:2` behind the name of a second copy.
+    let file = name.trim_end_matches(|letter: char| letter.is_ascii_digit());
+    let file = file.strip_suffix(':').unwrap_or(name);
+    let is_file = file
+        .as_bytes()
         .last_chunk::<5>()
         .is_some_and(|end| end.eq_ignore_ascii_case(b".gguf"));
     let is_path = name.starts_with(['/', '~', '.', '\\']) || has_drive || is_file;
@@ -120,6 +131,47 @@ pub fn shown_name(name: &str) -> Option<String> {
         name
     };
     clean_model(name)
+}
+
+/// The body of a good answer. The text of an error can hold a path, so nobody gets it.
+fn ask(http: &mut dyn Http, path: &str) -> Result<Vec<u8>, Failure> {
+    let reply = http.get(path)?;
+    match reply.status {
+        200 => Ok(reply.body),
+        500..=599 => Err(Failure::ServerError),
+        _ => Err(Failure::BadReply),
+    }
+}
+
+/// Gives each entry of the list `models` to `take`. If one cannot be read, or if `take` refuses one, the whole answer
+/// is bad, because a list without it would look right.
+fn each<'a, T: Deserialize<'a>>(
+    body: &'a [u8],
+    take: impl FnMut(T) -> Option<()>,
+) -> Result<(), Failure> {
+    #[derive(Deserialize)]
+    struct List<'a> {
+        #[serde(borrow)]
+        models: &'a RawValue,
+    }
+    let list: List = read_object(body).map_err(|_| Failure::BadReply)?;
+    each_of(list.models, take)
+}
+
+/// The same for a list inside of an entry.
+fn each_of<'a, T: Deserialize<'a>>(
+    list: &'a RawValue,
+    mut take: impl FnMut(T) -> Option<()>,
+) -> Result<(), Failure> {
+    let mut json = serde_json::Deserializer::from_str(list.get());
+    let mut is_good = true;
+    let read = read_items(&mut json, |entry| {
+        is_good = is_good && read_short_object(entry).ok().and_then(&mut take).is_some();
+    });
+    match read {
+        Ok(()) if is_good => Ok(()),
+        _ => Err(Failure::BadReply),
+    }
 }
 
 /// Reads a whole number from 1 to `MAX_WHOLE`. Everything else is "not reported", also a text or a list, and does
@@ -158,6 +210,8 @@ mod tests {
             (r"\\server\example\a", "a"),
             (r"/home/example\a", "a"),
             ("models/a.GGUF", "a.GGUF"),
+            ("example/tune/a.gguf:2", "a.gguf:2"),
+            ("example/tune/a.gguf:12", "a.gguf:12"),
             (
                 "hf.co/example/Model-GGUF:model.gguf",
                 "Model-GGUF:model.gguf",

@@ -249,7 +249,7 @@ mod tests {
         asked: Arc<Mutex<Vec<(u64, String)>>>,
     }
 
-    /// What is on the usual port.
+    /// What is on the usual port of Ollama. Nobody is on the one of LM Studio.
     #[derive(Clone, Default)]
     enum OnPort {
         #[default]
@@ -265,8 +265,12 @@ mod tests {
         }
 
         fn open(&self, port: u16, _: &'static [Allowed]) -> Box<dyn Http> {
-            assert_eq!(port, 11434);
-            Box::new(self.clone())
+            let mut servers = self.clone();
+            if port != 11434 {
+                assert_eq!(port, 1234);
+                servers.on_port = OnPort::Nobody;
+            }
+            Box::new(servers)
         }
     }
 
@@ -632,8 +636,10 @@ mod tests {
         words.flatten().map(String::from).collect()
     }
 
-    /// A visit that finds everything.
-    const WHOLE: &str = "//api/version/api/ps/api/tags";
+    /// A visit to an Ollama that says everything, and then the question for an LM Studio.
+    const WHOLE: &str = "//api/version/api/ps/api/tags/api/v1/models";
+    /// Both visits if nobody is there.
+    const NOBODY: &str = "//api/v1/models";
 
     #[test]
     fn an_agent_asks_the_model_servers_from_the_moment_in_which_it_has_a_hub() {
@@ -769,7 +775,7 @@ mod tests {
         });
         assert_eq!(result, Err("Could not read the system clocks."));
         assert_eq!(collector.read_ms, [4_000, 5_000]);
-        assert_eq!(collector.asked(), [(4, "/".into())]);
+        assert_eq!(collector.asked(), [(4, NOBODY.into())]);
     }
 
     /// The agent sends names and asks for them only if the file is surely not there. For root this test fails, because
@@ -800,7 +806,7 @@ mod tests {
         assert_eq!(collector.read_ms, seconds.map(|second| second * 1_000));
         assert_eq!(
             collector.asked(),
-            [2, 10].map(|second| (second, "/".into()))
+            [2, 10].map(|second| (second, NOBODY.into()))
         );
     }
 

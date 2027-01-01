@@ -2,6 +2,7 @@
 
 use super::files::{Files, Replacement, create_folder, is_surely_missing, private_file};
 use super::{AGENT, own_files, wait_for_lock};
+use crate::view::words::with_and;
 use crate::{port, visit};
 use std::fs::File;
 use std::io::{self, ErrorKind, Read};
@@ -69,11 +70,15 @@ fn add_to(files: &Files, port: u16) -> Result<String, String> {
     ports.push(port);
     write(files, &ports).map_err(|_| NOT_CHANGED)?;
     let who = if is_surely_missing(&files.no_servers) {
-        "A paired agent asks it from now on,\nso far only for Ollama."
+        let servers = visit::adapters(port, true);
+        let names: Vec<_> = servers.iter().map(|one| one.name().into()).collect();
+        let names = with_and(&names);
+        format!("A paired agent asks it from now on,\nfor {names}.")
     } else {
         "But this agent asks no model server now,\n\
          because the file agent.no-servers is there.\n\
          It is in the data folder. See the README."
+            .into()
     };
     Ok(format!(
         "Port {port} is on the list.\n{who}\n\n\
@@ -92,10 +97,14 @@ fn remove_from(files: &Files, port: u16) -> Result<String, String> {
     }
     // With this file the agent asks no port at all.
     let asks = is_surely_missing(&files.no_servers);
-    if asks && visit::ports(&[]).iter().any(|usual| usual.number == port) {
-        text += "\nBut it is a usual port, so a paired agent\n\
-                 still asks it. To stop all questions, create\n\
-                 the file agent.no-servers in the data folder.";
+    if asks && let Some(usual) = visit::adapters(port, false).first() {
+        text += &format!(
+            "\nBut it is a usual port, so a paired agent\n\
+             still asks it, only for {}. To stop\n\
+             all questions, create the file\n\
+             agent.no-servers in the data folder.",
+            usual.name()
+        );
     } else if asks && place.is_some() {
         text += "\nA paired agent stops asking it\nin a few seconds.";
     }
@@ -204,7 +213,7 @@ mod tests {
         let asked = "
 Port 65535 is on the list.
 A paired agent asks it from now on,
-so far only for Ollama.
+for Ollama and LM Studio.
 
 See what answers there:
   t3th3r agent servers 65535";
@@ -231,6 +240,12 @@ See what answers there:
         }
         let all = "65535\n65534\n11434\n1\n2\n3\n4\n5\n";
         assert_eq!(text(&files), all);
+        // The kind that is at home there is asked first.
+        fs::write(&files.ports, "").unwrap();
+        let studio = asked.replace("65535", "1234");
+        let studio = studio.replace("Ollama and LM Studio", "LM Studio and Ollama");
+        assert_says(add_to(&files, 1_234), Ok(&studio));
+        fs::write(&files.ports, all).unwrap();
         let full = "
 8 ports are on the list, and no more fit.
 Remove one first:
@@ -269,15 +284,18 @@ in a few seconds.";
             remove_from(&files, 65_535),
             Ok("Port 65535 was not on the list."),
         );
-        let usual = "
+        fs::write(&files.ports, "11434\n1234\n").unwrap();
+        for (port, name) in [(11_434, "Ollama"), (1_234, "LM Studio")] {
+            for begin in ["is no longer", "was not"] {
+                let usual = format!(
+                    "Port {port} {begin} on the list.
 But it is a usual port, so a paired agent
-still asks it. To stop all questions, create
-the file agent.no-servers in the data folder.";
-        for begin in [
-            "Port 11434 is no longer on the list.",
-            "Port 11434 was not on the list.",
-        ] {
-            assert_says(remove_from(&files, 11_434), Ok(&format!("{begin}{usual}")));
+still asks it, only for {name}. To stop
+all questions, create the file
+agent.no-servers in the data folder."
+                );
+                assert_says(remove_from(&files, port), Ok(&usual));
+            }
         }
         // Not the same as no file. That could be missing only for a moment.
         assert_eq!(read(&files.ports).unwrap(), Some(Vec::new()));

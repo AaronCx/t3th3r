@@ -1,0 +1,42 @@
+{
+  "models": [
+    {
+      "type": "llm",
+      "publisher": "example",
+      "key": "example-small-3b",
+      "display_name": "Example Small 3B",
+      "architecture": "example",
+      "quantization": {"name": "Q4_0", "bits_per_weight": 4},
+      "size_bytes": 1111111111,
+      "params_string": "3B",
+      "loaded_instances": [
+        {
+          "id": "example-small-3b",
+          "config": {
+            "context_length": 4096,
+            "eval_batch_size": 512,
+            "flash_attention": false,
+            "num_experts": 0,
+            "offload_kv_cache_to_gpu": true
+          }
+        }
+      ],
+      "max_context_length": 32768,
+      "format": "gguf",
+      "capabilities": {"vision": false, "trained_for_tool_use": false},
+      "description": null
+    },
+    {
+      "type": "embedding",
+      "publisher": "example",
+      "key": "text-embedding-example-v1",
+      "display_name": "Example Embed v1",
+      "quantization": {"name": "F16", "bits_per_weight": 16},
+      "size_bytes": 222222222,
+      "params_string": null,
+      "loaded_instances": [],
+      "max_context_length": 2048,
+      "format": "gguf"
+    }
+  ]
+}

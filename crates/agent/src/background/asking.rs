@@ -419,7 +419,7 @@ impl<S: System + 'static> Asker<S> {
         }
     }
 
-    /// Makes one for each port of now. Those that were there keep their times.
+    /// Makes one for each port of now. Those that were there keep their times, unless others are asked there now.
     fn set_seats(&mut self, now: u64) {
         let mut old = mem::take(&mut self.seats);
         for port in visit::ports(&self.added) {
@@ -427,7 +427,13 @@ impl<S: System + 'static> Asker<S> {
             self.seats.push(match place {
                 Some(place) => {
                     let mut seat = old.swap_remove(place);
-                    seat.port.is_added = port.is_added;
+                    let is_new = port.is_added && !seat.port.is_added;
+                    if seat.port.set_added(port.is_added) {
+                        seat = Seat::new(seat.port, now);
+                    } else if is_new && !seat.is_good {
+                        // Another server can have taken the place of the one that it knows.
+                        seat.next_ms = now;
+                    }
                     seat
                 }
                 None => Seat::new(port, now),

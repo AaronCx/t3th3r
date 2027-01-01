@@ -425,7 +425,7 @@ fn once_can_list_the_programs() {
 
 /// Every other test here leaves this option out, or uses it only where the program refuses it.
 #[test]
-#[ignore = "asks port 11434, so only the CI runs it"]
+#[ignore = "asks the usual ports, so only the CI runs it"]
 fn once_can_look_for_the_model_servers() {
     assert_eq!(std::env::var("CI").as_deref(), Ok("true"), "only in CI");
     let args = ["agent", "--servers", "--once", "--programs", "--json"];
@@ -547,12 +547,53 @@ In the cloud: 2 models
 }
 
 #[test]
+fn servers_prints_the_loaded_models_of_an_lm_studio_on_this_computer() {
+    let server = FakeServer::start("127.0.0.1", |request| {
+        let body = if request.starts_with("GET /api/v1/models HTTP/1.1\r\n") {
+            include_str!("../../adapters/tests/fixtures/lm_studio/0.4.32/models.json")
+        } else {
+            r#"{"error":"Unexpected endpoint or method. (GET /)"}"#
+        };
+        answer(200, body)
+    });
+    let port = server.place.port();
+    let expected = format!(
+        "\
+LM Studio, port {port}
+
+Loaded now: 4 models
+  example/example-chat-8b
+    Memory:  not reported
+    Context: up to 16,384 tokens
+  example/example-chat-8b:2
+    Memory:  not reported
+    Context: up to 4,096 tokens
+  desk-helper
+    Memory:  not reported
+    Context: up to 32,768 tokens
+  text-embedding-example-v1
+    Memory:  not reported
+    Context: up to 2,048 tokens
+On disk: 5 models
+"
+    );
+    assert_servers(port, 0, &expected);
+    // On a port that somebody names, the kinds come one after the other.
+    let list = "/api/v1/models";
+    let asked = ["/", list, list, list].map(|path| {
+        format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n")
+    });
+    let requests = server.requests();
+    assert!(requests.ends_with(&asked), "{requests:?}");
+}
+
+#[test]
 fn servers_says_if_nobody_answers_on_a_port() {
     // Nobody listens on this port, and nobody else can get it.
     let other = TcpListener::bind("127.0.0.1:0").unwrap();
     let taken = TcpStream::connect(other.local_addr().unwrap()).unwrap();
     let port = taken.local_addr().unwrap().port();
-    let nobody = format!("No model server found.\nNothing answers on port {port} (Ollama).\n");
+    let nobody = format!("No model server found.\nNothing answers on port {port}.\n");
     assert_servers(port, 0, &nobody);
 
     let server = FakeServer::start("127.0.0.1", |_| Answer::Silence);
@@ -601,7 +642,7 @@ fn rejected_arguments_emit_only_usage() {
         &["agent", "--once", "run"],
         &["agent", "install", "--force"],
         &["agent", "uninstall", "uninstall"],
-        // Never "servers" alone: that asks a real Ollama on this computer.
+        // Never "servers" alone: that asks the real servers on this computer.
         &["agent", "servers", "0"],
         &["agent", "servers", "65536"],
         &["agent", "servers", "synthetic-sensitive-input"],
@@ -845,7 +886,7 @@ mod background {
             good(&format!(
                 "Port {port} is on the list.\n\
                  A paired agent asks it from now on,\n\
-                 so far only for Ollama.\n\n\
+                 for Ollama and LM Studio.\n\n\
                  See what answers there:\n  \
                  t3th3r agent servers {port}"
             ))

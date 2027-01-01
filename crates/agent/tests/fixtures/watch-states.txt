@@ -346,12 +346,12 @@ What `watch` shows of invented machines, without the colors.
 |│ pale         An old value: its machine, its server or the  Programs         The largest, not all. On a Mac only      │|
 |│              hub is silent                                                  those of one account.                    │|
 |│ — dash       No value, and never a 0                       Model server     A program that runs AI models, such as   │|
-|│ est.         The real one can differ                                        Ollama.                                  │|
-|│ 3+           At least so many. The rest is not known       Loaded, on disk  A loaded model is in the memory and can  │|
-|│ ███░░ bar    Full part: this value. Dots: the rest                          answer at once. On disk are all that are │|
-|│ ▃▃  ▃ gap    No reading for over 5 s                                        stored, also the loaded ones.            │|
-|│                                                            Decode           How fast the models write, in tokens a   │|
-|╰───────────────────────────────────────────────────────────────────────────────────────────────────── 1–26 of 37, ↑↓ ─╯|
+|│ est.         The real one can differ                                        Ollama or LM Studio. With LM Link, LM    │|
+|│ 3+           At least so many. The rest is not known                        Studio also lists models of linked       │|
+|│ ███░░ bar    Full part: this value. Dots: the rest                          computers.                               │|
+|│ ▃▃  ▃ gap    No reading for over 5 s                       Loaded, on disk  A loaded model is in the memory and can  │|
+|│                                                                             answer at once. On disk are all that are │|
+|╰───────────────────────────────────────────────────────────────────────────────────────────────────── 1–26 of 39, ↑↓ ─╯|
 | q Quit    ? Close    ↑↓ More                                                                                           |
 
 # Explained, 80 x 24
@@ -377,7 +377,7 @@ What `watch` shows of invented machines, without the colors.
 |│ — not known  The hub does not answer     How short of memory a Mac is, as    │|
 |│ ▲ alert      Something to look at. A     macOS says it: normal, raised or    │|
 |│              frame in this color: an     high.                               │|
-|╰───────────────────────────────────────────────────────────── 1–20 of 56, ↑↓ ─╯|
+|╰───────────────────────────────────────────────────────────── 1–20 of 58, ↑↓ ─╯|
 | q Quit    ? Close    ↑↓ More                                                   |
 
 # Explained, further down, 45 x 24
@@ -394,16 +394,16 @@ What `watch` shows of invented machines, without the colors.
 |│   those of one account.                   │|
 |│ Model server                              │|
 |│   A program that runs AI models, such as  │|
-|│   Ollama.                                 │|
+|│   Ollama or LM Studio. With LM Link, LM   │|
+|│   Studio also lists models of linked      │|
+|│   computers.                              │|
 |│ Loaded, on disk                           │|
 |│   A loaded model is in the memory and can │|
 |│   answer at once. On disk are all that    │|
 |│   are stored, also the loaded ones.       │|
 |│ Decode                                    │|
 |│   How fast the models write, in tokens a  │|
-|│   second (tok/s). A token is a piece of a │|
-|│   word.                                   │|
-|╰───────────────────────── 21–39 of 82, ↑↓ ─╯|
+|╰───────────────────────── 21–39 of 84, ↑↓ ─╯|
 | q Quit    ? Close    ↑↓ More                |
 
 # A server needs somebody, 108 x 31

@@ -25,7 +25,7 @@
     ['Thermal state', 'How hot a Mac is, as macOS says it: normal, warm, hot or very hot.'],
     ['Memory pressure', 'How short of memory a Mac is, as macOS says it: normal, raised or high.'],
     ['W, kWh', 'Watts are what is used now, and kWh add up: 100 W for 10 hours are 1 kWh.'],
-    ['Model server', 'A program that runs AI models, such as Ollama.'],
+    ['Model server', 'A program that runs AI models, such as Ollama or LM Studio. With LM Link, LM Studio also lists models of linked computers.'],
     ['Loaded, on disk', 'A loaded model is in the memory and can answer at once. On disk are all that are stored, also the loaded ones.'],
     ['Stream', 'One answer that a model writes right now.'],
     ['Decode', 'How fast the models write, in tokens a second (tok/s). A token is a piece of a word.'],

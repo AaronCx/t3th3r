@@ -248,12 +248,13 @@ open_text! {
 }
 
 open_text! {
-    /// The kind of a model server: `ollama`, or `unknown` for a port that somebody added and on which no server
-    /// has said who it is. New ones can appear within format 2. Each has 1 to 32 characters from `a-z`, `0-9`
-    /// and `_`.
+    /// The kind of a model server: `ollama`, `lm_studio`, or `unknown` for a port that somebody added and on
+    /// which no server has said who it is. New ones can appear within format 2. Each has 1 to 32 characters from
+    /// `a-z`, `0-9` and `_`.
     ServerKind {
         UNKNOWN = "unknown",
         OLLAMA = "ollama",
+        LM_STUDIO = "lm_studio",
     }
 }
 

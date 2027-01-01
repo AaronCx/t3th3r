@@ -1,12 +1,15 @@
 //! One visit to a port of this computer: who answers there, and which models are loaded.
 
 use t3th3r_adapters::http::Local;
+use t3th3r_adapters::lm_studio::LmStudio;
 use t3th3r_adapters::ollama::Ollama;
 use t3th3r_adapters::{Allowed, Failure, Found, Http, InferenceAdapter};
 use t3th3r_proto::v2::{self, Collector, Server, ServerKind, ServerState};
 
+type Adapter = &'static dyn InferenceAdapter;
+
 /// The kinds of servers that it knows.
-const ADAPTERS: &[&dyn InferenceAdapter] = &[&Ollama];
+const ADAPTERS: &[Adapter] = &[&Ollama, &LmStudio];
 /// So long after its last answer nobody knows whether a server is still up.
 const OLD_MS: u64 = 30_000;
 /// The names of models are private, so nobody repeats those of a list that is older than this.
@@ -33,20 +36,31 @@ impl<C: Collector> System for Native<'_, C> {
     }
 }
 
+/// Who is asked on this port, in this order: first the kind whose usual port it is. If nobody has added the port, only
+/// that one, because many other programs use the usual ports too.
+pub fn adapters(port: u16, is_added: bool) -> Vec<Adapter> {
+    let is_usual = |one: &Adapter| one.ports().contains(&port);
+    let mut all = ADAPTERS.to_vec();
+    all.sort_by_key(|one| !is_usual(one));
+    if !is_added {
+        all.retain(is_usual);
+    }
+    all
+}
+
 /// Each port to ask: the usual ones, and then the others that somebody added. A usual one can be on that list too.
 pub fn ports(added: &[u16]) -> Vec<Port> {
-    let usual = ADAPTERS.iter().flat_map(|adapter| {
-        let ports = adapter.ports().iter();
-        ports.map(|number| Port::new(*number, *adapter, added.contains(number)))
-    });
-    let mut ports: Vec<_> = usual.collect();
+    let mut numbers: Vec<_> = ADAPTERS.iter().flat_map(|one| one.ports()).collect();
     for number in added {
-        if ports.iter().all(|port| port.number != *number) {
-            // So far there is only one kind of server that could be there.
-            ports.push(Port::new(*number, ADAPTERS[0], true));
+        if !numbers.contains(&number) {
+            numbers.push(number);
         }
     }
-    ports
+    let port = |number: &u16| {
+        let is_added = added.contains(number);
+        Port::new(*number, adapters(*number, is_added), is_added)
+    };
+    numbers.into_iter().map(port).collect()
 }
 
 /// One visit to each of these ports, for a command. It asks without a rest, as `agent servers` does.
@@ -134,6 +148,7 @@ impl From<Failure> for Outcome {
 
 /// A server that has said who it is.
 struct Known {
+    adapter: Adapter,
     found: Found,
     /// Goes only to the place that was recognized.
     http: Box<dyn Http>,
@@ -143,20 +158,40 @@ struct Known {
 pub struct Port {
     pub number: u16,
     pub is_added: bool,
-    adapter: &'static dyn InferenceAdapter,
+    /// Who is asked here, in this order.
+    adapters: Vec<Adapter>,
     known: Option<Known>,
     seen: Seen,
 }
 
 impl Port {
-    fn new(number: u16, adapter: &'static dyn InferenceAdapter, is_added: bool) -> Self {
+    fn new(number: u16, adapters: Vec<Adapter>, is_added: bool) -> Self {
         Self {
             number,
             is_added,
-            adapter,
+            adapters,
             known: None,
             seen: Seen::new(number),
         }
+    }
+
+    /// For a port that somebody put on the list or took off. That changes who is asked here. Says whether the port
+    /// begins anew, because no server is known here that is still asked.
+    pub fn set_added(&mut self, is_added: bool) -> bool {
+        if self.is_added == is_added {
+            return false;
+        }
+        self.is_added = is_added;
+        self.adapters = adapters(self.number, is_added);
+        let is_asked = |known: &Known| {
+            let mut adapters = self.adapters.iter();
+            adapters.any(|one| one.kind() == known.adapter.kind())
+        };
+        if self.known.as_ref().is_some_and(is_asked) {
+            return false;
+        }
+        self.forget();
+        true
     }
 
     /// Whether a server here has said who it is.
@@ -172,19 +207,28 @@ impl Port {
     }
 
     /// Asks for the loaded models. With `is_look` it recognizes the server first, and also asks for the number of
-    /// models on the disk. What the server said before stays, however this ends.
+    /// models on the disk. What the server said before stays, however this ends, unless another kind of server is there
+    /// now.
     pub fn visit(&mut self, system: &impl System, is_look: bool) -> Outcome {
         let known = match &mut self.known {
             Some(known) if !is_look => known,
-            old => match recognize(system, self.number, self.adapter) {
+            old => match recognize(system, self.number, &self.adapters) {
                 Ok(new) => old.insert(new),
                 Err(outcome) => return outcome,
             },
         };
+        let adapter = known.adapter;
+        if self.seen.server.kind != adapter.kind() {
+            // What was here before says nothing about this server.
+            self.seen = Seen::new(self.number);
+            self.seen.server.kind = adapter.kind();
+            // The next time it is asked first.
+            self.adapters
+                .sort_by_key(|one| one.kind() != adapter.kind());
+        }
         let server = &mut self.seen.server;
-        server.kind = self.adapter.kind();
-        server.version = Some(known.found.version.clone());
-        match self.adapter.models(&mut *known.http, &known.found) {
+        server.version = known.found.version.clone();
+        match adapter.models(&mut *known.http, &known.found) {
             Ok(models) => {
                 self.seen.answered_ms = system.boot_ms();
                 self.seen.listed_ms = Some(self.seen.answered_ms);
@@ -195,13 +239,13 @@ impl Port {
                 });
                 server.models = models.collect();
                 if is_look {
-                    let on_disk = self.adapter.on_disk(&mut *known.http).ok();
+                    let on_disk = adapter.on_disk(&mut *known.http).ok();
                     server.on_disk = on_disk.map(|on_disk| on_disk.models as u32);
                 }
                 Outcome::Listed
             }
             // From version 0.32.4 on the list of Ollama waits while a model loads. Its other answers do not.
-            Err(Failure::Timeout) => match self.adapter.discover(&mut *known.http) {
+            Err(Failure::Timeout) => match adapter.discover(&mut *known.http) {
                 Ok(Some(_)) => {
                     self.seen.answered_ms = system.boot_ms();
                     Outcome::Loading
@@ -232,16 +276,20 @@ impl Port {
     }
 }
 
-/// Always begins with a new connection, because the server can have moved to the other place.
-fn recognize(
-    system: &impl System,
-    port: u16,
-    adapter: &dyn InferenceAdapter,
-) -> Result<Known, Outcome> {
-    let mut http = system.open(port, adapter.allowed());
-    let found = adapter.discover(&mut *http)?;
-    let found = found.ok_or(Outcome::Stranger)?;
-    Ok(Known { found, http })
+/// Always begins with a new connection, because the server can have moved to the other place. Only if another program
+/// answers, the next kind is asked.
+fn recognize(system: &impl System, port: u16, adapters: &[Adapter]) -> Result<Known, Outcome> {
+    for &adapter in adapters {
+        let mut http = system.open(port, adapter.allowed());
+        if let Some(found) = adapter.discover(&mut *http)? {
+            return Ok(Known {
+                adapter,
+                found,
+                http,
+            });
+        }
+    }
+    Err(Outcome::Stranger)
 }
 
 #[cfg(test)]
@@ -257,6 +305,8 @@ mod tests {
     use crate::servers::table::Table;
     use serde_json::{Value, json};
     use std::cell::{Cell, RefCell};
+    use std::mem;
+    use std::ops::Range;
     use std::rc::Rc;
     use std::time::{Duration, Instant};
     use t3th3r_adapters::Reply;
@@ -265,13 +315,22 @@ mod tests {
     const VERSION: &str = "/api/version";
     const PS: &str = "/api/ps";
     const TAGS: &str = "/api/tags";
+    const OLLAMA: [&str; 4] = ["/", VERSION, PS, TAGS];
+    /// The only path of LM Studio.
+    const LIST: &str = "/api/v1/models";
     /// Two loaded models. In this version only the size of the second one is right.
     const TWO: &str = include_str!("../../adapters/tests/fixtures/ollama/0.40.26/ps.json");
     /// Two on the disk and two in the cloud.
     const STORED: &str = include_str!("../../adapters/tests/fixtures/ollama/0.40.26/tags.json");
+    /// Four loaded instances and five models on the disk.
+    const FOUR: &str = include_str!("../../adapters/tests/fixtures/lm_studio/0.4.32/models.json");
 
     fn ollama() -> Table {
         Table::ollama("0.40.26", TWO, STORED)
+    }
+
+    fn lm_studio() -> Table {
+        Table::lm_studio(FOUR)
     }
 
     /// An invented computer with a table on each port. Its clock begins at 0, and each question takes 10 ms.
@@ -279,13 +338,16 @@ mod tests {
     struct World {
         now: Rc<Cell<u64>>,
         ports: Rc<RefCell<Vec<(u16, Table)>>>,
-        /// After so many questions nobody gets an answer any more.
-        most: usize,
+        /// The questions without an answer in time. The first one is 1.
+        late: Range<usize>,
+        /// The paths that each connection may ask.
+        opened: Rc<RefCell<Vec<Vec<&'static str>>>>,
     }
 
     struct Line {
         world: World,
         port: u16,
+        allowed: &'static [Allowed],
     }
 
     impl World {
@@ -293,8 +355,16 @@ mod tests {
             Self {
                 now: Rc::default(),
                 ports: Rc::new(RefCell::new(ports.into_iter().collect())),
-                most: usize::MAX,
+                late: 0..0,
+                opened: Rc::default(),
             }
+        }
+
+        /// What somebody asked on this port since the last call.
+        fn asked(&self, port: u16) -> Vec<String> {
+            let mut ports = self.ports.borrow_mut();
+            let (_, table) = ports.iter_mut().find(|one| one.0 == port).unwrap();
+            mem::take(&mut table.asked)
         }
     }
 
@@ -303,14 +373,23 @@ mod tests {
             self.now.get()
         }
 
-        fn open(&self, port: u16, _: &'static [Allowed]) -> Box<dyn Http> {
+        fn open(&self, port: u16, allowed: &'static [Allowed]) -> Box<dyn Http> {
+            let paths = allowed.iter().map(|one| one.path).collect();
+            self.opened.borrow_mut().push(paths);
             let world = self.clone();
-            Box::new(Line { world, port })
+            Box::new(Line {
+                world,
+                port,
+                allowed,
+            })
         }
     }
 
     impl Http for Line {
         fn get(&mut self, path: &str) -> Result<Reply, Failure> {
+            if self.allowed.iter().all(|one| one.path != path) {
+                return Err(Failure::NotAllowed);
+            }
             self.world.now.set(self.world.now.get() + 10);
             let mut ports = self.world.ports.borrow_mut();
             let (_, table) = ports
@@ -318,7 +397,7 @@ mod tests {
                 .find(|(port, _)| *port == self.port)
                 .unwrap();
             let reply = table.get(path);
-            if table.asked.len() > self.world.most {
+            if self.world.late.contains(&table.asked.len()) {
                 return Err(Failure::Timeout);
             }
             reply
@@ -326,13 +405,13 @@ mod tests {
     }
 
     /// Visits a port with this table. Gives how that ended, what a snapshot says one second after the first question
-    /// about it, and what was asked.
+    /// about it, and what was asked. After `most` questions nobody gets an answer any more.
     fn visit(table: Table, most: usize, is_added: bool) -> (Outcome, Value, Vec<String>) {
         let world = World {
-            most,
+            late: most + 1..usize::MAX,
             ..World::new([(1, table)])
         };
-        let mut port = Port::new(1, &Ollama, is_added);
+        let mut port = Port::new(1, vec![&Ollama], is_added);
         let outcome = port.visit(&world, true);
         port.settle(outcome);
         let seen = port.seen().map(|seen| seen.at(2_000, 1_000));
@@ -364,7 +443,7 @@ mod tests {
             ),
             (ollama().with(TAGS, 500, ""), without_disk),
         ] {
-            let asked = ["/", VERSION, PS, TAGS].map(String::from).to_vec();
+            let asked = OLLAMA.map(String::from).to_vec();
             assert_eq!(visit(table, 9, false), (Outcome::Listed, server, asked));
         }
     }
@@ -411,7 +490,7 @@ mod tests {
     #[test]
     fn a_failure_takes_nothing_away_and_a_stranger_everything() {
         let world = World::new([(1, ollama())]);
-        let mut port = Port::new(1, &Ollama, false);
+        let mut port = Port::new(1, vec![&Ollama], false);
         // Gives how the visit ended, and what a snapshot of the invented time 1,000 says then.
         let mut visit = |table: Table, is_look, settle: fn(Outcome) -> Outcome| {
             world.ports.borrow_mut()[0].1 = table;
@@ -500,7 +579,7 @@ mod tests {
 
     #[test]
     fn what_is_too_old_does_not_go_into_a_snapshot() {
-        let mut port = Port::new(1, &Ollama, false);
+        let mut port = Port::new(1, vec![&Ollama], false);
         let mut at = |table: Table, age_ms: u64| {
             let world = World::new([(1, table)]);
             let outcome = port.visit(&world, true);
@@ -528,13 +607,200 @@ mod tests {
     fn a_usual_port_can_be_on_the_list_too_and_comes_only_once() {
         let all = |added: &[u16]| {
             let ports = ports(added).into_iter();
+            let kinds = |port: &Port| port.adapters.iter().map(|one| one.name()).collect();
             ports
-                .map(|port| (port.number, port.is_added))
-                .collect::<Vec<_>>()
+                .map(|port| (port.number, port.is_added, kinds(&port)))
+                .collect::<Vec<(_, _, Vec<_>)>>()
         };
-        assert_eq!(all(&[]), [(11434, false)]);
-        assert_eq!(all(&[9, 8]), [(11434, false), (9, true), (8, true)]);
-        assert_eq!(all(&[9, 11434, 8]), [(11434, true), (9, true), (8, true)]);
+        // On a port that somebody added every kind is asked, but first the one whose usual port it is.
+        let usual = [
+            (11434, false, vec!["Ollama"]),
+            (1234, false, vec!["LM Studio"]),
+        ];
+        let added = [
+            (11434, true, vec!["Ollama", "LM Studio"]),
+            (1234, true, vec!["LM Studio", "Ollama"]),
+        ];
+        let other = |port| (port, true, vec!["Ollama", "LM Studio"]);
+        assert_eq!(all(&[]), usual);
+        let [ollama, lm_studio] = usual;
+        let both = [ollama.clone(), lm_studio.clone(), other(9), other(8)];
+        assert_eq!(all(&[9, 8]), both);
+        let [added_ollama, added_lm_studio] = added;
+        assert_eq!(
+            all(&[9, 11434, 8]),
+            [added_ollama.clone(), lm_studio, other(9), other(8)]
+        );
+        assert_eq!(all(&[9, 1234]), [ollama, added_lm_studio.clone(), other(9)]);
+        assert_eq!(all(&[1234, 11434]), [added_ollama, added_lm_studio]);
+    }
+
+    /// A port with those who are asked there.
+    fn port(number: u16, is_added: bool) -> Port {
+        Port::new(number, adapters(number, is_added), is_added)
+    }
+
+    /// Recognizes the server on this port. Gives how the visit ended, and what a snapshot says then.
+    fn look(world: &World, port: &mut Port) -> (Outcome, Value) {
+        let outcome = port.visit(world, true);
+        port.settle(outcome);
+        (outcome, json!(port.seen().map(|seen| seen.at(1_000, 0))))
+    }
+
+    /// An LM Studio on this port, in this state and without a list.
+    fn quiet_studio(port: u16, state: &str) -> Value {
+        json!({"kind": "lm_studio", "port": port, "state": state, "models": []})
+    }
+
+    #[test]
+    fn a_visit_to_lm_studio_says_no_version_and_no_memory() {
+        let world = World::new([(1234, lm_studio())]);
+        let mut port = port(1234, false);
+        let mut good = quiet_studio(1234, "up");
+        // The clock of the snapshot stands at its beginning.
+        good["observed_at_unix_ms"] = json!(1_000);
+        good["on_disk"] = json!(5);
+        good["models"] = json!([
+            {"name": "example/example-chat-8b", "context": 16_384},
+            {"name": "example/example-chat-8b:2", "context": 4_096},
+            {"name": "desk-helper", "context": 32_768},
+            {"name": "text-embedding-example-v1", "context": 2_048},
+        ]);
+        assert_eq!(look(&world, &mut port), (Outcome::Listed, good));
+        assert_eq!(world.asked(1234), [LIST; 3]);
+        assert_eq!(port.visit(&world, false), Outcome::Listed);
+        assert_eq!(world.asked(1234), [LIST]);
+    }
+
+    /// Nobody was told that his program on a usual port gets the questions for other servers too.
+    #[test]
+    fn a_server_on_another_port_than_usual_is_found_only_if_somebody_added_that() {
+        // On some ports the kind that is asked first is another one. This is its question.
+        for (number, table, first) in [
+            (11434, ollama(), None),
+            (1234, lm_studio(), None),
+            (11434, lm_studio(), Some("/")),
+            (1234, ollama(), Some(LIST)),
+            (1, ollama(), None),
+            (1, lm_studio(), Some("/")),
+        ] {
+            let is_ollama = table.clone().get("/").unwrap().body.starts_with(b"Ollama");
+            let (kind, own) = match is_ollama {
+                true => ("ollama", OLLAMA.to_vec()),
+                false => ("lm_studio", vec![LIST; 3]),
+            };
+            let world = World::new([(number, table)]);
+            let what = format!("{kind} on {number}");
+            if number != 1 {
+                let seen = look(&world, &mut port(number, false));
+                match first {
+                    Some(first) => {
+                        assert_eq!(seen, (Outcome::Stranger, Value::Null), "{what}");
+                        assert_eq!(world.asked(number), [first], "{what}");
+                    }
+                    None => {
+                        assert_eq!(seen.1["kind"], kind, "{what}");
+                        assert_eq!(world.asked(number), own, "{what}");
+                    }
+                }
+            }
+
+            let mut port = port(number, true);
+            let all: Vec<_> = first.into_iter().chain(own.iter().copied()).collect();
+            // The next time the server that was there is asked first.
+            for asked in [all, own.clone(), own] {
+                let (outcome, server) = look(&world, &mut port);
+                assert_eq!(outcome, Outcome::Listed, "{what}");
+                assert_eq!(server["kind"], kind, "{what}");
+                let count = if is_ollama { 2 } else { 4 };
+                assert_eq!(server["models"].as_array().unwrap().len(), count);
+                assert_eq!(world.asked(number), asked, "{what}");
+            }
+        }
+    }
+
+    /// Otherwise the models of the old one would stand below the name of the new one.
+    #[test]
+    fn another_kind_of_server_has_nothing_of_the_one_before() {
+        let mut quiet = quiet("no_answer");
+        let mut quiet_studio = quiet_studio(1, "no_answer");
+        for server in [&mut quiet, &mut quiet_studio] {
+            server["is_added"] = json!(true);
+        }
+        // Each list fails after the recognition. Before that an LM Studio here has two questions, because the kind of
+        // before comes first.
+        let broken = ollama().failing(PS, Failure::NoAnswer);
+        for (before, after, late, expected) in [
+            (ollama(), lm_studio(), 3..9, quiet_studio),
+            (lm_studio(), broken, 0..0, quiet),
+        ] {
+            let mut port = port(1, true);
+            let (outcome, server) = look(&World::new([(1, before.clone())]), &mut port);
+            assert_eq!(outcome, Outcome::Listed);
+            assert!(server["on_disk"].is_number() && server["observed_at_unix_ms"].is_number());
+            let world = World {
+                late,
+                ..World::new([(1, after.clone())])
+            };
+            assert_eq!(look(&world, &mut port), (Outcome::NoAnswer, expected));
+
+            // With its list it says the same as on a port that had nobody before.
+            let mut new = self::port(1, true);
+            look(&World::new([(1, before)]), &mut port);
+            let world = World::new([(1, after.with(PS, 200, TWO))]);
+            assert_eq!(look(&world, &mut port).1, look(&world, &mut new).1);
+        }
+    }
+
+    #[test]
+    fn each_connection_may_ask_only_the_paths_of_its_own_kind() {
+        let world = World::new([(1, lm_studio()), (1234, ollama())]);
+        for number in [1, 1234] {
+            assert_eq!(look(&world, &mut port(number, true)).0, Outcome::Listed);
+        }
+        let (ollama, lm_studio) = (OLLAMA.to_vec(), vec![LIST]);
+        let expected = [ollama.clone(), lm_studio.clone(), lm_studio, ollama];
+        assert_eq!(*world.opened.borrow(), expected);
+    }
+
+    /// A port that hangs costs two seconds for each question.
+    #[test]
+    fn a_port_that_fails_is_not_asked_for_the_next_kind() {
+        for (number, table, asked) in [
+            (1, ollama(), &["/"][..]),
+            (1, ollama(), &["/", VERSION]),
+            (1234, lm_studio(), &[LIST]),
+            // The kind that is asked second.
+            (1, lm_studio(), &["/", LIST]),
+            (1234, ollama(), &[LIST, "/"]),
+        ] {
+            let path = asked.last().unwrap();
+            let failures = [Failure::NoConnection, Failure::Timeout, Failure::NoAnswer];
+            let failing = failures.map(|failure| table.clone().failing(path, failure));
+            for table in [&failing[..], &[table.with(path, 500, "")]].concat() {
+                let world = World::new([(number, table)]);
+                let (outcome, server) = look(&world, &mut port(number, true));
+                assert!(![Outcome::Listed, Outcome::Stranger].contains(&outcome));
+                assert_eq!(server["kind"], "unknown");
+                assert_eq!(world.asked(number), asked);
+            }
+        }
+    }
+
+    #[test]
+    fn an_lm_studio_whose_list_is_late_only_once_is_busy() {
+        for (late, outcome, state) in [
+            (2..3, Outcome::Loading, "loading"),
+            (2..9, Outcome::NoAnswer, "no_answer"),
+        ] {
+            let world = World {
+                late,
+                ..World::new([(1234, lm_studio())])
+            };
+            let seen = look(&world, &mut port(1234, false));
+            assert_eq!(seen, (outcome, quiet_studio(1234, state)));
+            assert_eq!(world.asked(1234), [LIST; 3]);
+        }
     }
 
     #[test]
@@ -550,7 +816,7 @@ mod tests {
             (2, another()),
             (1, ollama()),
         ]);
-        let port = |(number, is_added)| Port::new(number, &Ollama, is_added);
+        let port = |(number, is_added)| Port::new(number, vec![&Ollama], is_added);
         let found = [3, 5, 2, 4].map(|number| (number, false));
         let added = [7, 6, 1].map(|number| (number, true));
         let seen = once(&world, found.into_iter().chain(added).map(port).collect());
@@ -571,7 +837,7 @@ mod tests {
     #[test]
     fn a_new_date_does_not_change_the_age_of_a_list() {
         let world = World::new([(1, ollama())]);
-        let seen = once(&world, vec![Port::new(1, &Ollama, false)]);
+        let seen = once(&world, vec![Port::new(1, vec![&Ollama], false)]);
         // The list came with the third question.
         const DAY: u64 = 86_400_000;
         for (unix_ms, boot_ms, observed) in [
@@ -626,7 +892,7 @@ mod tests {
         // A busy computer can need more than the time limits of the connection.
         let start = Instant::now();
         let (seen, listed_ms) = loop {
-            let seen = once(&Native(&clock), vec![Port::new(port, &Ollama, false)]);
+            let seen = once(&Native(&clock), vec![Port::new(port, vec![&Ollama], false)]);
             if let [one] = &seen[..]
                 && let (Some(listed_ms), Some(_)) = (one.listed_ms, one.server.on_disk)
             {

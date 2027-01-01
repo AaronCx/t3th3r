@@ -839,7 +839,7 @@
             "type": "boolean"
           },
           "kind": {
-            "description": "`ollama`. `unknown`: somebody has added this port, and no server there has said who it is.",
+            "description": "`ollama`, `lm_studio`. `unknown`: somebody has added this port, and no server there has said who it is.",
             "type": "string"
           },
           "models": {

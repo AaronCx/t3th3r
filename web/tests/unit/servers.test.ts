@@ -194,7 +194,7 @@ test('a dash has one reason, and only if it is true', () => {
   const kinds = (...kinds: string[]) => (_: Server[], all: Devices) => {
     all.devices[0]!.servers!.sum.silent_kinds = kinds;
   };
-  assert.equal(why('decode', kinds('ollama', 'some_kind')), 'Ollama, some_kind report no live speed.');
+  assert.equal(why('decode', kinds('lm_studio', 'ollama')), 'Ollama and LM Studio report no live speed.');
   // The explanation has the same words for it.
   const explained = readFileSync(new URL('../../src/Explain.svelte', import.meta.url), 'utf8');
   assert.ok(explained.includes(noteOf('decode').texts[0]!));

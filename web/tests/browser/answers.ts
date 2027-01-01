@@ -39,6 +39,11 @@ export const ollama = (names: string[] = [], more: Partial<Server> = {}): Server
   kind: 'ollama', port: 11434, state: 'up', version: '0.41.0', age_ms: 3_200, on_disk: 7, streams: null,
   models: names.map((name) => ({ name, memory_bytes: 6 * GB, context: 32_768 })), ...more,
 });
+/** LM Studio, which says no version and no memory. */
+export const lmStudio = (names: string[] = [], more: Partial<Server> = {}): Server => ({
+  kind: 'lm_studio', port: 1234, state: 'up', age_ms: 3_200, on_disk: 5, streams: null,
+  models: names.map((name) => ({ name, context: 16_384 })), ...more,
+});
 /** A port on which nobody has said who it is. */
 export const port = (number = 8080): Server =>
   ({ kind: 'unknown', port: number, state: 'no_answer', is_added: true, streams: null, models: null });

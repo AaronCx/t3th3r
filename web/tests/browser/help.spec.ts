@@ -197,7 +197,8 @@ test('what the explanation says', async ({ page, hub }) => {
     'Thermal state', 'How hot a Mac is, as macOS says it: normal, warm, hot or very hot.',
     'Memory pressure', 'How short of memory a Mac is, as macOS says it: normal, raised or high.',
     'W, kWh', 'Watts are what is used now, and kWh add up: 100 W for 10 hours are 1 kWh.',
-    'Model server', 'A program that runs AI models, such as Ollama.',
+    'Model server', 'A program that runs AI models, such as Ollama or LM Studio. With LM Link, LM Studio also lists '
+      + 'models of linked computers.',
     'Loaded, on disk', 'A loaded model is in the memory and can answer at once. On disk are all that are stored, '
       + 'also the loaded ones.',
     'Stream', 'One answer that a model writes right now.',
@@ -214,9 +215,9 @@ test('the explanation fits at every width, and needs no scrolling in a high wind
   await page.keyboard.press('?');
   await isOpen(page);
   for (const width of WIDTHS) {
-    // With the words about models it scrolls in a lower window. It needs 1,012 px in Chromium if it is 951 px wide, and
-    // one more line has room, because not every Mac breaks the lines at the same words.
-    await page.setViewportSize({ width, height: 1_050 });
+    // With the words about models it scrolls in a lower window. It needs 1,032 px in Chromium if it is 951 px wide, and
+    // one more line of 20 px has room, because not every Mac breaks the lines at the same words.
+    await page.setViewportSize({ width, height: 1_070 });
     await expect(keys(page).getByText('How many columns the cards have')).toHaveCount(width < 814 ? 0 : 1);
     expect(await page.evaluate(misplaced), `${width} px`).toEqual([]);
     // Two frames beside each other only where both have the room for their lines.

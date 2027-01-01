@@ -91,8 +91,19 @@ pub fn is_server(one: &Server) -> bool {
 fn kind_name(kind: &str) -> String {
     match kind {
         "ollama" => "Ollama".into(),
+        "lm_studio" => "LM Studio".into(),
         _ => words::visible(kind),
     }
+}
+
+/// Why "Decode" is a dash. Ollama comes first, and then the others in the order of their names.
+pub fn no_speed<'a>(kinds: impl IntoIterator<Item = &'a str>) -> String {
+    let mut names: Vec<_> = kinds.into_iter().map(kind_name).collect();
+    names.sort();
+    names.sort_by_key(|name| name != "Ollama");
+    names.dedup();
+    let end = if names.len() == 1 { "s" } else { "" };
+    format!("{} report{end} no live speed", words::with_and(&names))
 }
 
 fn server_name(one: &Server, list: &[Server]) -> String {
@@ -251,7 +262,7 @@ impl Models {
             })
         });
         let names: Vec<_> = names.collect();
-        let kinds = sum.silent_kinds.iter().map(|kind| kind_name(kind));
+        let kinds = sum.silent_kinds.iter().map(ToString::to_string);
         let has_reason = decode == NOT_REPORTED && !names.is_empty();
         let mut rows: Vec<_> = list
             .iter()
@@ -490,12 +501,8 @@ pub fn below(fleet: &[Machine], machines: &[Machine], room: usize) -> Option<(St
         return Some(text);
     }
     let models = machines.iter().filter_map(|one| one.models.as_ref());
-    let mut kinds: Vec<_> = models.flat_map(|one| &one.silent).collect();
-    kinds.sort();
-    kinds.dedup();
-    let end = if kinds.len() == 1 { "s" } else { "" };
-    let names = words::list(kinds.iter().map(|name| &***name));
-    let text = format!("{names} report{end} no live speed");
+    let kinds: Vec<_> = models.flat_map(|one| &one.silent).collect();
+    let text = no_speed(kinds.iter().map(|kind| kind.as_str()));
     (!kinds.is_empty() && width(&text) <= room).then_some((text, false))
 }
 

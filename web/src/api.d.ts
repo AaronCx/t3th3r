@@ -561,7 +561,7 @@ export interface components {
              *     that the server is down.
              */
             is_silent?: boolean;
-            /** @description `ollama`. `unknown`: somebody has added this port, and no server there has said who it is. */
+            /** @description `ollama`, `lm_studio`. `unknown`: somebody has added this port, and no server there has said who it is. */
             kind: string;
             /**
              * @description The models that are loaded, in the order of their names. An empty list says that none is. But if all

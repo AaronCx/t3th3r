@@ -107,7 +107,7 @@ fn port(word: &str) -> Option<u16> {
 #[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
 #[derive(Debug, PartialEq)]
 enum ServersCommand {
-    /// At this port, or at the usual one and those on the list.
+    /// At this port, or at the usual ones and those on the list.
     Look(Option<u16>),
     Add(u16),
     Remove(u16),

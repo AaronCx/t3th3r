@@ -117,6 +117,14 @@ pub fn list<'a>(parts: impl IntoIterator<Item = &'a str>) -> String {
     parts.collect::<Vec<_>>().join(", ")
 }
 
+/// "Desk, Rack and Studio"
+pub fn with_and(names: &[String]) -> String {
+    match names.split_last() {
+        Some((last, others)) if !others.is_empty() => format!("{} and {last}", others.join(", ")),
+        _ => names.concat(),
+    }
+}
+
 /// The thermal state of a Mac.
 pub fn heat(level: f64) -> String {
     match level {

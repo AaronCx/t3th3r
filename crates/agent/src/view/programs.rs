@@ -81,13 +81,8 @@ pub struct Note {
 impl Note {
     pub fn text(&self, name: impl Fn(&str) -> String) -> String {
         let names: Vec<_> = self.machines.iter().map(|id| name(id)).collect();
-        let (form, names) = match names.split_last() {
-            Some((last, others)) if !others.is_empty() => {
-                (&self.forms[1], format!("{} and {last}", others.join(", ")))
-            }
-            _ => (&self.forms[0], names.concat()),
-        };
-        form.replace("{}", &names)
+        let form = &self.forms[usize::from(names.len() > 1)];
+        form.replace("{}", &words::with_and(&names))
     }
 
     pub fn short(&self, name: impl Fn(&str) -> String) -> String {

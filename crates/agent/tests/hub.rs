@@ -922,9 +922,9 @@ fn the_real_agent_leaves_no_name_of_a_program_in_a_file() {
     assert_in_no_file(&home, &[WORD, FOLDER]);
 }
 
-/// The agent and its commands with an invented server. They also ask the usual port.
+/// The agent and its commands with an invented server. They also ask the usual ports.
 #[test]
-#[ignore = "asks port 11434, so only the CI runs it"]
+#[ignore = "asks the usual ports, so only the CI runs it"]
 fn the_real_agent_asks_an_added_port_and_leaves_no_name_of_a_model_in_a_file() {
     assert_eq!(std::env::var("CI").as_deref(), Ok("true"), "only in CI");
     const MODEL: &str = "Markermodel";
@@ -983,13 +983,10 @@ fn the_real_agent_asks_an_added_port_and_leaves_no_name_of_a_model_in_a_file() {
     wait_for_a_list();
 
     // The commands know the added port too. A busy computer can need more than their time limits.
-    let both = format!(
-        "Nothing answers on port 11434 (Ollama).\n\n\
-         Ollama 0.41.0, port {port}\n"
-    );
+    let begin = format!("Ollama 0.41.0, port {port}\n");
     eventually(|| {
         let (exit, text, _) = said(&mut home.command_of("agent", &["servers"]));
-        (exit == 0 && text.starts_with(&both) && text.contains(MODEL)).then_some(())
+        (exit == 0 && text.starts_with(&begin) && text.contains(MODEL)).then_some(())
     });
     eventually(|| {
         let words = ["--once", "--json", "--servers"];

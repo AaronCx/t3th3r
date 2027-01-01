@@ -8,7 +8,9 @@ use std::time::Instant;
 use t3th3r_adapters::http::Local;
 use t3th3r_proto::v2::{Server, ServerKind, ServerState};
 
+/// The usual port of Ollama, and the one of LM Studio.
 const USUAL: u16 = 11434;
+const STUDIO: u16 = 1234;
 const ADDED: u16 = 8080;
 const HOUR: u64 = 3_600;
 /// The wall clock of the invented computer is so much ahead of its boot clock.
@@ -19,11 +21,17 @@ const LONG: Duration = Duration::from_secs(60);
 const VERSION: &str = "/api/version";
 const PS: &str = "/api/ps";
 const TAGS: &str = "/api/tags";
+/// The only path of LM Studio.
+const LIST: &str = "/api/v1/models";
 /// Version 0.40 does not say this size reliably, and 0.41 does.
 const ONE: &str = r#"{"models":[
     {"name":"a","size":6549825126,"context_length":40960,"details":{"format":"gguf"}}
 ]}"#;
 const STORED: &str = r#"{"models":[{"name":"a"},{"name":"b"}]}"#;
+const LOADED: &str = r#"{"models":[
+    {"key":"b","loaded_instances":[{"id":"b","config":{"context_length":4096}}]},
+    {"key":"c","loaded_instances":[]}
+]}"#;
 
 /// What is on a port.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -46,6 +54,10 @@ enum Acts {
     Fails,
     /// It takes a connection and says nothing.
     Hangs,
+    /// An LM Studio that answers at once.
+    Studio,
+    /// The same one after somebody switched its key on.
+    Locked,
     Stranger,
     Closed,
     /// Something swallows the connections.
@@ -64,11 +76,18 @@ impl Acts {
             (Fails, _) => (10, Ok((500, ""))),
             (Stranger, _) => (10, Ok((404, ""))),
             (Changed, PS) => (10, Ok((200, "{}"))),
+            (Studio, LIST) => (10, Ok((200, LOADED))),
+            (Studio, _) => (
+                10,
+                Ok((200, r#"{"error":"Unexpected endpoint or method."}"#)),
+            ),
+            (Locked, _) => (10, Ok((401, r#"{"error":{"code":"invalid_api_key"}}"#))),
             (_, "/") => (10, Ok((200, "Ollama is running"))),
             (Updated, VERSION) => (10, Ok((200, r#"{"version":"0.41.0"}"#))),
             (_, VERSION) => (10, Ok((200, r#"{"version":"0.40.26"}"#))),
             (_, PS) => (10, Ok((200, ONE))),
             (_, TAGS) => (10, Ok((200, STORED))),
+            (_, LIST) => (10, Ok((404, "404 page not found"))),
             _ => panic!("nobody may ask for {path}"),
         }
     }
@@ -83,7 +102,7 @@ struct World {
     now_ms: Cell<u64>,
     /// Nobody is on any other port.
     ports: Vec<(u16, At<Acts>)>,
-    /// What the file says. Usually it has all ports but the usual one.
+    /// What the file says. Without it, it has all ports but the usual ones.
     file: Option<At<io::Result<Option<Vec<u16>>>>>,
     /// None in a pause.
     may: At<Option<Result<(), Reason>>>,
@@ -99,7 +118,7 @@ struct World {
 }
 
 impl World {
-    /// With this on the usual port.
+    /// With this on the usual port of Ollama.
     fn new(usual: impl Fn(u64) -> Acts + 'static) -> Self {
         Self {
             board: Arc::default(),
@@ -116,7 +135,7 @@ impl World {
         .with(USUAL, usual)
     }
 
-    /// With this on a port that somebody added.
+    /// With this on the usual port of LM Studio, or on one that somebody added.
     fn with(mut self, port: u16, acts: impl Fn(u64) -> Acts + 'static) -> Self {
         self.ports.push((port, Box::new(acts)));
         self
@@ -206,7 +225,8 @@ impl System for Rc<World> {
             Some(file) => file(self.second()),
             None => {
                 let ports = self.ports.iter().map(|(port, _)| *port);
-                Ok(Some(ports.filter(|port| *port != USUAL).collect()))
+                let added = ports.filter(|port| ![USUAL, STUDIO].contains(port));
+                Ok(Some(added.collect()))
             }
         }
     }
@@ -318,8 +338,8 @@ impl Run {
 fn tell(server: &Server) -> String {
     let added = if server.is_added { "+" } else { "" };
     let kind = match &server.kind {
-        kind if *kind == ServerKind::OLLAMA => "",
-        _ => " unknown",
+        kind if *kind == ServerKind::OLLAMA => String::new(),
+        kind => format!(" {kind}"),
     };
     let names: Vec<_> = server.models.iter().map(|model| &*model.name).collect();
     let on_disk = server.on_disk.map_or("-".into(), |count| count.to_string());
@@ -401,21 +421,182 @@ fn only_failures_in_a_row_make_the_rest_longer() {
 /// An added port has the same timetable as a usual one, also if nobody ever answers there.
 #[test]
 fn a_whole_day_has_so_many_questions() {
-    for (acts, [root, version, ps, tags]) in [
-        (Good, [288, 288, 8_640, 288]),
-        (Closed, [1_440, 0, 0, 0]),
-        (Acts::Stranger, [144, 0, 0, 0]),
+    const ALL: [&str; 5] = ["/", VERSION, PS, TAGS, LIST];
+    let assert_counts = |acts, port, added: Vec<u16>, counts: [usize; 5]| {
+        let world = match port {
+            USUAL => World::new(always(acts)),
+            port => World::new(always(Closed)).with(port, always(acts)),
+        };
+        let world = world.file(move |_| Ok(Some(added.clone())));
+        let run = world.run(24 * HOUR);
+        let asked = ALL.map(|path| run.asked(port, path).len());
+        assert_eq!(asked, counts, "{acts:?} on {port}");
+    };
+    // On a usual port only its own kind is asked.
+    for (acts, port, counts) in [
+        (Good, USUAL, [288, 288, 8_640, 288, 0]),
+        (Studio, STUDIO, [0, 0, 0, 0, 9_216]),
+        (Closed, USUAL, [1_440, 0, 0, 0, 0]),
+        (Closed, STUDIO, [0, 0, 0, 0, 1_440]),
         // After 1, 11, 41 and 101 seconds, and then once a minute.
-        (Hangs, [1_442, 0, 0, 0]),
-        (Fails, [1_442, 0, 0, 0]),
+        (Hangs, USUAL, [1_442, 0, 0, 0, 0]),
+        (Hangs, STUDIO, [0, 0, 0, 0, 1_442]),
+        (Fails, USUAL, [1_442, 0, 0, 0, 0]),
+        (Fails, STUDIO, [0, 0, 0, 0, 1_442]),
+        (Acts::Stranger, USUAL, [144, 0, 0, 0, 0]),
+        (Acts::Stranger, STUDIO, [0, 0, 0, 0, 144]),
+        // There each of them is another program too.
+        (Studio, USUAL, [144, 0, 0, 0, 0]),
+        (Good, STUDIO, [0, 0, 0, 0, 144]),
     ] {
-        let usual = World::new(always(acts)).run(24 * HOUR);
-        let added = World::new(always(Closed)).with(ADDED, always(acts));
-        let added = added.run(24 * HOUR);
-        for (run, port) in [(usual, USUAL), (added, ADDED)] {
-            let counts = ["/", VERSION, PS, TAGS].map(|path| run.asked(port, path).len());
-            assert_eq!(counts, [root, version, ps, tags], "{acts:?} on {port}");
+        assert_counts(acts, port, Vec::new(), counts);
+    }
+    // On an added one every kind, but a server that is known only its own questions.
+    for (acts, port, counts) in [
+        (Good, ADDED, [288, 288, 8_640, 288, 0]),
+        (Good, STUDIO, [288, 288, 8_640, 288, 1]),
+        (Studio, ADDED, [1, 0, 0, 0, 9_216]),
+        (Studio, USUAL, [1, 0, 0, 0, 9_216]),
+        (Closed, ADDED, [1_440, 0, 0, 0, 0]),
+        (Hangs, ADDED, [1_442, 0, 0, 0, 0]),
+        (Fails, ADDED, [1_442, 0, 0, 0, 0]),
+        (Acts::Stranger, ADDED, [144, 0, 0, 0, 144]),
+        (Acts::Stranger, USUAL, [144, 0, 0, 0, 144]),
+        (Acts::Stranger, STUDIO, [144, 0, 0, 0, 144]),
+    ] {
+        assert_counts(acts, port, vec![port], counts);
+    }
+}
+
+#[test]
+fn an_ollama_and_an_lm_studio_have_their_own_lists_and_times() {
+    const OLLAMA: &str = "11434 up [a] 2";
+    const LM_STUDIO: &str = "1234 lm_studio up [b] 2";
+    let both = |ollama: [(Acts, u64); 1], studio: [(Acts, u64); 1], last: [Acts; 2]| {
+        let world = World::new(first(ollama, last[0]));
+        world.with(STUDIO, first(studio, last[1])).run(HOUR)
+    };
+    // No list comes later than it should, whatever the other one does.
+    let assert_lists = |run: &Run, port, path, most| {
+        let lists = run.asked(port, path);
+        let mut pairs = lists.windows(2);
+        assert!(lists.len() >= 300, "{}", lists.len());
+        assert!(pairs.all(|pair| pair[1] - pair[0] <= most), "{lists:?}");
+    };
+    let run = both([(Good, 0)], [(Studio, 0)], [Good, Studio]);
+    let all = format!("{OLLAMA}, {LM_STUDIO}");
+    run.assert_story(&[(1, "not_yet"), (3, OLLAMA), (5, &all)]);
+    // Every five minutes the recognition comes before the list.
+    assert_lists(&run, USUAL, PS, 11);
+    assert_lists(&run, STUDIO, LIST, 11);
+
+    let story = |run: &Run, port| run.story_of(Some(port)).last().unwrap().clone();
+    let run = both([(Good, 100)], [(Studio, 0)], [Hangs, Studio]);
+    assert_eq!(story(&run, STUDIO), (5, LM_STUDIO.into()));
+    assert_lists(&run, STUDIO, LIST, 14);
+    let run = both([(Good, 0)], [(Studio, 100)], [Good, Hangs]);
+    assert_eq!(story(&run, USUAL), (3, OLLAMA.into()));
+    assert_lists(&run, USUAL, PS, 14);
+}
+
+/// Each question without the key writes an error into its log.
+#[test]
+fn an_lm_studio_with_a_new_key_leaves_the_list_and_has_its_peace() {
+    let acts = first([(Studio, 100)], Locked);
+    let run = World::new(always(Closed)).with(STUDIO, acts).run(HOUR);
+    run.assert_story(&[
+        (1, "not_yet"),
+        (3, "1234 lm_studio up [b] 2"),
+        (102, "1234 lm_studio bad_answer [b] 2"),
+        (142, "none"),
+    ]);
+    let asked = run.asked(STUDIO, LIST).into_iter();
+    let asked: Vec<_> = asked.filter(|second| *second >= 100).collect();
+    assert_eq!(asked, [101, 111, 141, 741, 1_341, 1_941, 2_541, 3_141]);
+    assert_eq!(run.asked(STUDIO, "/"), [0; 0]);
+
+    // One that somebody closes leaves the list after the same time as an Ollama.
+    let acts = first([(Studio, 100)], Closed);
+    let run = World::new(always(Closed)).with(STUDIO, acts).run(HOUR);
+    run.assert_story(&[
+        (1, "not_yet"),
+        (3, "1234 lm_studio up [b] 2"),
+        (102, "1234 lm_studio no_answer [b] 2"),
+        (212, "1234 lm_studio no_answer [] 2"),
+        (742, "none"),
+    ]);
+}
+
+/// The list of ports from 1,000 seconds on, and then without this one again.
+fn added_for_a_while(port: u16) -> impl Fn(u64) -> io::Result<Option<Vec<u16>>> {
+    move |second| match second {
+        1_000..2_000 => Ok(Some(vec![port])),
+        _ => Ok(Some(Vec::new())),
+    }
+}
+
+#[test]
+fn a_server_on_the_usual_port_of_another_kind_counts_as_soon_as_somebody_adds_that_port() {
+    for (port, acts, path, others, text, found) in [
+        (
+            STUDIO,
+            Good,
+            LIST,
+            &["/", VERSION, PS, TAGS][..],
+            "+1234 up [a] 2",
+            1_003,
+        ),
+        (
+            USUAL,
+            Studio,
+            "/",
+            &[LIST],
+            "+11434 lm_studio up [b] 2",
+            1_002,
+        ),
+    ] {
+        let run = World::new(move |_| if port == USUAL { acts } else { Closed });
+        let run = run.with(STUDIO, move |_| if port == STUDIO { acts } else { Closed });
+        let run = run.file(added_for_a_while(port)).run(HOUR);
+        run.assert_story(&[(1, "not_yet"), (2, "none"), (found, text), (2_001, "none")]);
+        // The question of the kind that is at home there comes every 10 minutes, and once after the command.
+        assert_eq!(run.asked(port, path), [1, 601, 1_000, 2_000, 2_600, 3_200]);
+        for other in others {
+            let asked = run.asked(port, other);
+            assert!(asked.len() > 1, "{other}");
+            assert!(asked.iter().all(|second| (1_000..2_000).contains(second)));
         }
+    }
+}
+
+#[test]
+fn whoever_adds_a_port_hears_at_once_of_the_server_that_took_the_place_of_another_one() {
+    let acts = first([(Studio, 990)], Good);
+    let run = World::new(always(Closed)).with(STUDIO, acts);
+    let run = run.file(|second| Ok((second >= 1_005).then(|| vec![STUDIO])));
+    run.run(HOUR).assert_story(&[
+        (1, "not_yet"),
+        (3, "1234 lm_studio up [b] 2"),
+        (992, "1234 lm_studio bad_answer [b] 2"),
+        (1_008, "+1234 up [a] 2"),
+    ]);
+}
+
+#[test]
+fn a_server_on_its_own_port_keeps_everything_if_somebody_adds_that_port() {
+    for (port, acts, text) in [
+        (USUAL, Good, "11434 up [a] 2"),
+        (STUDIO, Studio, "1234 lm_studio up [b] 2"),
+    ] {
+        let world = || {
+            let world = World::new(move |_| if port == USUAL { acts } else { Closed });
+            world.with(STUDIO, move |_| if port == STUDIO { acts } else { Closed })
+        };
+        let run = world().file(added_for_a_while(port)).run(HOUR);
+        let added = format!("+{text}");
+        run.assert_story(&[(1, "not_yet"), (3, text), (1_001, &added), (2_001, text)]);
+        let without = world().run(HOUR);
+        assert_eq!(*run.world.asked.borrow(), *without.world.asked.borrow());
     }
 }
 
@@ -459,10 +640,11 @@ fn no_neighbor_holds_up_a_good_server() {
         }
     }
 
-    // They all come at once, first with a command and then after sleep.
+    // They all come at once, first with a command and then after sleep. The question that the sleep broke off ends
+    // first. So the time after the sleep depends on when that one began, and 2,102 or 2,104 would be as good.
     let run = beside(8, Loads, 0).asleep(2_000, 2_100);
     let run = run.file(|second| Ok(Some((1..9).filter(|_| second >= 1_000).collect())));
-    let expected = [(1, "not_yet"), (3, UP), (2_100, "not_yet"), (2_102, UP)];
+    let expected = [(1, "not_yet"), (3, UP), (2_100, "not_yet"), (2_103, UP)];
     assert_story(&run.run(HOUR), &expected);
 
     // Nobody can know before the next visit that a server is not good any more.
@@ -508,11 +690,11 @@ fn an_added_port_is_in_the_list_before_anybody_has_answered() {
     // Then there is an Ollama on the port.
     const THEN: u64 = 300;
     for (acts, added, state, usual) in [
-        (Closed, (2, 304), "no_answer", (2, 303)),
+        (Closed, (3, 304), "no_answer", (2, 303)),
         (SlowlyClosed, (3, 304), "no_answer", (2, 303)),
-        (Hangs, (4, 343), "no_answer", (4, 343)),
-        (Fails, (2, 343), "bad_answer", (2, 343)),
-        (Acts::Stranger, (2, 604), "bad_answer", (2, 603)),
+        (Hangs, (5, 344), "no_answer", (4, 343)),
+        (Fails, (3, 344), "bad_answer", (2, 343)),
+        (Acts::Stranger, (3, 604), "bad_answer", (2, 603)),
     ] {
         let run = World::new(always(Closed)).with(ADDED, first([(acts, THEN)], Good));
         run.run(HOUR).assert_story(&[
@@ -762,7 +944,7 @@ fn the_list_of_ports_counts_at_once_and_a_broken_file_changes_nothing() {
     let two = || World::new(always(Good)).with(ADDED, always(Good));
     const ONE_UP: &str = "11434 up [a] 2";
     const BOTH_UP: &str = "11434 up [a] 2, +8080 up [a] 2";
-    const BOTH: [(u64, &str); 3] = [(1, "not_yet"), (3, ONE_UP), (5, BOTH_UP)];
+    const BOTH: [(u64, &str); 3] = [(1, "not_yet"), (3, ONE_UP), (6, BOTH_UP)];
 
     let run = two().file(move |_| unreadable()).run(HOUR);
     run.assert_story(&BOTH[..2]);
@@ -777,7 +959,7 @@ fn the_list_of_ports_counts_at_once_and_a_broken_file_changes_nothing() {
         (100, "paused"),
         (110, "not_yet"),
         (112, ONE_UP),
-        (114, BOTH_UP),
+        (115, BOTH_UP),
     ];
     let run = run.may(pause).run(HOUR);
     run.assert_story(&[&BOTH[..], &end].concat());
@@ -803,7 +985,7 @@ fn the_list_of_ports_counts_at_once_and_a_broken_file_changes_nothing() {
     });
     run.run(HOUR).assert_story(&[
         (1, "not_yet"),
-        (2, "+9 unknown no_answer [] -"),
+        (3, "+9 unknown no_answer [] -"),
         (62, "+8080 up [a] 2"),
         (71, "+9 unknown no_answer [] -, +8080 up [a] 2"),
         (81, "none"),
@@ -843,6 +1025,7 @@ fn the_switch_and_a_pause_stop_every_question_and_forget_every_server() {
         (10_500, VERSION),
         (11_000, PS),
         (11_500, TAGS),
+        (12_000, LIST),
     ]);
     assert_eq!(asked(&run), expected);
 
@@ -867,6 +1050,7 @@ fn the_switch_and_a_pause_stop_every_question_and_forget_every_server() {
         (5_000, PS),
         (7_000, "/"),
         (7_500, VERSION),
+        (8_000, LIST),
     ]);
     assert_eq!(asked(&run), expected);
 
@@ -896,16 +1080,34 @@ fn the_switch_and_a_pause_stop_every_question_and_forget_every_server() {
     const SILENT: &str = "+8080 unknown no_answer [] -";
     run.assert_story(&[
         (1, "not_yet"),
-        (11, SILENT),
+        (12, SILENT),
         (20, "switched_off"),
         (25, "not_yet"),
-        (26, SILENT),
+        (27, SILENT),
         (30, "paused"),
         (40, "not_yet"),
-        (41, SILENT),
+        (42, SILENT),
         (51, "none"),
     ]);
     assert_eq!(run.asked(USUAL, "/")[..4], [10, 25, 40, 100]);
+}
+
+/// The switch comes in each second of the first visits, and of some later ones.
+#[test]
+fn no_server_gets_a_question_after_the_switch() {
+    for added in [vec![], vec![STUDIO]] {
+        for off in 2..=40 {
+            let ports = added.clone();
+            let run = World::new(always(Good))
+                .with(STUDIO, always(Studio))
+                .file(move |_| Ok(Some(ports.clone())))
+                .may(move |second| Some((second < off).then_some(()).ok_or(Reason::SWITCHED_OFF)))
+                .run(60);
+            let asked = run.world.asked.borrow();
+            let late: Vec<_> = asked.iter().filter(|one| one.0 >= off * 1_000).collect();
+            assert!(late.is_empty(), "{off}: {late:?}");
+        }
+    }
 }
 
 #[test]
@@ -913,8 +1115,8 @@ fn after_a_sleep_each_server_comes_back_with_its_first_answer() {
     let two = || World::new(always(Good)).with(ADDED, always(Good));
     const ONE_UP: &str = "11434 up [a] 2";
     const BOTH_UP: &str = "11434 up [a] 2, +8080 up [a] 2";
-    const BOTH: [(u64, &str); 3] = [(1, "not_yet"), (3, ONE_UP), (5, BOTH_UP)];
-    let end = [(110, "not_yet"), (112, ONE_UP), (114, BOTH_UP)];
+    const BOTH: [(u64, &str); 3] = [(1, "not_yet"), (3, ONE_UP), (6, BOTH_UP)];
+    let end = [(110, "not_yet"), (112, ONE_UP), (115, BOTH_UP)];
     let run = two().asleep(100, 110).run(HOUR);
     run.assert_story(&[&BOTH[..], &end].concat());
     // Ten seconds between two samples are no sleep.
@@ -925,9 +1127,9 @@ fn after_a_sleep_each_server_comes_back_with_its_first_answer() {
     const SILENT: &str = "+8080 unknown no_answer [] -";
     run.asleep(100, 110).run(HOUR).assert_story(&[
         (1, "not_yet"),
-        (2, SILENT),
+        (3, SILENT),
         (110, "not_yet"),
-        (111, SILENT),
+        (112, SILENT),
     ]);
 
     // In the middle of a visit.

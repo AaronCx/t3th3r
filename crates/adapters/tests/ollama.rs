@@ -30,7 +30,7 @@ const FIXTURES: [(&str, &str, &str); 3] = [
 
 fn of(version: &str) -> Found {
     Found {
-        version: version.into(),
+        version: Some(version.into()),
     }
 }
 
@@ -382,4 +382,7 @@ fn ollama_is_asked_only_what_the_owner_of_this_project_has_allowed() {
         assert_eq!(Ollama.discover(&mut other), Ok(None));
         assert_eq!(other.asked, asked);
     }
+    let mut other = Table::lm_studio("");
+    assert_eq!(Ollama.discover(&mut other), Ok(None));
+    assert_eq!(other.asked, ["/"]);
 }
