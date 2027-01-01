@@ -3,7 +3,7 @@
 use super::ask::{Hub, Problem};
 use super::cells::changes;
 use super::colors::Colors;
-use super::layout::{self, Arrows, Link, State};
+use super::layout::{self, Arrows, Link, State, Uses};
 use super::past::Past;
 use super::programs::Sort;
 use super::schemes::Scheme;
@@ -197,7 +197,7 @@ fn show(
 /// The programs after an answer or a key.
 fn go_on(state: &mut State, link: Link, size: (usize, usize)) {
     state.list = layout::list(link, state).or(state.list.take());
-    match layout::uses(link, size, state).1 {
+    match layout::uses(link, size, state).arrows {
         Arrows::Choice(room) if state.is_followed => follow(state, room),
         // The details are about the first row. Somebody can have scrolled in a window without details.
         Arrows::Choice(_) => state.scrolled = 0,
@@ -216,7 +216,11 @@ fn follow(state: &mut State, room: usize) {
 
 /// Does what a key says. True for the end.
 fn press(state: &mut State, key: Key, link: Link, size: (usize, usize)) -> bool {
-    let (has_programs, arrows) = layout::uses(link, size, state);
+    let Uses {
+        can_sort,
+        can_hide,
+        arrows,
+    } = layout::uses(link, size, state);
     let letter = match key {
         Key::Letter(letter) => letter.to_ascii_lowercase(),
         _ => '\0',
@@ -246,12 +250,12 @@ fn press(state: &mut State, key: Key, link: Link, size: (usize, usize)) -> bool 
                 state.list = None;
             }
         }
-        ('s', None) if has_programs => {
+        ('s', None) if can_sort => {
             let now = layout::list(link, state).map_or(state.sort, |list| list.sort);
             state.sort = now.next(state.is_hidden);
             begin_order(state);
         }
-        ('h', None) if has_programs => {
+        ('h', None) if can_hide => {
             state.is_hidden = !state.is_hidden;
             if state.sort == Sort::Name {
                 begin_order(state);
@@ -610,7 +614,8 @@ mod tests {
         for _ in 0..4 {
             all.devices.extend(devices().devices);
         }
-        let Arrows::Machines(last) = layout::uses(Link::Live(&all), (45, 12), &State::default()).1
+        let Arrows::Machines(last) =
+            layout::uses(Link::Live(&all), (45, 12), &State::default()).arrows
         else {
             panic!("nothing to scroll");
         };
@@ -778,6 +783,24 @@ mod tests {
         assert_eq!(after(&mut state, &with(48, "c", 16)), "12–18");
     }
 
+    /// A machine can send its models and no programs.
+    #[test]
+    fn h_hides_the_models_also_without_a_program() {
+        let mut all = devices();
+        for one in &mut all.devices {
+            one.programs = None;
+        }
+        // In the smaller window nothing has a name.
+        for (size, hides) in [((45, 40), true), ((45, 16), false)] {
+            let mut state = State::default();
+            for (letter, is_hidden) in [('s', false), ('h', hides), ('s', hides), ('h', false)] {
+                press(&mut state, Key::Letter(letter), Link::Live(&all), size);
+                assert_eq!(state.is_hidden, is_hidden, "{letter} in {size:?}");
+                assert_eq!(state.sort, Sort::default());
+            }
+        }
+    }
+
     #[test]
     fn s_and_h_change_the_order_and_the_names() {
         let all = running(0, &[("c", 9.0), ("a", 9.0), ("b", 30.0)]);
@@ -859,7 +882,7 @@ mod tests {
             &["a", "b", "c", "d", "e", "f", "g", "h", "i"].map(|name| (name, 9.0)),
         );
         let (link, small) = (Link::Live(&all), (45, 30));
-        let Arrows::Programs(last) = layout::uses(link, small, &State::default()).1 else {
+        let Arrows::Programs(last) = layout::uses(link, small, &State::default()).arrows else {
             panic!("nothing to scroll");
         };
         let mut state = State::default();
@@ -912,7 +935,7 @@ mod tests {
             explained: Some(0),
             ..State::default()
         };
-        let Arrows::Explanation(last) = layout::uses(Link::Connecting, small, &open).1 else {
+        let Arrows::Explanation(last) = layout::uses(Link::Connecting, small, &open).arrows else {
             panic!("nothing to scroll");
         };
         let mut state = State::default();

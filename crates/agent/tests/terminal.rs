@@ -92,6 +92,8 @@ struct Answers {
     /// What it does with a question for a history. If it is not empty, the machines have the time of now.
     history: Arc<Mutex<&'static str>>,
     histories: Arc<AtomicUsize>,
+    /// What it says about the machines, if it is not `DEVICES`.
+    other: Arc<Mutex<Option<Value>>>,
 }
 
 impl Deref for FakeHub {
@@ -159,6 +161,9 @@ impl Answers {
         self.questions.fetch_add(1, SeqCst);
         while self.hangs.load(SeqCst) {
             sleep(Duration::from_millis(20));
+        }
+        if let Some(other) = &*self.other.lock().unwrap() {
+            return other.to_string();
         }
         if self.history.lock().unwrap().is_empty() {
             return DEVICES.into();
@@ -431,6 +436,28 @@ fn a_program_that_was_frozen_draws_everything_again() {
     assert_end(&mut view, 0);
 }
 
+/// Somebody has updated the program of this computer, and the hub still runs with the old one.
+#[test]
+fn a_hub_from_before_the_model_servers_is_said_to_be_old() {
+    let home = Home::new("old hub");
+    let hub = FakeHub::start(&home);
+    let mut all: Value = serde_json::from_str(DEVICES).unwrap();
+    let mut forget = |place: &str| {
+        let parts = all.pointer_mut(place).unwrap().as_object_mut().unwrap();
+        assert!(parts.remove("servers").is_some());
+    };
+    forget("/totals");
+    (0..4).for_each(|number| forget(&format!("/devices/{number}")));
+    *hub.other.lock().unwrap() = Some(all);
+    let mut view = home.watch((120, 40));
+    view.until("live", is_live);
+    let text = "─ this hub needs an update to show models ─";
+    // The other two machines are off.
+    assert_eq!(view.screen.text().matches(text).count(), 2);
+    view.press("q");
+    assert_end(&mut view, 0);
+}
+
 /// "Example Mac" has three programs, "Example PC" sends none, and the hub says the same each second.
 #[test]
 fn the_keys_order_hide_and_choose_the_programs() {
@@ -443,7 +470,7 @@ fn the_keys_order_hide_and_choose_the_programs() {
             text.contains(&format!("│ ▶ {name} ")) && text.contains(&format!("╭─ {name} ─"))
         }
     };
-    let names = ["Browser", "model", "Beispiel", "Töne"];
+    let names = ["Browser", "model-server", "Beispiel", "Töne", "example-"];
     let has_name = move |screen: &Screen| names.iter().any(|name| has(name)(screen));
     view.until("the largest by CPU", chosen("Example Browser"));
     assert!(has("▼ CPU")(&view.screen));
@@ -467,7 +494,15 @@ fn the_keys_order_hide_and_choose_the_programs() {
     view.resize((120, 40));
     view.press("h");
     view.until("visible, with the same choice", chosen("Example Browser"));
-    view.press("mm");
+    // One machine alone has the names of its models too.
+    view.press("m");
+    view.until("its models", has("example-chat:8b"));
+    view.press("h");
+    view.until("hidden models", |screen| !has_name(screen));
+    assert!(has("up to 32.8K")(&view.screen));
+    view.press("h");
+    view.until("visible models", has("example-chat:8b"));
+    view.press("m");
     view.until(
         "without a list",
         has("Example PC does not send its programs."),
@@ -881,7 +916,7 @@ fn a_terminal_gets_only_the_colors_that_it_has() {
 #[test]
 fn a_status_line_is_as_wide_as_the_terminal() {
     let home = Home::new("line");
-    let _hub = FakeHub::start(&home);
+    let hub = FakeHub::start(&home);
     let line = |script: &str, columns| {
         let mut text = String::new();
         // The command waits for less than a second, and a slow computer can need longer for an answer.
@@ -921,4 +956,11 @@ fn a_status_line_is_as_wide_as_the_terminal() {
     assert_eq!(line(r#""$0" status --line | cat"#, 160), wide(100));
     // A terminal that does not know its size.
     assert_eq!(line(own, 0), wide(100));
+    // The number of the models has room as soon as there is no alert.
+    assert!(!wide(100).contains("model"));
+    let mut calm: Value = serde_json::from_str(DEVICES).unwrap();
+    calm["alerts"] = json!([]);
+    *hub.other.lock().unwrap() = Some(calm);
+    let line = wide(100);
+    assert!(line.starts_with("○ 2 not online  2 models  "), "{line}");
 }

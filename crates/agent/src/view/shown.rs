@@ -1,6 +1,7 @@
 //! What a terminal shows of an answer of the hub, by the rules of the page.
 
 use super::card::{self, Card};
+use super::models::{self, Models};
 use super::totals::{Sum, totals};
 use super::words;
 use std::borrow::Cow;
@@ -15,6 +16,9 @@ pub struct Fleet {
     pub sums: Sums,
     /// All sums of the page, for the live view.
     pub totals: [Sum; 7],
+    /// How many models are loaded on all machines: "3", "3+" or "no". Empty if nobody can say it, and None if no machine
+    /// has a model server.
+    pub loaded: Option<String>,
 }
 
 pub fn fleet(all: &Devices) -> Fleet {
@@ -28,6 +32,7 @@ pub fn fleet(all: &Devices) -> Fleet {
             seen_ms: device.last_seen_ms,
             card: card::card(device, &readings, &all.alerts, all.now_ms),
             readings,
+            models: Models::new(device, all.now_ms, all.totals.servers.is_none()),
         }
     };
     Fleet {
@@ -35,7 +40,26 @@ pub fn fleet(all: &Devices) -> Fleet {
         alerts: alerts(all),
         sums: sums(all),
         totals: totals(all),
+        loaded: loaded(all),
     }
+}
+
+fn loaded(all: &Devices) -> Option<String> {
+    let (servers, machines) = (all.totals.servers.as_ref()?, &all.machines);
+    let lists = all.devices.iter().filter_map(|one| one.servers.as_ref());
+    let mut list = lists.flat_map(|servers| &servers.list);
+    list.find(|one| models::is_server(one))?;
+    let Some(mut count) = servers.sum.models else {
+        return Some(String::new());
+    };
+    // The sum has nothing of a machine that is stale, and its models stand on the screen too.
+    let is_all = machines.stale == 0 && servers.machines == machines.online;
+    count.at_least |= !is_all;
+    Some(match count.value {
+        0 if is_all => "no".into(),
+        0 => String::new(),
+        _ => models::least(Some(&count)),
+    })
 }
 
 pub struct Machine {
@@ -48,6 +72,8 @@ pub struct Machine {
     pub readings: Readings,
     /// The same and more, for the live view.
     pub card: Card,
+    /// None if it says nothing now.
+    pub models: Option<Models>,
 }
 
 impl Machine {
@@ -915,6 +941,40 @@ mod tests {
         ])
     }
 
+    /// An old name has a "~", what has to stay of a long one stands behind "|", and "!" is bright.
+    fn servers_of(from: &Json) -> Json {
+        let mut all: Devices = serde_json::from_str(HARD).unwrap();
+        let device = &mut all.devices[0];
+        let is_silent = from["silent"] == true;
+        device.state = if is_silent { "offline" } else { "online" }.into();
+        device.servers = serde_json::from_value(from["servers"].clone()).unwrap();
+        if from["readings"] == false {
+            device.metrics.clear();
+        }
+        let nothing =
+            json!({"decode": "", "loaded": DASH, "disk": "", "names": [], "rows": [], "text": ""});
+        let Some(mut own) = Models::new(device, all.now_ms, false) else {
+            return nothing;
+        };
+        if from["hidden"] == true {
+            own.hide();
+        }
+        let name = |one: &models::Name| {
+            let (start, end) = &one.parts;
+            let sign = if one.is_old { "~" } else { "" };
+            let mark = if end.is_empty() { "" } else { "|" };
+            format!("{sign}{start}{mark}{end}")
+        };
+        let row = |one: &models::Row| {
+            let sign = if one.is_bright { "! " } else { "" };
+            let mark = if one.text.is_empty() { "" } else { " | " };
+            format!("{sign}{}{mark}{}", one.name, one.text)
+        };
+        json!({"decode": own.decode, "loaded": own.loaded, "disk": own.disk, "text": own.text,
+            "names": own.names.iter().map(name).collect::<Vec<_>>(),
+            "rows": own.rows.iter().map(row).collect::<Vec<_>>()})
+    }
+
     #[test]
     fn the_terminal_says_what_the_page_says() {
         let cases: Vec<Case> = serde_json::from_str(CASES).unwrap();
@@ -961,6 +1021,14 @@ mod tests {
                 "totals" => totals_of(&from),
                 #[cfg(target_os = "macos")]
                 "foot" => foot_of(&from),
+                "servers" => servers_of(&from),
+                #[cfg(target_os = "macos")]
+                "no answer" => json!(models::no_answer(from["age"].as_u64(), local(&from["now"]))),
+                "model name" => {
+                    let name = words::visible(from.as_str().unwrap());
+                    json!(models::split(name.trim()))
+                }
+                "context" => json!(models::tokens(from.as_u64().unwrap())),
                 "highest watts" => {
                     let watts: Vec<f64> = serde_json::from_value(from.clone()).unwrap();
                     json!(past::highest(&past::line(0, &watts)) as u64)
@@ -976,7 +1044,7 @@ mod tests {
                 #[cfg(target_os = "macos")]
                 "caption" => caption_of(&from),
                 #[cfg(not(target_os = "macos"))]
-                "foot" | "gap" | "caption" | "program that left" => out.clone(),
+                "foot" | "gap" | "caption" | "program that left" | "no answer" => out.clone(),
                 _ => panic!("nobody here knows the rule \"{rule}\""),
             };
             if said != out {

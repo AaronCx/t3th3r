@@ -1028,7 +1028,7 @@ fn totals(devices: &[Device]) -> Totals {
         memory: total(devices, Unit::Bytes, of("memory_total")),
         servers: Some(ServerTotal {
             machines: lists.clone().count() as u64,
-            sum: servers::sum(lists.flat_map(|servers| &servers.list)),
+            sum: servers::sum(lists.map(|servers| &*servers.list)),
         }),
     }
 }

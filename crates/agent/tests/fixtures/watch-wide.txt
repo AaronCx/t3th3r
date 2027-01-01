@@ -11,18 +11,21 @@ What `watch` shows of invented machines, without the colors.
 |│ GPU  ███████████████████████░░░░░░░░░   72%                 CPU  ▃▂▃▂▂▃▃█████▇▆▆▆▆▆▆▆▆▆  Power 58.0 W                │|
 |│ RAM  █pressure high███████████████▊░░  44.7 of 48 GB est.               ▅▅▅▅▆▃▃▃▃▃▃▃▃▃▃  Cost  1.4 ¢/h est.          │|
 |│ Swap                                    6.2 GB              GPU  ▁▁▁▁▁▁▁███████████████  Fan   1,450 rpm             │|
+|│ Decode                                    —                 no model loaded, 7 on disk                               │|
 |╰──────────────────────────────────────────────────────────────────────── last 5 minutes ──────────────────────────────╯|
 |╭─ Desk ─ 8 CPU cores, 1 graphics card with 16 GB, 32 GB ────────────────────────────────────── Up 2 d 1 h ─ ● online ─╮|
 |│ CPU  ██████████▉░░░░░░░░░░░░░░░░░░░░░   34%                                              Heat  64 °C graphics card   │|
 |│ GPU  ██████████████████████████████▊░   96%                 CPU  ▂▂  ▁▂▂▁▄▆▅▅▅▅▅▅▅▅▅▅▅▅  Power 286 W est.            │|
 |│ RAM  ███████████████████▍░░░░░░░░░░░░  19.4 of 32 GB                     ▂▆▆▆▆▆▆▆▆▇▆▇▇▇  Cost  7.2 ¢/h est.          │|
 |│ VRAM █████████████████████████▋░░░░░░  12.8 of 16 GB        GPU  ▁▁  ▁▁▁▁██████████████  GPU fan 1,620 rpm           │|
+|│ Decode not reported                       — tok/s           example-chat:8b, example-embed:latest, example-small:3b  │|
 |╰──────────────────────────────────────────────────────────────────────── last 5 minutes ──────────────────────────────╯|
 |╭─ Laptop ─ Example Chip, 8 CPU cores, 8 GPU cores, 16 GB ────────────────────────────────── Up 9 h 36 min ─ ● online ─╮|
 |│ CPU  █████▌░░░░░░░░░░░░░░░░░░░░░░░░░░   17%                                              Heat  46 °C normal          │|
 |│ GPU  ██▉░░░░░░░░░░░░░░░░░░░░░░░░░░░░░    9%                 CPU  ▁▂▁▂▁▂▁▁▁▁▁▂▁▃▇▇▆▃▃▃▃▃  Power 13.6 W                │|
 |│ RAM  ███████████████████▎░░░░░░░░░░░░   9.6 of 16 GB est.                                Cost  0.34 ¢/h est.         │|
 |│ Swap                                      0 GB              GPU  ▁▁▁▁▁▁▁▁▁▁▁▁▁▂▃▃▃▁▁▂▁▂                              │|
+|│ Decode                                    —                 no model server found here                               │|
 |╰──────────────────────────────────────────────────────────────────────── last 5 minutes ──────────────────────────────╯|
 |╭─ Programs ─ All 23  Studio 8  Desk 7  Laptop 8 ─────── the largest, not all ─╮╭─ model-server ───────────────────────╮|
 |│ Program                  Machine               ▼ CPU                  Memory ││ Desk                                 │|
@@ -32,14 +35,11 @@ What `watch` shows of invented machines, without the colors.
 |│ Example Browser          Laptop   █▏              8%  ██▋             3.2 GB ││ Average of 5 s, read 3 s ago.        │|
 |│ Example Browser          Studio   ▋               5%  █▏              4.1 GB ││ GPU and VRAM are not measured per    │|
 |│ Example Game             Desk     ▋               4%  █               2.6 GB ││ program.                             │|
-|│ Example Browser          Desk     ▍               2%  ▉               2.2 GB │├─ Desk, power 286 W est. ─────────────┤|
-|│ Example Editor           Studio   ▎               2%  ▌               1.9 GB ││ Graphics card    221 W measured      │|
-|│ Windows services         Desk     ▏               1%  ▍               0.9 GB ││ Processor       65.0 W estimate      │|
-|│ Example Mail             Laptop   ▎               1%  ▋               0.8 GB ││ Page file       0.3 GB measured      │|
-|│ Example Music            Laptop   ▏               1%  ▍               0.5 GB ││               ▅▆▆▆▆▆▆▆▆▆▆▆▆▆▆▆▆▆▆▆▆▆ │|
-|│ Example Photos           Studio   ▏              <1%  ▉               3.3 GB ││ ▄▄▄▄▄  ▄▄▄▄▄▄▄██████████████████████ │|
-|│ web pages                Studio   ▏              <1%  ▊               2.6 GB ││ Gap at 14:09: no data for 18 s.      │|
-|╰─ On Studio and Laptop only the programs of one account. ──────── 1–13 of 23 ─╯╰─ Power, 0–300 W ──── last 5 minutes ─╯|
+|│ Example Browser          Desk     ▍               2%  ▉               2.2 GB ││                                      │|
+|│ Example Editor           Studio   ▎               2%  ▌               1.9 GB ││                                      │|
+|│ Windows services         Desk     ▏               1%  ▍               0.9 GB ││                                      │|
+|│ Example Mail             Laptop   ▎               1%  ▋               0.8 GB ││                                      │|
+|╰─ On Studio and Laptop only the programs of one account. ──────── 1–10 of 23 ─╯╰──────────────────────────────────────╯|
 | q Quit    s Sort    m Machine    h Hide names    t Theme    ? Explain    ↑↓ Program                                    |
 
 # What can be missing, 120 x 28
@@ -49,11 +49,11 @@ What `watch` shows of invented machines, without the colors.
 |╭─ Studio ─ Example Chip, 12 CPU cores, 20 GPU cores, 48 GB ───────────────────────────────── Up 10 d 19 h ─ ● online ─╮|
 |│ CPU  ██████▏░░░░░░░░  41%  RAM  █████████▊░░░░░  31.2 of 48 GB   CPU  ▁▁▁▁▁▃▄▄▄▃▃▃▃▃▃▃▃  Heat  68 °C normal          │|
 |│ GPU  ██████████▊░░░░  72%  Swap                   6.2 GB         GPU  ▁▁▁▁▁▄▆▆▆▅▅▅▅▅▅▅▅  Power 58.0 W                │|
-|╰──────────────────────────────────────────────────────────────────────── last 5 minutes ──────────────────────────────╯|
+|╰─ no model loaded, 7 on disk ─────────────────────────────────────────── last 5 minutes ──────────────────────────────╯|
 |╭─ DESKTOP-EXAMPLE ─ 4 CPU cores, no GPU, 8 GB ───────────────────────────────────────────── Up 4 h 12 min ─ ● online ─╮|
 |│ CPU  ███▌░░░░░░░░░░░  23%  RAM  █████████▊░░░░░   5.2 of 8 GB               ▁▁▁          Heat  — no sensor           │|
 |│ GPU  no GPU in here  none  Page file              3.1 GB         CPU  ▃▃▂▂▃▇███▇▆▆▆▆▆▆▆  Power — not measured        │|
-|╰──────────────────────────────────────────────────────────────────────── last 5 minutes ──────────────────────────────╯|
+|╰─ no model server found here ─────────────────────────────────────────── last 5 minutes ──────────────────────────────╯|
 |╭─ Laptop ─ Example Chip, 8 CPU cores, 8 GPU cores, 16 GB ───────────────────────────────────────────────── ◐ waiting ─╮|
 |│ CPU  ░░░░░░░░░░░░░░░    —  RAM  ░░░░░░░░░░░░░░░     — of 16 GB   CPU  ▁▁▁▁▁▁▁▁▁▁▂▃▃      Last seen 14:13             │|
 |│ GPU  ░░░░░░░░░░░░░░░    —  Swap                     —            GPU  ▁▁▁▁▁▁▁▁▁▁▁▂▁                                  │|
@@ -83,18 +83,21 @@ What `watch` shows of invented machines, without the colors.
 |│ GPU  ███████████████████████░░░░░░░░░   72%                 CPU  ▃▂▃▂▂▃▃█████▇▆▆▆▆▆▆▆▆▆  Power 58.0 W                │|
 |│ RAM  █pressure high███████████████▊░░  44.7 of 48 GB est.               ▅▅▅▅▆▃▃▃▃▃▃▃▃▃▃  Cost  1.4 ¢/h est.          │|
 |│ Swap                                    6.2 GB              GPU  ▁▁▁▁▁▁▁███████████████  Fan   1,450 rpm             │|
+|│ Decode                                    —                 no model loaded, 7 on disk                               │|
 |╰──────────────────────────────────────────────────────────────────────── last 5 minutes ──────────────────────────────╯|
 |╭─ Desk ─ 8 CPU cores, 1 graphics card with 16 GB, 32 GB ────────────────────────────────────── Up 2 d 1 h ─ ● online ─╮|
 |│ CPU  ██████████▉░░░░░░░░░░░░░░░░░░░░░   34%                                              Heat  64 °C graphics card   │|
 |│ GPU  ██████████████████████████████▊░   96%                 CPU  ▂▂  ▁▂▂▁▄▆▅▅▅▅▅▅▅▅▅▅▅▅  Power 286 W est.            │|
 |│ RAM  ███████████████████▍░░░░░░░░░░░░  19.4 of 32 GB                     ▂▆▆▆▆▆▆▆▆▇▆▇▇▇  Cost  7.2 ¢/h est.          │|
 |│ VRAM █████████████████████████▋░░░░░░  12.8 of 16 GB        GPU  ▁▁  ▁▁▁▁██████████████  GPU fan 1,620 rpm           │|
+|│ Decode not reported                       — tok/s           example-chat:8b, example-embed:latest, example-small:3b  │|
 |╰──────────────────────────────────────────────────────────────────────── last 5 minutes ──────────────────────────────╯|
 |╭─ Laptop ─ Example Chip, 8 CPU cores, 8 GPU cores, 16 GB ────────────────────────────────── Up 9 h 36 min ─ ● online ─╮|
 |│ CPU  █████▌░░░░░░░░░░░░░░░░░░░░░░░░░░   17%                                              Heat  46 °C normal          │|
 |│ GPU  ██▉░░░░░░░░░░░░░░░░░░░░░░░░░░░░░    9%                 CPU  ▁▂▁▂▁▂▁▁▁▁▁▂▁▃▇▇▆▃▃▃▃▃  Power 13.6 W                │|
 |│ RAM  ███████████████████▎░░░░░░░░░░░░   9.6 of 16 GB est.                                Cost  0.34 ¢/h est.         │|
 |│ Swap                                      0 GB              GPU  ▁▁▁▁▁▁▁▁▁▁▁▁▁▂▃▃▃▁▁▂▁▂                              │|
+|│ Decode                                    —                 no model server found here                               │|
 |╰──────────────────────────────────────────────────────────────────────── last 5 minutes ──────────────────────────────╯|
 |╭─ Programs ─ All 23  Studio 8  Desk 7  Laptop 8 ─────── the largest, not all ─╮╭─ model-server ───────────────────────╮|
 |│ Program                  Machine               ▼ CPU                  Memory ││ Studio                               │|
@@ -106,12 +109,9 @@ What `watch` shows of invented machines, without the colors.
 |│ Example Game             Desk     ▋               4%  █               2.6 GB ││ Memory includes what is compressed   │|
 |│ Example Browser          Desk     ▍               2%  ▉               2.2 GB ││ or on the disk.                      │|
 |│ Example Editor           Studio   ▎               2%  ▌               1.9 GB ││ The GPU is not measured per program. │|
-|│ Windows services         Desk     ▏               1%  ▍               0.9 GB │├─ Studio, power 58.0 W ───────────────┤|
-|│ Example Mail             Laptop   ▎               1%  ▋               0.8 GB ││ Whole Mac       58.0 W measured      │|
-|│ Example Music            Laptop   ▏               1%  ▍               0.5 GB ││ Swap            6.2 GB measured      │|
-|│ Example Photos           Studio   ▏              <1%  ▉               3.3 GB ││             ▂▂▃▃▂▃▃▃▂▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁ │|
-|│ web pages                Studio   ▏              <1%  ▊               2.6 GB ││ ▂▂▂▂▂▂▂▂▂▂▂▃████████████████████████ │|
-|╰─ On Studio and Laptop only the programs of one account. ──────── 1–13 of 23 ─╯╰─ Power, 0–100 W ──── last 5 minutes ─╯|
+|│ Windows services         Desk     ▏               1%  ▍               0.9 GB ││                                      │|
+|│ Example Mail             Laptop   ▎               1%  ▋               0.8 GB ││                                      │|
+|╰─ On Studio and Laptop only the programs of one account. ──────── 1–10 of 23 ─╯╰──────────────────────────────────────╯|
 | q Quit    s Sort    m Machine    h Hide names    t Theme    ? Explain    ↑↓ Program                                    |
 
 # One of three, 120 x 40
@@ -135,10 +135,10 @@ What `watch` shows of invented machines, without the colors.
 |│ Processor       65.0 W estimate                                                           ██████████████████████████ │|
 |│ Page file       0.3 GB measured                                  GPU     ▁▁▁▂▂▁   ▁▁▁▁▁▁▁▁██████████████████████████ │|
 |│ Gap at 14:09: no data for 18 s.                                                            ▄▅▅▅▅▅▅▅▅▅▅▅▅▆▅▄▅▆▄▅▅▅▅▅▅ │|
-|│                                                                                            █████████████████████████ │|
-|│                                                                                           ▇█████████████████████████ │|
-|│                                                                                           ██████████████████████████ │|
-|│                                                                  0–300 W ▃▄▄▄▄▃   ▃▃▃▄▄▄▄▄██████████████████████████ │|
+|│ Decode    — tok/s not reported                                                             █████████████████████████ │|
+|│ example-chat:8b                                     up to 32.8K                           ▇█████████████████████████ │|
+|│ example-embed:latest                                up to 32.8K                           ██████████████████████████ │|
+|│ example-small:3b                                    up to 32.8K  0–300 W ▃▄▄▄▄▃   ▃▃▃▄▄▄▄▄██████████████████████████ │|
 |│                                                                  Power   ██████   ██████████████████████████████████ │|
 |╰───────────────────────────────────────────────────────────────────────────────────────────────────── last 5 minutes ─╯|
 |╭─ Programs ─ All 23  Studio 8  Desk 7  Laptop 8 ─────── the largest, not all ─╮╭─ model-server ───────────────────────╮|
@@ -165,7 +165,7 @@ What `watch` shows of invented machines, without the colors.
 |│ GPU  ██████████████████████████████▊░   96%                 CPU  ▂▂  ▁▂▂▁▄▆▅▅▅▅▅▅▅▅▅▅▅▅  Power 286 W est.            │|
 |│ RAM  ███████████████████▍░░░░░░░░░░░░  19.4 of 32 GB                     ▂▆▆▆▆▆▆▆▆▇▆▇▇▇  Cost  7.2 ¢/h est.          │|
 |│ VRAM █████████████████████████▋░░░░░░  12.8 of 16 GB        GPU  ▁▁  ▁▁▁▁██████████████  GPU fan 1,620 rpm           │|
-|╰──────────────────────────────────────────────────────────────────────── last 5 minutes ──────────────────────────────╯|
+|╰─ Decode    — tok/s not reported ─── example-chat:8b, 2 more ─────────── last 5 minutes ──────────────────────────────╯|
 |╭─ Programs ─ All 23  Studio 8  Desk 7  Laptop 8 ─────────────────────────────────────────────── the largest, not all ─╮|
 |│ Program                                                       ▼ CPU                                           Memory │|
 |│ model-server            █████████                               23%  ███████████▌                             9.7 GB │|
@@ -221,15 +221,15 @@ What `watch` shows of invented machines, without the colors.
 |╭─ ▲ Studio ─ Example Chip, 48 GB ─────────────────── 1.4 ¢/h est. ─ ● online ─╮|
 |│ CPU  ████▌░░░░░░  41%  RAM  ██████████▎  44.7 of 48 GB   Heat  68 °C normal  │|
 |│ GPU  ███████▉░░░  72%  Swap               6.2 GB         Power 58.0 W        │|
-|╰──────────────────────────────────────────────────────────────────────────────╯|
+|╰─ no model loaded, 7 on disk ─────────────────────────────────────────────────╯|
 |╭─ Desk ─ 8 CPU cores, 32 GB ──────────────────────── 7.2 ¢/h est. ─ ● online ─╮|
 |│ CPU  ███▊░░░░░░░  34%  RAM  ██████▋░░░░  19.4 of 32 GB   Heat  64 °C         │|
 |│ GPU  ██████████▌  96%  VRAM ████████▊░░  12.8 of 16 GB   Power 286 W est.    │|
-|╰──────────────────────────────────────────────────────────────────────────────╯|
+|╰─ Decode    — tok/s not reported ─── example-chat:8b, 2 more ─────────────────╯|
 |╭─ Laptop ─ Example Chip, 16 GB ──────────────────── 0.34 ¢/h est. ─ ● online ─╮|
 |│ CPU  █▉░░░░░░░░░  17%  RAM  ██████▋░░░░   9.6 of 16 GB   Heat  46 °C normal  │|
 |│ GPU  █░░░░░░░░░░   9%  Swap                 0 GB         Power 13.6 W        │|
-|╰──────────────────────────────────────────────────────────────────────────────╯|
+|╰─ no model server found here ─────────────────────────────────────────────────╯|
 |╭─ Programs ─ All 23  Studio 8  Desk 7  Laptop 8 ─────── the largest, not all ─╮|
 |│ Program                  Machine               ▼ CPU                  Memory │|
 |│ model-server             Desk     ███▏           23%  ████            9.7 GB │|
@@ -245,16 +245,16 @@ What `watch` shows of invented machines, without the colors.
 | ONLINE   CPU CORES  GPU       MEMORY  POWER        COST           ENERGY TODAY |
 | 3 of 3   28         28 cores  112 GB  358 W est.   8.9 ¢/h est.   3.1 kWh est. |
 |╭─ Desk ─ 8 CPU cores, 32 GB ────────────────────────── Up 2 d 1 h ─ ● online ─╮|
-|│ CPU  ██████▊░░░░░░░░░░░░░   34%                                              │|
-|│ GPU  ███████████████████▎   96%                                              │|
-|│ RAM  ████████████▏░░░░░░░  19.4 of 32 GB                     ▂▃▃▃▂▃▃▃▂▂▂▁▃▃▃ │|
-|│ VRAM ████████████████░░░░  12.8 of 16 GB   CPU     ▃▅▄  ▃▄▄▃▄███████████████ │|
-|│ Heat    64 °C graphics card                                  ▅▆▆▆▆▆▆▆▆▆▆▆▆▆▆ │|
-|│ Power   286 W est. CPU and GPU                               ███████████████ │|
-|│ Cost    7.2 ¢/h est.                       GPU     ▁▁▁  ▁▁▁▁▃███████████████ │|
-|│ GPU fan 1,620 rpm                                            ▅▆▆▆▆▆▆▆▆▆▆▆▆▆▆ │|
-|│ Graphics card    221 W measured            0–300 W           ███████████████ │|
-|│ Processor       65.0 W estimate            Power   ▆▆▆  ▅▆▆▆████████████████ │|
+|│ CPU  ██████▊░░░░░░░░░░░░░   34%            Decode    — tok/s not reported    │|
+|│ GPU  ███████████████████▎   96%            example-chat:8b       up to 32.8K │|
+|│ RAM  ████████████▏░░░░░░░  19.4 of 32 GB   example-emb…:latest   up to 32.8K │|
+|│ VRAM ████████████████░░░░  12.8 of 16 GB   example-small:3b      up to 32.8K │|
+|│ Heat    64 °C graphics card                                                  │|
+|│ Power   286 W est. CPU and GPU             CPU     ▂▂▂  ▁▂▂▁▂▅▅▅▅▅▅▅▅▅▅▅▅▅▅▅ │|
+|│ Cost    7.2 ¢/h est.                                         ▆▆▆▆▆▆▆▆▆▆▇▆▆▇▇ │|
+|│ GPU fan 1,620 rpm                          GPU     ▁▁▁  ▁▁▁▁▂███████████████ │|
+|│ Graphics card    221 W measured            0–300 W           ▆▆▆▆▆▆▆▆▆▆▆▆▆▆▆ │|
+|│ Processor       65.0 W estimate            Power   ▄▄▄  ▄▄▄▄▅███████████████ │|
 |╰─────────────────────────── Gap at 14:09: no data for 18 s. ─ last 5 minutes ─╯|
 |╭─ Programs ─ All 23  Studio 8  Desk 7  Laptop 8 ─────── the largest, not all ─╮|
 |│ Program                                   ▼ CPU                       Memory │|
@@ -273,11 +273,11 @@ What `watch` shows of invented machines, without the colors.
 |╭─ Studio ─ Example Chip, 48 GB ───────────────────── 1.4 ¢/h est. ─ ● online ─╮|
 |│ CPU  ████▌░░░░░░  41%  RAM  ███████▏░░░  31.2 of 48 GB   Heat  68 °C normal  │|
 |│ GPU  ███████▉░░░  72%  Swap               6.2 GB         Power 58.0 W        │|
-|╰──────────────────────────────────────────────────────────────────────────────╯|
+|╰─ no model loaded, 7 on disk ─────────────────────────────────────────────────╯|
 |╭─ Desk ─ 8 CPU cores, 32 GB ──────────────────────── 7.2 ¢/h est. ─ ● online ─╮|
 |│ CPU  ███▊░░░░░░░  34%  RAM  ██████▋░░░░  19.4 of 32 GB   Heat  64 °C         │|
 |│ GPU  ██████████▌  96%  VRAM ████████▊░░  12.8 of 16 GB   Power 286 W est.    │|
-|╰──────────────────────────────────────────────────────────────────────────────╯|
+|╰─ Decode    — tok/s not reported ─── example-chat:8b, 2 more ─────────────────╯|
 |╭─ Laptop ─ Example Chip, 8 CPU cores, 8 GPU cores, 16 GB ───────── ○ offline ─╮|
 |│ CPU  ░░░░░░░░░░░    —  RAM  ░░░░░░░░░░░     — of 16 GB   Last seen 14:10     │|
 |│ GPU  ░░░░░░░░░░░    —  Swap                 —                                │|
@@ -300,12 +300,12 @@ What `watch` shows of invented machines, without the colors.
 |│ CPU  ░░░░░░░░░░░░░░░░░░░░     —                                              │|
 |│ GPU  ░░░░░░░░░░░░░░░░░░░░     —                                              │|
 |│ RAM  ░░░░░░░░░░░░░░░░░░░░     — of 16 GB                                     │|
-|│ Swap                          —            CPU     ▂▃▃▃▃                     │|
+|│ Swap                          —                                              │|
 |│ Last seen 14:10                                                              │|
-|│ Laptops may sleep, no alert                                                  │|
+|│ Laptops may sleep, no alert                CPU     ▁▁▁▁▂                     │|
+|│                                                                              │|
 |│                                            GPU     ▁▁▁▁▁                     │|
-|│                                                    ▂▃▃▂▃                     │|
-|│                                            0–10 W  █████                     │|
+|│                                            0–10 W  ▄▄▄▄▄                     │|
 |│                                            Power   █████                     │|
 |╰──────────────────────────────────────────────────────── no data since 14:10 ─╯|
 |╭─ Programs ─ All 15  Studio 8  Desk 7  Laptop ────────────────────────────────╮|
@@ -325,7 +325,7 @@ What `watch` shows of invented machines, without the colors.
 |│ GPU  █████████████████  100%            CPU  ▂ ▂▂▅▅▅▅▅▅  Power 1,535 W est.  │|
 |│ RAM  ████████████████▋   1.0 of 1.0 TB           ▆▆▆▆▆▇  Cost  38.4 ¢/h est. │|
 |│ VRAM ████████▉░░░░░░░░   100 of 192 GB  GPU  ▁ ▁▁██████  GPU fan 12,000 rpm  │|
-|╰────── Gap at 14:09: no data for 18 s. ─ last 5 minutes ──────────────────────╯|
+|╰─ Decode    — tok/s not reported ─── example-chat:8b, 2 more ─────────────────╯|
 |╭─ Programs ───────────────────────────────────────────────────────────────────╮|
 |│ No machine sends its programs yet.                                           │|
 |│                                                                              │|
@@ -334,7 +334,7 @@ What `watch` shows of invented machines, without the colors.
 |│                                                                              │|
 |│                                                                              │|
 |╰──────────────────────────────────────────────────────────────────────────────╯|
-| q Quit    t Theme    ? Explain                                                 |
+| q Quit    h Hide names    t Theme    ? Explain                                 |
 
 # What can be missing, 80 x 20
 | T3TH3R   ● Live 14:14  0 alerts                                                |
@@ -397,7 +397,7 @@ What `watch` shows of invented machines, without the colors.
 |╭─ Studio ─ Example Chip, 12 CPU cores, 20 GPU cores, 48 GB ───────────────────────────────────────────────────────────────────────────────────────────────────────────────── Up 10 d 19 h ─ ● online ─╮|
 |│ CPU  ██████████████████████▌░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░  41%  RAM  ███████████████████████████████████▊░░░░░░░░░░░░░░░░░░░  31.2 of 48 GB   CPU  ▁▁▁▁▁▃▄▄▄▃▃▃▃▃▃▃▃  Heat  68 °C normal          │|
 |│ GPU  ███████████████████████████████████████▋░░░░░░░░░░░░░░░  72%  Swap                                                           6.2 GB         GPU  ▁▁▁▁▁▄▆▆▆▅▅▅▅▅▅▅▅  Power 58.0 W                │|
-|╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────── last 5 minutes ──────────────────────────────╯|
+|╰─ no model loaded, 7 on disk ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────── last 5 minutes ──────────────────────────────╯|
 |╭─ Programs ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────── the largest, not all ─╮|
 |│ Program                                                       ▼ CPU                                           Memory                                                                                 │|
 |│ model-server            ████████▏                               21%  ███████████████████▌                    24.6 GB                                                                                 │|
@@ -407,3 +407,171 @@ What `watch` shows of invented machines, without the colors.
 |│ Example Photos          ▍                                       <1%  ██▋                                      3.3 GB                                                                                 │|
 |╰─ On Studio only the programs of one account. ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────── 1–5 of 8 ─╯|
 | q Quit    s Sort    h Hide names    t Theme    ? Explain    ↑↓ More                                                                                                                                    |
+
+# Three machines, 108 x 31
+| T3TH3R   ● Live 14:14  0 alerts                                                           $0.78 est. today |
+| ONLINE        CPU CORES      GPU            MEMORY       POWER            COST                ENERGY TODAY |
+| 3 of 3        28             28 cores       112 GB       358 W est.       8.9 ¢/h est.        3.1 kWh est. |
+|╭─ Studio ─ Example Chip, 12 CPU cores, 20 GPU cores, 48 GB ───────────────────── Up 10 d 19 h ─ ● online ─╮|
+|│ CPU  ████████████▎░░░░░░░░░░░░░░░░░   41%                             ▁▁▁▁           Heat  68 °C normal  │|
+|│ GPU  █████████████████████▋░░░░░░░░   72%                 CPU  ▃▂▃▂▂▃▅█████▆▆▆▆▆▆▆▆  Power 58.0 W        │|
+|│ RAM  ███████████████████▌░░░░░░░░░░  31.2 of 48 GB est.               ▅▅▅▅▄▃▃▃▃▃▃▃▃  Cost  1.4 ¢/h est.  │|
+|│ Swap                                  6.2 GB              GPU  ▁▁▁▁▁▁▄█████████████  Fan   1,450 rpm     │|
+|╰─ no model loaded, 7 on disk ─────────────────────────────────────── last 5 minutes ──────────────────────╯|
+|╭─ Desk ─ 8 CPU cores, 1 graphics card with 16 GB, 32 GB ────────────────────────── Up 2 d 1 h ─ ● online ─╮|
+|│ CPU  ██████████▎░░░░░░░░░░░░░░░░░░░   34%                                            Heat  64 °C         │|
+|│ GPU  ████████████████████████████▊░   96%                 CPU  ▂▂▂ ▁▂▂▂▅▅▅▅▅▅▅▅▅▅▅▅  Power 286 W est.    │|
+|│ RAM  ██████████████████▏░░░░░░░░░░░  19.4 of 32 GB                     ▆▆▇▆▆▆▆▆▆▆▇▇  Cost  7.2 ¢/h est.  │|
+|│ VRAM ████████████████████████░░░░░░  12.8 of 16 GB        GPU  ▁▁▁ ▁▁▁▂████████████  GPU fan 1,620 rpm   │|
+|╰─ Decode    — tok/s not reported ─── example-chat:8b, 2 more ─────── last 5 minutes ──────────────────────╯|
+|╭─ Laptop ─ Example Chip, 8 CPU cores, 8 GPU cores, 16 GB ────────────────────── Up 9 h 36 min ─ ● online ─╮|
+|│ CPU  █████▏░░░░░░░░░░░░░░░░░░░░░░░░   17%                                            Heat  46 °C normal  │|
+|│ GPU  ██▊░░░░░░░░░░░░░░░░░░░░░░░░░░░    9%                 CPU  ▁▂▁▁▁▁▁▂▁▁▁▁▃▇▇▅▃▃▃▃  Power 13.6 W        │|
+|│ RAM  ██████████████████░░░░░░░░░░░░   9.6 of 16 GB est.                              Cost  0.34 ¢/h est. │|
+|│ Swap                                    0 GB              GPU  ▁▁▁▁▁▁▁▁▁▁▁▁▁▃▃▃▁▁▂▁                      │|
+|╰─ no model server found here ─────────────────────────────────────── last 5 minutes ──────────────────────╯|
+|╭─ Programs ─ All 23  Studio 8  Desk 7  Laptop 8 ─────────────────────────────────── the largest, not all ─╮|
+|│ Program                  Machine                             ▼ CPU                                Memory │|
+|│ model-server             Desk     ██████▍                      23%  ████████▏                     9.7 GB │|
+|│ model-server             Studio   █████▊                       21%  █████████████▉               24.6 GB │|
+|│ python3                  Studio   ██▌                           9%  ▋                             1.1 GB │|
+|│ Example Browser          Laptop   ██▎                           8%  █████▍                        3.2 GB │|
+|│ Example Browser          Studio   █▍                            5%  ██▎                           4.1 GB │|
+|│ Example Game             Desk     █▎                            4%  ██▎                           2.6 GB │|
+|╰─ On Studio and Laptop only the programs of one account. ───────────────────────────────────── 1–6 of 23 ─╯|
+| q Quit    s Sort    m Machine    h Hide names    t Theme    ? Explain    ↑↓ More                           |
+
+# Three machines, 83 x 49
+| T3TH3R   ● Live 14:14  0 alerts                                  $0.78 est. today |
+| ONLINE   CPU CORES  GPU       MEMORY  POWER        COST           ENERGY TODAY    |
+| 3 of 3   28         28 cores  112 GB  358 W est.   8.9 ¢/h est.   3.1 kWh est.    |
+|                                                                                   |
+|╭─ Studio ─ Example Chip, 48 GB ──────────────────────── Up 10 d 19 h ─ ● online ─╮|
+|│ CPU  ███████▊░░░░░░░░░░░   41%                     ▁▁       Heat  68 °C normal  │|
+|│ GPU  █████████████▋░░░░░   72%            CPU  ▃▃▃▆██▆▆▆▆▆  Power 58.0 W        │|
+|│ RAM  ████████████▍░░░░░░  31.2 of 48 GB            ▅▅▃▃▃▃▃  Cost  1.4 ¢/h est.  │|
+|│ Swap                       6.2 GB         GPU  ▁▁▁▇███████  Fan   1,450 rpm     │|
+|│ Decode                       —            no model loaded, 7 on disk            │|
+|╰─────────────────────────────────────────── last 5 minutes ──────────────────────╯|
+|╭─ Desk ─ 8 CPU cores, 1 graphics card with 16 GB, 32 GB ─ Up 2 d 1 h ─ ● online ─╮|
+|│ CPU  ██████▌░░░░░░░░░░░░   34%                              Heat  64 °C         │|
+|│ GPU  ██████████████████▎   96%            CPU  ▂ ▂▂▅▅▅▅▅▅▅  Power 286 W est.    │|
+|│ RAM  ███████████▌░░░░░░░  19.4 of 32 GB            ▄▆▆▆▆▆▇  Cost  7.2 ¢/h est.  │|
+|│ VRAM ███████████████▎░░░  12.8 of 16 GB   GPU  ▁ ▁▁███████  GPU fan 1,620 rpm   │|
+|│ Decode not reported          — tok/s      example-chat:8b, 2 more               │|
+|╰───────── Gap at 14:09: no data for 18 s. ─ last 5 minutes ──────────────────────╯|
+|╭─ Laptop ─ Example Chip, 16 GB ─────────────────────── Up 9 h 36 min ─ ● online ─╮|
+|│ CPU  ███▎░░░░░░░░░░░░░░░   17%                              Heat  46 °C normal  │|
+|│ GPU  █▊░░░░░░░░░░░░░░░░░    9%            CPU  ▁▁▁▁▁▁▂▇▄▃▃  Power 13.6 W        │|
+|│ RAM  ███████████▍░░░░░░░   9.6 of 16 GB                     Cost  0.34 ¢/h est. │|
+|│ Swap                         0 GB         GPU  ▁▁▁▁▁▁▁▃▂▁▁                      │|
+|│ Decode                       —            no model server found here            │|
+|╰─────────────────────────────────────────── last 5 minutes ──────────────────────╯|
+|╭─ Programs ─ All 23  Studio 8  Desk 7  Laptop 8 ────────── the largest, not all ─╮|
+|│ Program                 Machine                 ▼ CPU                    Memory │|
+|│ model-server            Desk     ███▋             23%  ████▌             9.7 GB │|
+|│ model-server            Studio   ███▎             21%  ███████▋         24.6 GB │|
+|│ python3                 Studio   █▍                9%  ▍                 1.1 GB │|
+|│ Example Browser         Laptop   █▎                8%  ███               3.2 GB │|
+|│ Example Browser         Studio   ▊                 5%  █▎                4.1 GB │|
+|│ Example Game            Desk     ▋                 4%  █▎                2.6 GB │|
+|│ Example Browser         Desk     ▍                 2%  █                 2.2 GB │|
+|│ Example Editor          Studio   ▍                 2%  ▋                 1.9 GB │|
+|│ Windows services        Desk     ▏                 1%  ▍                 0.9 GB │|
+|│ Example Mail            Laptop   ▎                 1%  ▊                 0.8 GB │|
+|│ Example Music           Laptop   ▎                 1%  ▌                 0.5 GB │|
+|│ Example Photos          Studio   ▏                <1%  █                 3.3 GB │|
+|│ web pages               Studio   ▏                <1%  ▊                 2.6 GB │|
+|│ Example Notes           Studio   ▏                <1%  ▋                 2.2 GB │|
+|│ Example Photos          Desk     ▏                <1%  ▋                 1.4 GB │|
+|│ web pages               Laptop   ▏                <1%  █▏                1.2 GB │|
+|│ Example Launcher        Desk     ▏                <1%  ▌                 1.1 GB │|
+|│ Example Photos          Laptop   ▏                <1%  ▉                 0.9 GB │|
+|│ Example Notes           Laptop   ▏                <1%  ▌                 0.6 GB │|
+|│ node                    Desk     ▏                <1%  ▎                 0.5 GB │|
+|╰─ On Studio and Laptop only the programs of one account. ─────────── 1–20 of 23 ─╯|
+| q Quit    s Sort    m Machine    h Hide names    t Theme    ? Explain    ↑↓ More  |
+
+# One of three, 108 x 31
+| T3TH3R   ● Live 14:14  0 alerts                                                           $0.78 est. today |
+| ONLINE        CPU CORES      GPU            MEMORY       POWER            COST                ENERGY TODAY |
+| 3 of 3        28             28 cores       112 GB       358 W est.       8.9 ¢/h est.        3.1 kWh est. |
+|╭─ Desk ─ 8 CPU cores, 1 graphics card with 16 GB, 32 GB ────────────────────────── Up 2 d 1 h ─ ● online ─╮|
+|│ CPU  ██████████▌░░░░░░░░░░░░░░░░░░░░   34%                 Decode    — tok/s not reported                │|
+|│ GPU  █████████████████████████████▊░   96%                 example-chat:8b                   up to 32.8K │|
+|│ RAM  ██████████████████▊░░░░░░░░░░░░  19.4 of 32 GB        example-embed:latest              up to 32.8K │|
+|│ VRAM ████████████████████████▊░░░░░░  12.8 of 16 GB        example-small:3b                  up to 32.8K │|
+|│                                                                                                          │|
+|│ Heat    64 °C graphics card                                                                              │|
+|│ Power   286 W est. CPU and GPU                                                     ▁                     │|
+|│ Cost    7.2 ¢/h est.                                       CPU     ▃▄▄▃   ▂▂▃▃▂▂▂▆███████████▇███▇▇████▇ │|
+|│ GPU fan 1,620 rpm                                                                 ▆▆▆▆▆▆▆▆▆▆▆▆▆▆▆▆▆▆▆▆▆▆ │|
+|│                                                                                  ███████████████████████ │|
+|│ Graphics card    221 W measured                            GPU     ▁▁▁▁   ▁▁▁▁▁▁▁███████████████████████ │|
+|│ Processor       65.0 W estimate                                                  ▂▆▆▆▆▆▆▆▆▆▆▆▆▆▆▆▆▆▆▆▆▆▆ │|
+|│ Page file       0.3 GB measured                            0–300 W               ███████████████████████ │|
+|│ Gap at 14:09: no data for 18 s.                            Power   ▆▆▆▆   ▅▅▆▆▆▆▆███████████████████████ │|
+|╰───────────────────────────────────────────────────────────────────────────────────────── last 5 minutes ─╯|
+|╭─ Programs ─ All 23  Studio 8  Desk 7  Laptop 8 ─────────────────────────────────── the largest, not all ─╮|
+|│ Program                                                 ▼ CPU                                     Memory │|
+|│ model-server            ███████▋                          23%  █████████▊                         9.7 GB │|
+|│ Example Game            █▍                                 4%  ██▋                                2.6 GB │|
+|│ Example Browser         ▉                                  2%  ██▎                                2.2 GB │|
+|│ Windows services        ▍                                  1%  ▉                                  0.9 GB │|
+|│ Example Photos          ▍                                 <1%  █▍                                 1.4 GB │|
+|│ Example Launcher        ▍                                 <1%  █▏                                 1.1 GB │|
+|│ node                    ▍                                 <1%  ▌                                  0.5 GB │|
+|│                                                                                                          │|
+|╰──────────────────────────────────────────────────────────────────────────────────────────────────────────╯|
+| q Quit    s Sort    m Machine    h Hide names    t Theme    ? Explain                                      |
+
+# One of three, 83 x 49
+| T3TH3R   ● Live 14:14  0 alerts                                  $0.78 est. today |
+| ONLINE   CPU CORES  GPU       MEMORY  POWER        COST           ENERGY TODAY    |
+| 3 of 3   28         28 cores  112 GB  358 W est.   8.9 ¢/h est.   3.1 kWh est.    |
+|                                                                                   |
+|╭─ Desk ─ 8 CPU cores, 1 graphics card with 16 GB, 32 GB ─ Up 2 d 1 h ─ ● online ─╮|
+|│ CPU  ███████▌░░░░░░░░░░░░░░   34%                                               │|
+|│ GPU  █████████████████████▏   96%                                               │|
+|│ RAM  █████████████▍░░░░░░░░  19.4 of 32 GB                                      │|
+|│ VRAM █████████████████▋░░░░  12.8 of 16 GB                                      │|
+|│                                                                                 │|
+|│ Heat    64 °C graphics card                                                     │|
+|│ Power   286 W est. CPU and GPU                                  ▅▃▃▃▃▃▅▃▂▂▂▂▃▄▄ │|
+|│ Cost    7.2 ¢/h est.                                           ████████████████ │|
+|│ GPU fan 1,620 rpm                                    ▂▅▃   ▁▂  ████████████████ │|
+|│                                              CPU     ███  ▇██▇█████████████████ │|
+|│ Graphics card    221 W measured                                 ▄▃▄▃▄▄▄▄▄▅▄▄▄▄▅ │|
+|│ Processor       65.0 W estimate                                ▃███████████████ │|
+|│ Page file       0.3 GB measured                                ████████████████ │|
+|│ Gap at 14:09: no data for 18 s.                                ████████████████ │|
+|│ Decode    — tok/s not reported                                 ████████████████ │|
+|│ example-chat:8b                 up to 32.8K                    ████████████████ │|
+|│ example-embed:latest            up to 32.8K                    ████████████████ │|
+|│ example-small:3b                up to 32.8K                    ████████████████ │|
+|│                                                                ████████████████ │|
+|│                                              GPU     ▂▃▃  ▂▂▂▁▂████████████████ │|
+|│                                                                 ▄▄▄▄▄▄▄▄▄▄▃▄▃▄▄ │|
+|│                                                                ▅███████████████ │|
+|│                                                                ████████████████ │|
+|│                                                                ████████████████ │|
+|│                                                                ████████████████ │|
+|│                                                                ████████████████ │|
+|│                                                      ▂▃▂  ▁▁▂▂▂████████████████ │|
+|│                                              0–300 W ███  █████████████████████ │|
+|│                                              Power   ███  █████████████████████ │|
+|╰──────────────────────────────────────────────────────────────── last 5 minutes ─╯|
+|╭─ Programs ─ All 23  Studio 8  Desk 7  Laptop 8 ────────── the largest, not all ─╮|
+|│ Program                                     ▼ CPU                        Memory │|
+|│ model-server             ████▌                23%  █████▊                9.7 GB │|
+|│ Example Game             ▉                     4%  █▌                    2.6 GB │|
+|│ Example Browser          ▌                     2%  █▎                    2.2 GB │|
+|│ Windows services         ▎                     1%  ▌                     0.9 GB │|
+|│ Example Photos           ▎                    <1%  ▉                     1.4 GB │|
+|│ Example Launcher         ▎                    <1%  ▋                     1.1 GB │|
+|│ node                     ▎                    <1%  ▎                     0.5 GB │|
+|│                                                                                 │|
+|│                                                                                 │|
+|│                                                                                 │|
+|╰─────────────────────────────────────────────────────────────────────────────────╯|
+| q Quit    s Sort    m Machine    h Hide names    t Theme    ? Explain             |

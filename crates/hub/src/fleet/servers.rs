@@ -6,7 +6,8 @@ use super::{Age, MAX_TEXT, MEASURED, Now, PATIENCE_MS, UNAVAILABLE, cut, visible
 use std::collections::BTreeMap;
 use t3th3r_proto::api::{Count, Model, Server, ServerSum, Servers, Word};
 use t3th3r_proto::v2::{
-    self, LoadedModel, MAX_SERVERS, MAX_WHOLE, Reason, ServerKind, ServerState, Snapshot,
+    self, LoadedModel, MAX_MODELS, MAX_SERVERS, MAX_WHOLE, Reason, ServerKind, ServerState,
+    Snapshot,
 };
 
 /// The words of `ServerKind` and `ServerState` in the answer.
@@ -43,6 +44,9 @@ impl Seen {
             context: one.context,
         };
         let read = |one: &v2::Server| {
+            // Ollama changes the order with each answer, and no name on a screen may change its place for that.
+            let mut models: Vec<_> = one.models.iter().map(model).collect();
+            models.sort_by_cached_key(|one| (one.name.to_lowercase(), one.name.clone()));
             let server = Server {
                 kind: word(&one.kind),
                 port: one.port,
@@ -56,7 +60,7 @@ impl Seen {
                 on_disk: one.on_disk.map(u64::from),
                 // No agent sends it yet.
                 streams: None,
-                models: Some(one.models.iter().map(model).collect()),
+                models: Some(models),
             };
             (server, listed(one, live, age))
         };
@@ -91,7 +95,7 @@ impl Seen {
         Servers {
             status: status.into(),
             reason: self.reason.clone(),
-            sum: sum(list.iter()),
+            sum: sum([&*list].into_iter()),
             list,
         }
     }
@@ -123,9 +127,13 @@ fn loaded(one: &Server) -> Option<u64> {
     Some(one.models.as_ref()?.len() as u64)
 }
 
-/// What these servers do together: those of one machine, or those of all.
-pub(super) fn sum<'a>(servers: impl Iterator<Item = &'a Server> + Clone) -> ServerSum {
-    let servers = servers.filter(|one| is_server(one));
+/// What these servers do together: those of one machine, or those of all. Each machine has a list.
+pub(super) fn sum<'a>(lists: impl Iterator<Item = &'a [Server]> + Clone) -> ServerSum {
+    // The agent of such a machine has no room for one more model.
+    let is_full =
+        |list: &[Server]| list.iter().filter_map(loaded).sum::<u64>() >= MAX_MODELS as u64;
+    let has_full = lists.clone().any(is_full);
+    let servers = lists.flatten().filter(|one| is_server(one));
     let can_work = |one: &&Server| one.is_silent || one.streams.is_some();
     let streams = count(servers.clone().filter(can_work).map(|one| one.streams));
     let silent = servers.clone().filter(|one| one.is_silent);
@@ -140,10 +148,14 @@ pub(super) fn sum<'a>(servers: impl Iterator<Item = &'a Server> + Clone) -> Serv
         Some(_) => "idle",
         None => "unknown",
     };
+    let mut models = count(servers.clone().map(loaded));
+    if let Some(models) = &mut models {
+        models.at_least |= has_full;
+    }
     ServerSum {
         work: work.into(),
         streams,
-        models: count(servers.clone().map(loaded)),
+        models,
         on_disk: count(servers.map(|one| one.on_disk)),
         silent: silent.count() as u64,
         silent_kinds,
@@ -337,6 +349,30 @@ mod tests {
                 own += &format!(" {kind}");
             }
             assert_eq!(own, expected, "{servers}");
+        }
+    }
+
+    #[test]
+    fn a_model_keeps_its_place_and_32_are_not_all() {
+        let server = |port: u16, names: &[String]| {
+            let models: Vec<_> = names.iter().map(|name| json!({"name": name})).collect();
+            json!({"kind": "ollama", "port": port, "state": "up", "models": models,
+                "observed_at_unix_ms": TAKEN})
+        };
+        let names = ["b:8b", "B:3b", "a:8b", "Z:1b", "b:8B"].map(String::from);
+        let mut other = names.clone();
+        other.rotate_left(2);
+        for names in [names, other] {
+            let shown = shown(&json!([server(1, &names)]), &[]);
+            let models = shown.list[0].models.as_ref().unwrap();
+            let own: Vec<_> = models.iter().map(|one| &*one.name).collect();
+            assert_eq!(own, ["a:8b", "B:3b", "b:8B", "b:8b", "Z:1b"]);
+        }
+        // The limit is for all servers of one machine together.
+        let many = |count: usize| (0..count).map(|one| one.to_string()).collect::<Vec<_>>();
+        for (first, second, expected) in [(31, 0, "31"), (32, 0, "32+"), (20, 12, "32+")] {
+            let list = json!([server(1, &many(first)), server(2, &many(second))]);
+            assert_eq!(said(shown(&list, &[]).sum.models), expected);
         }
     }
 

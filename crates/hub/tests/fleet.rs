@@ -1352,6 +1352,27 @@ fn the_sum_of_the_servers_is_that_of_the_machines_that_are_on_and_have_a_list() 
     }
 }
 
+/// 32 is the most for one machine, and not for all of them together.
+#[test]
+fn only_a_machine_with_32_models_can_have_more() {
+    let now = 100_000;
+    for (models, expected) in [
+        ([20, 20], json!({"value": 40})),
+        ([31, 31], json!({"value": 62})),
+        ([1, 32], json!({"value": 33, "at_least": true})),
+    ] {
+        let mut hub = Hub::new(2);
+        for (node, count) in (1..).zip(models) {
+            let names: Vec<_> = (0..count).map(|one| format!("example-{one}")).collect();
+            let names: Vec<_> = names.iter().map(|name| &**name).collect();
+            let list = [server(11434, "up", Some(now), &names)];
+            hub.send(node, with_servers(&mac_at(now), &measured(&list)));
+        }
+        let servers = hub.0.devices(at(now)).totals.servers.unwrap();
+        assert_eq!(json!(servers.sum.models), expected);
+    }
+}
+
 /// The last list of the server on port 8080 is from this time.
 const LISTED: u64 = 99_000;
 

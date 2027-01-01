@@ -4,6 +4,7 @@
 use super::ask::Problem;
 use super::cells::{cut, width};
 use super::machines::name_of;
+use super::models;
 use super::shown::{self, Alert, Fleet, Machine, Reading, Sign, State, Sums};
 use super::words;
 use std::cmp::Reverse;
@@ -240,7 +241,30 @@ fn heads(fleet: &Fleet) -> Vec<Line> {
         all.extend(signs[1..].iter().map(|sign| with(sign, much)));
     }
     all.sort_by_key(|line| Reverse(length(line)));
-    all
+    let short = &signs[signs.len() - 1];
+    let counted = [(&signs[0], 3), (short, 2), (short, 1)].into_iter();
+    let counted = counted.filter_map(|(sign, much)| Some(with(&with_models(fleet, sign)?, much)));
+    counted.chain(all).collect()
+}
+
+/// `sign` with the number of the loaded models. None if an alert is more important, or if no machine has a model server.
+/// It always takes the room of "100+ models", also if nobody knows the number, so that nothing behind it comes or goes
+/// when a server loads or forgets a model.
+fn with_models(fleet: &Fleet, sign: &Line) -> Option<Line> {
+    const ROOM: usize = 11;
+    let loaded = fleet.loaded.as_ref().filter(|_| fleet.alerts.is_empty())?;
+    let mut sign = sign.clone();
+    if loaded.is_empty() {
+        sign.last_mut()?.spare = ROOM + 2;
+        return Some(sign);
+    }
+    let text = models::count(loaded);
+    let mut number = match &**loaded {
+        "no" => vec![quiet(&*text)],
+        _ => vec![bold(loaded.clone()), quiet(&text[loaded.len()..])],
+    };
+    number[0].spare = ROOM.saturating_sub(text.len());
+    Some(join([sign, number], &gap()))
 }
 
 /// An alert, or who is away, or how many are online. The same from long to short.
@@ -611,12 +635,20 @@ fn of_fleet(fleet: &Fleet, room: usize) -> Line {
         (1, 0, 2),
         (1, 0, 1),
     ];
+    // The number of the models leaves before a machine, and after the bars, the CPU and the cost.
+    let sign = with_models(fleet, &signs[signs.len().min(2) - 1]);
+    let counted = sign.into_iter().flat_map(|sign| {
+        forms.map(|(much, cells, sum)| {
+            let end = [list(fleet, much, cells), sums(&fleet.sums, sum)];
+            join([sign.clone()].into_iter().chain(end), &edge())
+        })
+    });
     let lines = forms.into_iter().flat_map(|(much, cells, sum)| {
         let end = [list(fleet, much, cells), sums(&fleet.sums, sum)];
         let with = move |sign: &Line| join([sign.clone()].into_iter().chain(end.clone()), &edge());
         signs.iter().take(2).map(with).collect::<Vec<_>>()
     });
-    first(lines.chain(heads(fleet)), room)
+    first(counted.chain(lines).chain(heads(fleet)), room)
 }
 
 #[cfg(test)]
@@ -736,9 +768,11 @@ mod tests {
             json!({"value": value, "unit": unit, "status": status, "sources": [], "machines": 1})
         };
         let alert = |(kind, place): &(&str, usize)| json!({"kind": kind, "device": devices[*place]["id"], "since_ms": null});
+        let count = |state: &str| devices.iter().filter(|one| one["state"] == state).count();
         let all = json!({
             "now_ms": 1_800_000_000_600_u64, "hub_version": "0.1.0", "price": {"cents_per_kwh": 25.0, "from": "2026-01-01"},
-            "machines": {"online": 0, "stale": 0, "offline": 0, "paused": 0},
+            "machines": {"online": count("online"), "stale": count("stale"), "offline": count("offline"),
+                "paused": count("paused")},
             "totals": {
                 "power": if watts > 0.0 { total(watts, "watts") } else { json!(null) },
                 "energy_today": total(3_110.0, "watt_hours"), "cpu_cores": null, "apple_gpu_cores": null,
@@ -767,6 +801,104 @@ mod tests {
         lines.iter().map(plain).collect()
     }
 
+    /// Each machine has a server, and `machines` of them say that together they have so many models.
+    fn serving(mut all: Devices, models: &Json, machines: usize) -> Devices {
+        let sum = json!({"work": "unknown", "streams": null, "models": models, "on_disk": null,
+            "silent": 0, "silent_kinds": []});
+        let one =
+            json!({"kind": "ollama", "port": 11_434, "state": "up", "streams": null, "models": []});
+        let servers = json!({"status": "measured", "sum": sum, "list": [one]});
+        for device in &mut all.devices {
+            device.servers = serde_json::from_value(servers.clone()).unwrap();
+        }
+        let total = json!({"machines": machines, "sum": sum});
+        all.totals.servers = serde_json::from_value(total).unwrap();
+        all
+    }
+
+    #[test]
+    fn a_model_that_comes_or_goes_moves_nothing() {
+        let three = || fleet(&[studio(), desk(), laptop()], &[]);
+        for room in 12..=200 {
+            // Without the number all of them are the same line.
+            let rests = [
+                (json!(null), 3, ""),
+                (json!({"value": 0}), 3, "no models"),
+                // The third machine does not say it.
+                (json!({"value": 0}), 2, ""),
+                (json!({"value": 1}), 3, "1 model"),
+                (json!({"value": 9}), 3, "9 models"),
+                (json!({"value": 10}), 3, "10 models"),
+                (json!({"value": 3}), 2, "3+ models"),
+                (json!({"value": 32, "at_least": true}), 3, "32+ models"),
+                (json!({"value": 100}), 2, "100+ models"),
+            ]
+            .map(|(models, machines, number)| {
+                let all = serving(three(), &models, machines);
+                let line = said(&all, false, None, room).remove(0);
+                let has_number = !number.is_empty() && line.contains(number);
+                let end = if has_number {
+                    format!("  {number}")
+                } else {
+                    String::new()
+                };
+                line.replacen(&end, "", 1)
+            });
+            assert!(
+                rests.iter().all(|rest| *rest == rests[0]),
+                "{room}: {rests:#?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_number_of_the_models_says_what_it_leaves_out() {
+        let three = json!({"value": 3});
+        let line = |all: &Devices| said(all, false, None, 60).remove(0);
+        let off = |state: &str| fleet(&[studio(), desk(), away(laptop(), state)], &[]);
+        for state in ["offline", "paused"] {
+            assert!(line(&serving(off(state), &three, 2)).contains("  3 models"));
+        }
+        // The sum has nothing of this machine, and the screen still has its models.
+        assert!(line(&serving(off("stale"), &three, 2)).contains("  3+ models"));
+        assert!(!line(&serving(off("stale"), &json!({"value": 0}), 2)).contains("model"));
+        // An alert needs the room.
+        let alert = fleet(&[tight(studio()), desk()], &[("memory_pressure", 0)]);
+        assert_eq!(line(&serving(alert.clone(), &three, 2)), line(&alert));
+        // A port without a name is no server.
+        let mut port = serving(off("offline"), &json!(null), 2);
+        for servers in port.devices.iter_mut().flat_map(|one| &mut one.servers) {
+            servers.list[0].kind = "unknown".into();
+        }
+        assert_eq!(line(&port), line(&off("offline")));
+        let one = serving(fleet(&[studio(), desk()], &[]), &three, 2);
+        assert!(!said(&one, false, Some("Desk"), 60)[0].contains("model"));
+        let two = said(&one, true, None, 60);
+        assert!(two[0].contains("  3 models") && !two[1].contains("model"));
+        // " online" leaves before a sum.
+        let two = said(&one, true, None, 49).remove(0);
+        assert_eq!(two, "● 2 of 2  3 models  344 W  8.6 ¢/h, all est.");
+    }
+
+    /// More than "100+ models" need would push out something else. Only a number is bright.
+    #[test]
+    fn the_number_of_the_models_keeps_no_room_for_nothing() {
+        for (count, machines, bright) in [(100, 2, "100+"), (0, 3, "no")] {
+            let all = fleet(&[studio(), desk(), laptop()], &[]);
+            let all = serving(all, &json!({"value": count}), machines);
+            let first = |text: &str| {
+                let mut rooms = 12..100;
+                rooms.find(|room| said(&all, false, None, *room)[0].contains(text))
+            };
+            let without = first("3 of 3  358 W").unwrap();
+            let room = without + width("  100+ models");
+            assert_eq!(first(" model"), Some(room));
+            let line = lines(Ok(all.clone()), &Options::default(), room).remove(0);
+            let is_bright = line.iter().any(|part| part.is_bold && part.text == bright);
+            assert_eq!(is_bright, count > 0);
+        }
+    }
+
     #[test]
     fn three_machines_say_what_was_drawn() {
         let calm = fleet(&[studio(), desk(), laptop()], &[]);
@@ -781,6 +913,8 @@ mod tests {
             device
         });
         let few = fleet(&few, &[]);
+        let loaded = |models, machines| serving(calm.clone(), &json!({"value": models}), machines);
+        let (one, some, none) = (loaded(1, 3), loaded(3, 2), loaded(0, 3));
         let mut text = DRAWN.lines().next().unwrap().to_string() + "\n";
         for (title, all, has_two, machine) in [
             ("All is well", &calm, false, None),
@@ -810,6 +944,9 @@ mod tests {
                 Some("Studio"),
             ),
             ("One machine is offline, two lines", &off, true, None),
+            ("One model on one machine", &one, false, None),
+            ("Not each machine says it", &some, false, None),
+            ("No model is loaded", &none, false, None),
         ] {
             text += &format!("\n# {title}\n");
             let rooms = if has_two {
@@ -1042,6 +1179,7 @@ mod tests {
     fn with_states(states: &[&str]) -> String {
         head(DEVICES, |all| {
             all["alerts"] = json!([]);
+            all["totals"]["servers"] = json!(null);
             let devices = all["devices"].as_array_mut().unwrap();
             devices.truncate(states.len());
             for (device, state) in devices.iter_mut().zip(states) {
@@ -1058,7 +1196,12 @@ mod tests {
         // The frozen answer with the hard cases has no watts and no price.
         assert_eq!(head(HARD, |_| ()), " ▲ Rack does not answer ");
         let calm = |all: &mut Json| all["alerts"] = json!([]);
-        assert_eq!(head(HARD, calm), "○ 3 not online");
+        assert_eq!(head(HARD, calm), "○ 3 not online  1+ models");
+        // An older hub knows nothing about them.
+        let calm = |all: &mut Json| {
+            calm(all);
+            all["totals"]["servers"] = json!(null);
+        };
         for (away, expected) in [
             (0, "● 1 of 1 online"),
             (1, "◐ Studio waiting"),
@@ -1091,6 +1234,7 @@ mod tests {
         let with = |change: &dyn Fn(&mut Json)| {
             let line = head(DEVICES, |all| {
                 all["alerts"] = json!([]);
+                all["totals"]["servers"] = json!(null);
                 all["devices"].as_array_mut().unwrap().truncate(1);
                 change(all);
             });
@@ -1661,7 +1805,7 @@ mod tests {
             devices[0]["name"] = json!("\u{1b}[2JDesk\u{202e}\r\n");
             devices[0]["state"] = json!("\u{1b}]0;gone\u{7}");
         });
-        assert_eq!(text, "— [2JDesk ]0;gone");
+        assert_eq!(text, "— [2JDesk ]0;gone  1+ models");
         let alert = head(HARD, |all| {
             all["devices"][3]["name"] = json!("\u{1b}cRack");
             all["alerts"][0]["kind"] = json!("\u{1b}cnew");
