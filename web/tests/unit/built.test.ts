@@ -16,12 +16,13 @@ const [html, script, style, scheme] = ['page.html', 'page.js', 'page.css', 'sche
 
 // 60,000 was enough until the table of the programs came, with its details, tabs and keys: about 9,100 more. The choice
 // of the columns, the explanation and what a screen reader hears need another 3,000. The color themes need 3,500, and
-// only 1,000 of that are the colors of the eleven new ones. The rest is mostly the list to choose from.
+// only 1,000 of that are the colors of the eleven new ones. The rest is mostly the list to choose from. The model
+// servers on the cards, in the notes and in the details need 4,100.
 test('the page stays small', () => {
   const sizes = [html, script, style].map((file) => gzipSync(file, { level: 9 }).length);
   // The hub sends the last one as it is.
   const total = sizes.reduce((sum, size) => sum + size, scheme.length);
-  assert.ok(total <= 72_500, `${total} bytes after gzip`);
+  assert.ok(total <= 76_500, `${total} bytes after gzip`);
 });
 
 test('the script begins with the whole licenses of the packages in it', () => {

@@ -1,5 +1,5 @@
 import type { Page } from '@playwright/test';
-import { alert, attic, desk, extremes, fleet, laptop, list, studio } from './answers.ts';
+import { alert, attic, desk, extremes, fleet, laptop, list, ollama, serve, studio } from './answers.ts';
 import { expect, test } from './fake.ts';
 import { cardOf, cards, edges, misplaced, note, part, resize, seconds, show, showWithClock, small, style }
   from './look.ts';
@@ -159,7 +159,7 @@ test('the signs and the bar say what they do', async ({ page, hub }) => {
 });
 
 test('a card as wide as a large screen has a higher graph, and all cards are equally high', async ({ page, hub }) => {
-  await show(page, hub, three());
+  await show(page, hub, fleet(serve(studio(), ollama(['example-chat:8b'])), serve(desk(), ollama()), laptop()));
   for (const [width, height] of [[1360, 116], [900, 116], [814, 58]] as const) {
     await resize(page, width);
     await expect(signs(page)).toHaveCount(width < 1216 ? 2 : 3);
@@ -167,7 +167,7 @@ test('a card as wide as a large screen has a higher graph, and all cards are equ
     await expect.poll(() => columns(page)).toBe(1);
     expect((await cardOf(page, 'Studio').locator('.chart').boundingBox())!.height, `${width} px`).toBe(height);
     const heights = await cards(page).evaluateAll((all) => all.map((one) => one.getBoundingClientRect().height));
-    // Only Desk has a line for a second graphics card.
+    // Only Desk has a line for a second graphics card. One model needs no more room than none.
     expect(heights[1], `${width} px`).toBe(heights[0]! + 30);
     expect(heights[2], `${width} px`).toBe(heights[0]);
   }

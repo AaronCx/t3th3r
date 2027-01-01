@@ -165,7 +165,7 @@ test('what the explanation says', async ({ page, hub }) => {
     's', 'Sort programs by CPU, memory, name',
     'm', 'Programs of all machines, or of one',
     'c', 'Graphs of CPU and GPU, or of watts',
-    'h', 'Hide or show the names of programs',
+    'h', 'Hide or show the names of programs and models',
     '1 2 3', 'How many columns the cards have',
     't', 'Other colors for this page',
     '?', 'This explanation',
@@ -183,8 +183,9 @@ test('what the explanation says', async ({ page, hub }) => {
     'paused', 'Its agent is paused',
     'not known', 'The hub does not answer',
     'alert', 'Something to look at. A frame in this color: an alert',
-    '23%pale', 'An old number: its machine or the hub is silent',
+    '23%pale', 'An old value: its machine, its server or the hub is silent',
     '—dash', 'No value, and never a 0',
+    '3+plus', 'At least so many. The rest is not known',
     'est.estimate', 'The real one can differ',
     'bar', 'Full part: this value. Dots: the rest',
     'gap', 'No reading for over 5 s',
@@ -196,18 +197,26 @@ test('what the explanation says', async ({ page, hub }) => {
     'Thermal state', 'How hot a Mac is, as macOS says it: normal, warm, hot or very hot.',
     'Memory pressure', 'How short of memory a Mac is, as macOS says it: normal, raised or high.',
     'W, kWh', 'Watts are what is used now, and kWh add up: 100 W for 10 hours are 1 kWh.',
+    'Model server', 'A program that runs AI models, such as Ollama.',
+    'Loaded, on disk', 'A loaded model is in the memory and can answer at once. On disk are all that are stored, '
+      + 'also the loaded ones.',
+    'Stream', 'One answer that a model writes right now.',
+    'Decode', 'How fast the models write, in tokens a second (tok/s). A token is a piece of a word.',
+    'Context', 'The most text that a model can take into account at once, in tokens. 32.8K are about 32,800.',
     'Alert', 'A desktop is silent, a Mac is hot or short of memory, or a model server that you added does not answer. '
       + 'It ends when that is over.',
   ]);
 });
 
-test('the explanation fits at every width, and needs no scrolling on a computer', async ({ page, hub }) => {
+test('the explanation fits at every width, and needs no scrolling in a high window', async ({ page, hub }) => {
   await show(page, hub, three());
   await total(page, 'power').scrollIntoViewIfNeeded();
   await page.keyboard.press('?');
   await isOpen(page);
   for (const width of WIDTHS) {
-    await resize(page, width);
+    // With the words about models it scrolls in a lower window. It needs 1,012 px in Chromium if it is 951 px wide, and
+    // one more line has room, because not every Mac breaks the lines at the same words.
+    await page.setViewportSize({ width, height: 1_050 });
     await expect(keys(page).getByText('How many columns the cards have')).toHaveCount(width < 814 ? 0 : 1);
     expect(await page.evaluate(misplaced), `${width} px`).toEqual([]);
     // Two frames beside each other only where both have the room for their lines.

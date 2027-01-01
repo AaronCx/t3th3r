@@ -11,7 +11,7 @@ export interface Settings {
   chart: Chart;
   /** The order of the programs. */
   sort: Sort;
-  /** Whether the names of the programs are hidden. */
+  /** Whether the names of the programs and models are hidden. */
   hide: boolean;
   /** The color theme. scheme.js reads it too. */
   scheme: string;

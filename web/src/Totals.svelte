@@ -33,11 +33,6 @@
       </span>
       <span class="p">{phone}</span>
     {/snippet}
-    {#if kind === 'streams'}
-      <!-- Nothing stands behind them yet. -->
-      <div class="st streams">{@render text()}</div>
-    {:else}
-      <Opener {kind} name={['st', kind, kind === 'alerts' && first && 'some']} disabled={!hasNews} children={text} />
-    {/if}
+    <Opener {kind} name={['st', kind, kind === 'alerts' && first && 'some']} disabled={!hasNews} children={text} />
   {/each}
 </section>

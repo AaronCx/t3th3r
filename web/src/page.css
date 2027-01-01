@@ -933,6 +933,7 @@ h2 i {
 .keys,
 .cmd,
 .raw,
+.chip,
 .panel {
   font-family: "SF Mono", ui-monospace, "Cascadia Mono", Menlo, Consolas, monospace;
 }
@@ -1152,32 +1153,106 @@ h2 i {
 }
 
 .n2 {
+  display: block;
   font-size: 17px;
   line-height: 27px;
 }
 
-/* Room for two lines, because a problem of the machine needs them. */
-.bottom {
-  display: flex;
-  align-items: center;
-  min-height: 37px;
-  margin-top: 4px;
-  color: var(--quiet);
-  font-size: 13px;
-  line-height: 18.5px;
+/* Also without a word below, so that nothing jumps when one comes. */
+.say .s {
+  min-height: 18px;
+  margin: 0;
 }
 
-.bottom.problem {
+/* An agent can send a number that is wider than its column. */
+.models .s {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* The models and their servers. The room of one line with names and one below it is always there, because a server
+ * loads and forgets a model by itself. A problem of the machine needs up to three lines. */
+.served {
+  display: flex;
+  flex-direction: column;
+  justify-content: start;
+  width: 100%;
+  min-height: 56px;
+  margin-top: 10px;
+  color: var(--quiet);
+  font-size: 13px;
+  line-height: 18px;
+}
+
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.chip {
+  display: flex;
+  gap: 7px;
+  align-items: center;
+  /* 43 px are the sign and the edges. Behind them only whole letters, so that no gap stands behind "…". Without the
+   * half pixel, WebKit finds no room for the last one. */
+  max-width: 100%;
+  max-width: min(100%, 43.5px + round(down, 100% - 43px, 1ch));
+  height: 28px;
+  border: 1px solid var(--code);
+  border-radius: 14px;
+  padding: 0 11px;
+  color: var(--soft);
+  white-space: pre;
+}
+
+.chip bdi,
+.server > * {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* The end is never cut, unless it is wider than the card. 19 px are the sign and its gap. */
+.chip bdi + bdi {
+  flex: none;
+  max-width: calc(100% - 19px);
+  margin-left: -7px;
+}
+
+.kind {
+  flex: none;
+  fill: none;
+  color: var(--link);
+}
+
+.server {
+  display: flex;
+  gap: 7px;
+  align-items: center;
+  white-space: nowrap;
+}
+
+/* If both have no room, the name gives way. 26 px are the sign and the spaces. */
+.server i {
+  flex: none;
+  max-width: calc(100% - 26px);
+  font-style: normal;
+}
+
+.served .problem {
   color: var(--text);
 }
 
 /* Another color for the text and no opacity, so that everybody can still read it. */
-.dim :is(.n, .n2, .s, .foot, .foot b, .more, .more b),
+.dim :is(.n, .n2, .s, .foot, .foot b, .more, .more b, .chip, .server i),
+.pale .models .n2,
+.chip.pale,
 .old .on {
   color: var(--quiet);
 }
 
-.dim :is(.picture, .icon, .bar, .chart),
+.dim :is(.picture, .icon, .bar, .chart, .kind),
 .unknown .chart,
 .old .sign {
   opacity: .45;
@@ -1230,10 +1305,6 @@ h2 i {
 
   .s {
     letter-spacing: -.01em;
-  }
-
-  .bottom {
-    margin-top: 5px;
   }
 }
 
@@ -1302,10 +1373,6 @@ h2 i {
 
   .more .bar {
     display: none;
-  }
-
-  .bottom {
-    min-height: 56px;
   }
 }
 
@@ -1464,7 +1531,9 @@ ul {
   max-width: 306px;
 }
 
-.note.old :is(.big, .big span, .row b) {
+.note.old :is(.big, .big span, .row b),
+.big.pale,
+.row.pale b {
   color: var(--quiet);
 }
 
@@ -1858,6 +1927,63 @@ p + .gauges {
   grid-column: 1 / -1;
 }
 
+/* A server, and below it its models. */
+h4,
+.panel .model {
+  display: flex;
+  gap: 2px 7px;
+  margin: 13px 0 4px;
+  color: var(--text);
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+
+h4 {
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+h3 + h4 {
+  margin-top: 0;
+}
+
+h4 i {
+  margin-left: auto;
+  color: var(--quiet);
+  font-size: 13px;
+  font-style: normal;
+  font-weight: 400;
+}
+
+.model bdi {
+  min-width: 0;
+}
+
+/* In the middle of the first line. */
+.model .kind {
+  margin-top: 4px;
+}
+
+/* The words of an agent or of a newer hub can be long. */
+.row > i,
+.served,
+:is(.note, .panel) p {
+  overflow-wrap: anywhere;
+}
+
+.gauges.room {
+  grid-template-columns: max-content minmax(0, 1fr) max-content;
+}
+
+/* A limit and no value of now, so it has no color. */
+.context {
+  --color: var(--text);
+}
+
+.context b {
+  font-weight: 400;
+}
+
 /* So that all bars have one length, and all watts stand below each other. */
 .gauge,
 .line {
@@ -1986,10 +2112,15 @@ p + .gauges {
   text-align: right;
 }
 
+/* Also a model whose own server is silent. */
+.details.old h4 ~ p,
+.model.pale,
+.model.pale + div b,
 .details.old :is(.value, .line, .reading) b {
   color: var(--quiet);
 }
 
+.model.pale + div .bar,
 :is(.details, .tr).old :is(.bar, .chart) {
   opacity: .45;
 }
@@ -2036,6 +2167,15 @@ p + .gauges {
 @container (max-width: 335px) {
   .gauges {
     grid-template-columns: 36px minmax(0, 1fr);
+  }
+
+  .gauges.room {
+    grid-template-columns: max-content minmax(0, 1fr);
+  }
+
+  /* A value without a bar stays beside its word. */
+  .gauge > :empty {
+    display: none;
   }
 
   .gauge .value {
@@ -2723,6 +2863,11 @@ label {
 
   .st.power {
     min-width: 110px;
+  }
+
+  /* The widest of its three texts. The other cells stand still when a model loads. */
+  .st.streams {
+    flex-basis: 130px;
   }
 
   .st.power .s span:only-child {

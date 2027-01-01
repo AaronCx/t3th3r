@@ -99,9 +99,9 @@ const CARDS = ['tile', 'alarm', 'panel', 'stripe'];
 const LEAST: [least: number, names: string[], grounds: string[]][] = [
   [4.5, ['text'], [...CARDS, 'page', 'foot', 'head']],
   [4.5, ['quiet'], [...CARDS, 'page', 'foot']],
-  [4.5, ['soft'], ['page', 'tile']],
+  [4.5, ['soft'], ['page', 'tile', 'alarm']],
   [4.5, ['alert'], ['page', 'tile', 'alarm', 'stripe']],
-  [4.5, ['link'], ['page', 'panel', 'stripe']],
+  [4.5, ['link'], ['page', 'tile', 'alarm', 'panel', 'stripe']],
   [4.5, ['where'], ['panel', 'stripe']],
   [4.5, ['key'], ['foot', 'panel']],
   [4.5, ['by'], ['head']],

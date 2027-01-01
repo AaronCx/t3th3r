@@ -25,6 +25,11 @@
     ['Thermal state', 'How hot a Mac is, as macOS says it: normal, warm, hot or very hot.'],
     ['Memory pressure', 'How short of memory a Mac is, as macOS says it: normal, raised or high.'],
     ['W, kWh', 'Watts are what is used now, and kWh add up: 100 W for 10 hours are 1 kWh.'],
+    ['Model server', 'A program that runs AI models, such as Ollama.'],
+    ['Loaded, on disk', 'A loaded model is in the memory and can answer at once. On disk are all that are stored, also the loaded ones.'],
+    ['Stream', 'One answer that a model writes right now.'],
+    ['Decode', 'How fast the models write, in tokens a second (tok/s). A token is a piece of a word.'],
+    ['Context', 'The most text that a model can take into account at once, in tokens. 32.8K are about 32,800.'],
     ['Alert', 'A desktop is silent, a Mac is hot or short of memory, or a model server that you added does not answer. It ends when that is over.'],
   ];
 </script>
@@ -47,8 +52,9 @@
       {#each STATES as [sign, word, about]}<dt><i><Sign name={sign} /></i>{word}</dt><dd>{about}</dd>{/each}
       <dt class="high"><i><Sign name="look" /></i>alert</dt>
       <dd>Something to look at. A frame in this color: an alert</dd>
-      <dt class="hid"><i>23%</i>pale</dt><dd>An old number: its machine or the hub is silent</dd>
+      <dt class="hid"><i>23%</i>pale</dt><dd>An old value: its machine, its server or the hub is silent</dd>
       <dt><i>—</i>dash</dt><dd>No value, and never a 0</dd>
+      <dt><i>3+</i>plus</dt><dd>At least so many. The rest is not known</dd>
       <dt><i>est.</i>estimate</dt><dd>The real one can differ</dd>
       <dt class="m cpu"><i><Bar percent={60} /></i>bar</dt><dd>Full part: this value. Dots: the rest</dd>
       <dt class="m cpu">

@@ -4,19 +4,29 @@
   import Field from './Field.svelte';
   import Graph from './Graph.svelte';
   import Icon from './Icon.svelte';
+  import Kind from './Kind.svelte';
   import type { Chart, Lines } from './lines.ts';
   import { DASH, joined } from './numbers.ts';
   import Opener from './Opener.svelte';
   import Picture from './Picture.svelte';
+  import { fit, type Served } from './servers.ts';
   import Sign from './Sign.svelte';
   import { list } from './words.ts';
 
   /** `isOld`: the hub has been silent for some seconds. `time` is the one of the graph. */
-  let { card, isOld, lines, chart, time }: {
-    card: Card; isOld: boolean; lines: Lines; chart: Chart; time: number;
+  let { card, served, isOld, lines, chart, time }: {
+    card: Card; served: Served; isOld: boolean; lines: Lines; chart: Chart; time: number;
   } = $props();
   const { id, name, picture, hardware, state, isAlert, isDimmed } = $derived(card);
-  const { isSilent, fields, foot, more, bottom } = $derived(card);
+  const { isSilent, fields, foot, more, problem } = $derived(card);
+  const { parts, text: none } = $derived(served);
+  const [names, further] = $derived(fit(served.names, 5));
+  const [rows, others] = $derived(fit(served.rows, 2));
+  /** What a screen reader says for the models and their servers. */
+  const said = $derived(list([
+    ...names.map(({ name }) => name.join('')), further ? `${further} more` : '',
+    ...rows.map(({ name, text }) => `${name} ${text}`.trim()), others ? `${others} more servers` : '', none,
+  ]));
   // On their own, so that the graph is drawn only once for each event and not with each new card.
   const { seen, hasGpu } = $derived(card);
 </script>
@@ -76,11 +86,30 @@
       <i>{#each more.rest as { value, unit }, index}{index > 0 ? ', ' : ''}<b>{value}</b>{` ${unit}`}{/each}</i>
     </Opener>
   {/if}
-  <!-- The answer of the hub has the loaded models already, but nobody has built this part yet. -->
-  <div class="ai">
-    {#each ['Active streams', 'Decode', 'Models loaded'] as label}
-      <div><div class="l">{label}</div><div class="n2">{DASH}</div></div>
+  <div class={['ai', served.names.some(({ isOld }) => isOld) && 'pale']}>
+    {#each parts as { kind, label, value, below } (kind)}
+      <Opener {kind} device={id} name={['say', kind]} tabindex={-1} label={spoken(label, { value, unit: '' }, below)}>
+        <span class="l">{label}</span><span class="n2">{value}</span><span class="s">{below}</span>
+      </Opener>
     {/each}
   </div>
-  <p class={['bottom', bottom.isProblem && 'problem']}>{bottom.text}</p>
+  <Opener
+    kind="models" device={id} name="served" tabindex={-1}
+    label={`${problem} Model servers: ${said || 'not known now'}`.trim()}
+  >
+    {#if names.length > 0}
+      <span class="chips">
+        {#each names as { kind, name: [start, end], isOld }, index (index)}
+          <span class={['chip', isOld && 'pale']}><Kind name={kind} /><bdi>{start}</bdi>{#if end}<bdi>{end}</bdi>{/if}</span>
+        {/each}
+        {#if further > 0}<span class="chip">{further} more</span>{/if}
+      </span>
+    {/if}
+    {#if problem}<span class="problem">{problem}</span>{/if}
+    {#each rows as { kind, name, text, isBright }, index (index)}
+      <span class="server"><Kind name={kind} /><bdi>{name}</bdi><i class={{ problem: isBright }}>{text}</i></span>
+    {/each}
+    {#if others > 0}<span>{others} more servers</span>{/if}
+    {#if none && !problem}<span>{none}</span>{/if}
+  </Opener>
 </article>

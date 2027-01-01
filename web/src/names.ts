@@ -1,6 +1,9 @@
 // The names of machines. The hub refuses only control characters, so a name can have invisible letters and
 // such that turn the text around.
 
+/** Instead of the name of a program or a model, if somebody does not want to show them. */
+export const HIDDEN = 'hidden';
+
 /** A name in two parts. Only `text` can be cut on the page. */
 export interface Name {
   text: string;

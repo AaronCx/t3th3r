@@ -1,13 +1,14 @@
 // What stands behind a value on the card of a machine: where it comes from, how old it is, and what it means. The
 // README and `crates/proto/src/v2/table.rs` say what each reading means. Nothing here is a guess.
 
-import type { About } from './about.ts';
+import { STREAMS, type About } from './about.ts';
 import { clock, exactly, old } from './age.ts';
 import type { components } from './api.d.ts';
 import { card, gpuNames, gpusOf, isCard, mainGpu, valueOf, type Card, type Field } from './card.ts';
 import { inWords, perHour } from './cost.ts';
 import { visible } from './names.ts';
 import { DASH, degrees, duration, joined, percent, rpm, used, watts, type Shown } from './numbers.ts';
+import { kindName, NOT_REPORTED, served, serversOf, type ServerDetails } from './servers.ts';
 import { from, heatWord, how, list, pressureLevel, problemWord, sourceWord } from './words.ts';
 
 type Schemas = components['schemas'];
@@ -17,11 +18,12 @@ type Metric = Schemas['Metric'];
 type Metrics = Record<string, Metric | undefined>;
 
 /** What opens a note on a card. */
-export type Place = Field['kind'] | 'fan' | 'up' | 'more' | 'state';
+export type Place = Field['kind'] | 'fan' | 'up' | 'more' | 'state' | 'streams' | 'decode' | 'models';
 
 const TITLES: Record<Place, string> = {
   cpu: 'CPU', gpu: 'GPU', heat: 'Heat', ram: 'RAM', vram: 'VRAM', swap: 'Swap', page_file: 'Page file', power: 'Power',
   fan: 'Fan', up: 'Uptime', more: 'Other GPU', state: 'State',
+  streams: 'Active streams', decode: 'Decode', models: 'Models loaded',
 };
 /** The end of "The system did not give …". */
 const WHAT: Partial<Record<Place, string>> = {
@@ -54,6 +56,10 @@ const HIGH: Record<string, string> = {
   memory_pressure: 'because macOS says that the pressure is high',
   thermal_state: 'because macOS says that the Mac is hot',
 };
+const DECODE = 'How fast the models write, in tokens a second (tok/s). A token is a piece of a word.';
+const MEMORY = 'Memory as the server reports it. A dash means that it does not say it.';
+/** Before the command that does it. */
+const LOST = 'Start it, or take the port off the list on that machine:';
 const GONE = 'The hub has been silent for more than a minute';
 const NO_WAY = 'The agent has no way to read this on this machine.';
 const NO_SENSORS = 'The agent does not know the heat sensors of this chip.';
@@ -67,6 +73,25 @@ const isUnfit = ({ problems }: Device): boolean => problems.includes('unsupporte
 /** Whether the agent has really asked for this and does so each second. */
 const isAsked = ({ source, reason = '' }: Metric): boolean =>
   HARMLESS.includes(reason) || sourceWord(source) !== source && !HELD.includes(source);
+
+/** Each loaded model with its server, and each server without one. `sum` is how many they are, and `since` says why
+ * these are old values, if they are. */
+function modelsOf(device: Device, servers: ServerDetails[], sum: string, since: string): Partial<About> {
+  const line = (text: string, value: string, ...about: string[]): About['rows'][number] =>
+    ({ name: { text, number: '' }, value, about: list(about), kind: 'ram' });
+  const rows = servers.flatMap(({ name: server, about, text, isOld, models }) => (models.length === 0
+    ? [line(server, '', about, text)]
+    : models.map(({ name, memory }) =>
+      ({ ...line(name, memory ? joined(memory) : DASH, server, about, text), isOld }))));
+  // No advice from an old value. "Start it" would also sound like the hub or the machine.
+  const lost = since ? undefined : device.servers?.list.find((one) => one.is_added && one.state === 'no_answer');
+  return {
+    rows,
+    // Only a number can be the last one.
+    texts: [servers.some(({ models }) => models.length > 0) ? MEMORY : '', sum === DASH ? '' : since, lost ? LOST : ''],
+    command: lost ? `t3th3r agent servers remove ${lost.port}` : '',
+  };
+}
 
 /** The parts of the watts as the machine sends them. The page never adds them up. */
 export function partsOf(device: Device): { label: string; metric: Metric }[] {
@@ -161,7 +186,7 @@ interface Reading extends Partial<Shown> {
 /** The note about one place on the card of a machine. Null if the card does not have it any more. `isOld`: the hub
  * has been silent for some seconds. */
 export function source(
-  place: Place, device: Device, all: Devices, now: number, isKnown: boolean, isOld = false,
+  place: Place, device: Device, all: Devices, now: number, isKnown: boolean, isOld: boolean, isHidden: boolean,
 ): About | null {
   const shown = card(device, all, now, isKnown);
   const field = shown.fields.find(({ kind }) => kind === place);
@@ -189,6 +214,16 @@ export function source(
     const own = isKnown ? [device.state, ...device.problems] : [];
     const code = visible(list([...own, size?.source ?? '']));
     return note({ below }, { texts: [then, sized], code });
+  }
+  const { parts, names, text: missing } = served(device, now, later, false, isHidden);
+  const part = parts.find(({ kind }) => kind === place);
+  if (part) {
+    const { value, below } = part;
+    const kinds = below === NOT_REPORTED && names.length > 0 ? device.servers!.sum.silent_kinds.map(kindName) : [];
+    const speed = kinds.length > 0 ? `${list(kinds)} report${kinds.length > 1 ? '' : 's'} no live speed.` : '';
+    return note({ value, unit: '', below: below || missing }, place === 'streams' ? { texts: [STREAMS] }
+      : place === 'decode' ? { texts: [DECODE, speed] }
+        : modelsOf(device, serversOf(device, now, later, isHidden), value, last(device, isOld)));
   }
   if (place === 'power') {
     return power(device, all, later, last(device, isOld), note);

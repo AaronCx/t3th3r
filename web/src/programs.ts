@@ -5,7 +5,7 @@ import type { components } from './api.d.ts';
 import { valueOf, type Card } from './card.ts';
 import type { Bar } from './details.ts';
 import type { Lines } from './lines.ts';
-import { visible, type Name } from './names.ts';
+import { HIDDEN, visible, type Name } from './names.ts';
 import { DASH, memory, partOf, percent, type Shown } from './numbers.ts';
 import { reasonWord } from './words.ts';
 
@@ -109,7 +109,6 @@ export const SIZES = [
   'Memory that programs share can count twice on a Mac, and on Windows it does not count.',
   'A model that a program only opens from its file fills the RAM and still counts little.',
 ];
-const HIDDEN = 'hidden';
 const SHOWN_AGAIN = 'Names are hidden in this browser. The h button shows them again.';
 const SILENT = 'No list while the hub does not answer.';
 

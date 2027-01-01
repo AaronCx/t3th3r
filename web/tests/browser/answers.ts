@@ -32,6 +32,54 @@ export const desk = (name = 'Desk', change?: (device: Device) => void) => machin
 export const laptop = (name = 'Laptop', change?: (device: Device) => void) => machine(2, name, change);
 export const attic = (name = 'Attic', change?: (device: Device) => void) => machine(3, name, change);
 
+export type Server = components['schemas']['Server'];
+type Sum = components['schemas']['ServerSum'];
+/** Ollama as the hub gives it. */
+export const ollama = (names: string[] = [], more: Partial<Server> = {}): Server => ({
+  kind: 'ollama', port: 11434, state: 'up', version: '0.41.0', age_ms: 3_200, on_disk: 7, streams: null,
+  models: names.map((name) => ({ name, memory_bytes: 6 * GB, context: 32_768 })), ...more,
+});
+/** A port on which nobody has said who it is. */
+export const port = (number = 8080): Server =>
+  ({ kind: 'unknown', port: number, state: 'no_answer', is_added: true, streams: null, models: null });
+
+/** What the hub adds up, by the rules of `sum` in `crates/hub/src/fleet/servers.rs`. */
+function add(...lists: Server[][]): Sum {
+  const known = lists.flat().filter(({ kind }) => kind !== 'unknown');
+  const count = (parts: (number | null | undefined)[]): Sum['models'] => {
+    const said = parts.filter((one) => one != null);
+    const [value, at_least] = [said.reduce((all, one) => all + one, 0), said.length < parts.length];
+    return said.length === 0 || (value === 0 && at_least) ? null : { value, at_least: at_least || undefined };
+  };
+  const silent = known.filter((one) => one.is_silent);
+  const models = count(known.map(({ models }) => models?.length));
+  // An agent sends no more of them for its machine.
+  if (lists.some((list) => list.flatMap(({ models }) => models ?? []).length === 32)) models!.at_least = true;
+  return {
+    work: 'unknown', streams: null, models,
+    on_disk: count(known.map(({ on_disk }) => on_disk)), silent: silent.length,
+    silent_kinds: [...new Set(silent.map(({ kind }) => kind))],
+  };
+}
+/** Gives a machine these servers. The hub leaves out what is false. */
+export function serve(device: Device, ...servers: Server[]): Device {
+  const list = servers.map((one) => ({
+    ...one, is_silent: (one.kind !== 'unknown' && one.models?.length !== 0) || undefined,
+    attention: ['no_answer', 'bad_answer'].includes(one.state) || undefined,
+  }));
+  device.servers = { status: 'measured', list, sum: add(list) };
+  return device;
+}
+/** The machines, and the sums of their servers. */
+export function served(...devices: Device[]): Devices {
+  const on = devices.filter(({ state }) => state === 'online');
+  const known = on.flatMap(({ servers }) => (servers?.status === 'measured' ? [servers.list] : []));
+  const of = (own: string) => devices.filter(({ state }) => state === own).length;
+  return sums(fleet(...devices), { servers: { machines: known.length, sum: add(...known) } }, {
+    machines: { online: on.length, stale: of('stale'), offline: of('offline'), paused: of('paused') },
+  });
+}
+
 type Program = [name: string, cpu_percent: number, gigabytes: number];
 /** Gives a machine a list, with the five largest by each number as an agent sends them. */
 export function list(device: Device, ...rows: Program[]): Device {

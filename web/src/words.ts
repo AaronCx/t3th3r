@@ -6,7 +6,7 @@ import { visible } from './names.ts';
 type Words = Record<string, string>;
 
 // Without `hasOwn`, "constructor" would be a word too.
-const say = (words: Words, word: string): string => (Object.hasOwn(words, word) ? words[word]! : word);
+export const say = (words: Words, word: string): string => (Object.hasOwn(words, word) ? words[word]! : word);
 
 /** Those that say something, in one line. */
 export const list = (parts: string[]): string => parts.filter(Boolean).join(', ');
@@ -175,7 +175,7 @@ export const SIGNS = {
   connecting: 'unknown', live: 'online', reconnecting: 'stale', unreachable: 'look', closed: 'paused',
 } as const;
 
-export const NOT_YET = 'Not there yet: needs your model servers';
+export const NOT_YET = 'Not there yet';
 export const SILENT = 'Laptops make no alert when they are silent, and a pause makes none.';
 export const WAITING = 'Waiting for the first readings of the hub.';
 export const UNREADABLE = 'This page does not fit the hub any more. Reload it.';

@@ -1951,18 +1951,12 @@ fn the_explanation_has_the_sentences_of_the_page() {
     let own = SIGNS.iter().map(|(_, _, text)| text);
     let own = own.chain(WORDS.iter().map(|(_, text)| text));
     let other: Vec<_> = own.filter(|text| !PAGE.contains(**text)).collect();
-    assert_eq!(other.len(), 11, "{other:?}");
+    assert_eq!(other.len(), 5, "{other:?}");
     let starts = [
-        "An old value: its machine",
-        "At least so many",
         "The memory of the computer, and",
         "In °C.",
         "Watts and their",
         "The largest, not all.",
-        "A program that runs AI",
-        "A loaded model is in",
-        "How fast the models",
-        "The most text that",
         "The page has more",
     ];
     for (text, start) in other.iter().zip(starts) {

@@ -26,7 +26,7 @@ function maybe(
 ): About | null {
   const all = read();
   change(all.devices[index]!);
-  return source(place, all.devices[index]!, all, NOW + later, isKnown, isOld);
+  return source(place, all.devices[index]!, all, NOW + later, isKnown, isOld, false);
 }
 function of(...[place, ...more]: Parameters<typeof maybe>): About {
   const found = maybe(place, ...more);
@@ -63,7 +63,7 @@ test('the watts of a PC with their parts', () => {
   // Without the watts of the cores and without a price there is nothing to say about them.
   const all = read();
   all.price = null;
-  const { texts } = source('power', all.devices[PC]!, all, NOW, true)!;
+  const { texts } = source('power', all.devices[PC]!, all, NOW, true, false, false)!;
   assert.equal(texts.length, 1);
   assert.doesNotMatch(texts.join(), /cores|cent/);
 });

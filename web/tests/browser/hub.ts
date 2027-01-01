@@ -39,6 +39,11 @@ const largest = (source: string, scope: string, ...rows: [string, number, number
     by_cpu: all, by_memory: [...all].sort((a, b) => b.memory_bytes - a.memory_bytes),
   };
 };
+/** Ollama gives its models in another order each time. */
+const OLLAMA = {
+  kind: 'ollama', port: 11434, state: 'up', version: '0.41.0', on_disk: 7, observed_at_unix_ms: TAKEN_MS - 4_000,
+  models: ['Example-Small:3b', 'example-chat:8b'].map((name) => ({ name, memory_bytes: 6 * 2 ** 30, context: 32_768 })),
+};
 const MACHINES = [
   {
     name: 'Desk',
@@ -54,6 +59,8 @@ const MACHINES = [
     snapshot: read('crates/proto/tests/fixtures/snapshot-v2-macos.json'),
     series: [watts('system_power', 'macos_smc', 'measured', 18.5)],
     programs: largest('macos_libproc', 'account', ['Example Browser', 6.25, 4], ['python3', 2, .5]),
+    // The agent of Desk is too old for this.
+    servers: { status: 'measured', list: [OLLAMA] },
   },
 ];
 
@@ -151,10 +158,10 @@ export class Hub {
   async #send() {
     this.#sent += 1;
     const seq = SLOTS * 10 + this.#sent;
-    for (const [index, { snapshot, series, programs }] of MACHINES.entries()) {
+    for (const [index, { snapshot, series, ...more }] of MACHINES.entries()) {
       const now = Date.now();
       const boot_ms = BOOT_MS + now - this.#begun;
-      const live = moved({ ...JSON.parse(snapshot), programs }, now - TAKEN_MS);
+      const live = moved({ ...JSON.parse(snapshot), ...more }, now - TAKEN_MS);
       // The minute before the test. The energy of today comes only from there.
       const buckets = this.#sent > 1 ? [] : Array.from({ length: SLOTS }, (_, slot) => {
         const first_seq = slot * 10 + 1;
