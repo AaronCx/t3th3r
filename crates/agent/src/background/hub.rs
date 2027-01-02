@@ -4,6 +4,7 @@ use super::files::{Files, Replacement, private_file};
 use super::log::Log;
 use super::token::Pairing;
 use super::{HUB, is_locked, own_files, start};
+use crate::view::words::count;
 use crate::{NativeCollector, net::own_tailscale};
 use std::convert::Infallible;
 use std::fs;
@@ -15,7 +16,8 @@ use t3th3r_hub::history::energy::Day;
 use t3th3r_hub::pairing::{self, Role};
 use t3th3r_hub::price;
 use t3th3r_hub::server::{self, Listen, StartError};
-use t3th3r_proto::v2::{Collector, unix_ms};
+use t3th3r_hub::usage;
+use t3th3r_proto::v2::{Collector, UsageSource, unix_ms};
 
 /// The port of a hub that gets no other one.
 const PORT: u16 = 7433;
@@ -228,6 +230,33 @@ pub fn set_price(dollars: &str, from: Option<&str>) -> Result<String, String> {
     }
     // The whole list, so that somebody sees a typing mistake at once.
     Ok(prices()? + "\nThe hub uses it within a minute. Every paired browser can read it.")
+}
+
+/// Deletes the days of a source, or only those of one machine.
+pub fn forget_usage(source: UsageSource, machine: Option<&str>) -> Result<String, String> {
+    let (mut db, _) = open(&own_files(HUB)?)?;
+    let days = usage::forget(&mut db, source, machine, unix_ms()).map_err(|_| NOT_WRITTEN)?;
+    let Some(days) = days else {
+        let mut problem = "No machine has this name.".to_string();
+        let known = pairing::names(&db, Role::Machine).map_err(|_| NOT_OPENED)?;
+        if !known.is_empty() {
+            problem += &format!("\nMachines: {}", known.join(", "));
+        }
+        return Err(problem);
+    };
+    let days = count(days as f64, "day");
+    Ok(match (source, machine) {
+        (UsageSource::Codex, _) => format!(
+            "The hub has forgotten {days} of Codex.\nIts next answer fills them again, also from another account."
+        ),
+        (UsageSource::ClaudeCode, machine) => {
+            let whose = machine.map_or("all machines".into(), |name| format!("\"{name}\""));
+            format!(
+                "The hub has forgotten {days} of Claude Code from {whose}.\n\
+                 What a machine still has comes back with its next report."
+            )
+        }
+    })
 }
 
 /// `current` is the date of the price that counts today.

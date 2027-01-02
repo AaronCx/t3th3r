@@ -25,7 +25,10 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::SeqCst};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle, sleep};
 use std::time::{Duration, Instant};
-use t3th3r_hub::database::{open, open_and_migrate};
+use t3th3r_hub::database::{Connection, open, open_and_migrate};
+use t3th3r_hub::history::energy::{Day, date_at};
+use t3th3r_proto::date::Date;
+use t3th3r_proto::v2::unix_ms;
 
 /// Six buckets of one run.
 const EXAMPLE: &str = include_str!("../../proto/tests/fixtures/ingest-v2.json");
@@ -292,6 +295,7 @@ fn a_command_before_the_first_start_fails_and_creates_nothing() {
             &["revoke", "A Mac"],
             &["price"],
             &["price", "0.20"],
+            &["usage", "forget", "codex"],
         ] {
             assert_eq!(home.say(words), failed(NOT_YET));
         }
@@ -327,6 +331,7 @@ fn a_database_that_is_not_usable_ends_every_command() {
     assert_eq!(home.say(&["pair", "--viewer"]), other);
     assert_eq!(home.say(&["revoke", "A Mac"]), other);
     assert_eq!(home.say(&["price"]), other);
+    assert_eq!(home.say(&["usage", "forget", "codex"]), other);
     assert_eq!(home.say(&["price", "0.20"]), other);
 
     fs::write(&file, "This is not a database. ".repeat(100)).unwrap();
@@ -1169,6 +1174,179 @@ fn a_price_is_set_beside_the_hub_and_is_in_no_log() {
     }
 }
 
+/// The hub goes on, and its next answer does not have them any more.
+#[test]
+fn somebody_forgets_the_tokens_of_a_machine_and_of_codex() {
+    let home = Home::new("forget");
+    let _hub = home.start("hub", LOCAL);
+    let port = home.port(1);
+    let (_, text, _) = home.say(&["pair", "--viewer"]);
+    let (_, viewer) = show(port, text.split(' ').nth(1).unwrap());
+    let days = || {
+        let (status, year) = ask(port, "GET /v1/usage/days", &viewer, "");
+        assert_eq!(status, 200);
+        let year: Value = serde_json::from_str(&year).unwrap();
+        let count = |source: &str| {
+            let days = year["days"].as_array().unwrap().iter();
+            days.filter(|day| day.get(source).is_some()).count()
+        };
+        (count("claude_code"), count("codex"))
+    };
+    let good = |text: &str| (0, format!("{text}\n"), String::new());
+    let forget = |rest: &[&str]| home.say(&[&["usage", "forget"], rest].concat());
+    let comes_back = "What a machine still has comes back with its next report.";
+    let none =
+        format!("The hub has forgotten 0 days of Claude Code from all machines.\n{comes_back}");
+    assert_eq!(forget(&["claude-code"]), good(&none));
+    let nobody = failed("No machine has this name.");
+    assert_eq!(forget(&["claude-code", "Desk"]), nobody);
+
+    let day = |days: u64| Date((unix_ms() / 86_400_000 - days) as i64).to_string();
+    let send = |token: &str, body: Value| {
+        assert_eq!(
+            ask(port, "POST /v1/ingest/usage", token, &body.to_string()).0,
+            200
+        );
+    };
+    for (number, name, ago) in [(1, "Desk", vec![5, 6]), (2, "Old laptop", vec![8])] {
+        let token = home.token(port, number, name);
+        let rows: Vec<_> = (ago.iter())
+            .map(|days| json!({"day": day(*days), "model": "example-model-1", "tokens": 778_899}))
+            .collect();
+        send(
+            &token,
+            json!({"version": 1, "source": "claude_code", "is_on": true,
+            "first": day(8), "days": rows}),
+        );
+        if number == 1 {
+            send(
+                &token,
+                json!({"version": 1, "source": "codex", "is_on": true, "total": 9,
+                "days": [{"day": day(5), "tokens": 9}]}),
+            );
+        }
+    }
+    assert_eq!(days(), (3, 1));
+
+    let unknown = "No machine has this name.\nMachines: Desk, Old laptop";
+    for name in ["desk", "-", "*"] {
+        assert_eq!(forget(&["claude-code", name]), failed(unknown));
+    }
+    assert_eq!(days(), (3, 1));
+    // Also one that is gone.
+    assert_eq!(home.say(&["revoke", "Old laptop"]).0, 0);
+    let one =
+        format!("The hub has forgotten 1 day of Claude Code from \"Old laptop\".\n{comes_back}");
+    assert_eq!(forget(&["claude-code", "Old laptop"]), good(&one));
+    assert_eq!(days(), (2, 1));
+    let codex = "The hub has forgotten 1 day of Codex.\n\
+                 Its next answer fills them again, also from another account.";
+    assert_eq!(forget(&["codex"]), good(codex));
+    assert_eq!(days(), (2, 0));
+    assert_eq!(
+        forget(&["claude-code"]),
+        good(&none.replace("0 days", "2 days"))
+    );
+    assert_eq!(days(), (0, 0));
+    let log = fs::read_to_string(home.log_file("hub")).unwrap();
+    for private in ["778899", "example-model-1", "Old laptop", &day(5)] {
+        assert!(!log.contains(private), "{private}");
+    }
+}
+
+/// The real way of a saved reading, with an invented name of a user in it.
+#[test]
+fn a_saved_reading_of_claude_code_goes_to_the_paired_hub() {
+    let home = Home::new("saved");
+    let calendar = Connection::open_in_memory().unwrap();
+    let midnight = Day::of(&calendar, unix_ms()).unwrap().from_ms;
+    // Noon of yesterday. So the clock of this computer plays no part.
+    let read_ms = midnight - 12 * 3_600_000;
+    let today = date_at(&calendar, read_ms).unwrap();
+    let ago = |days: i64| Date(today.0 - days).to_string();
+    let day = |days: i64, model: &str, tokens: u64| {
+        let parts = json!({"inputTokens": tokens, "outputTokens": 1, "cacheReadInputTokens": 0,
+            "cacheCreationInputTokens": 0});
+        json!({"date": ago(days), "usageByModel": {model: parts}})
+    };
+    let path = "/home/some-user/synthetic.gguf";
+    let days = [
+        day(20, "example-model-1", 5),
+        day(6, path, 778_899),
+        day(3, "example-model-1", 7),
+        day(0, "example-model-1", 9),
+    ];
+    let reading =
+        json!({"source": "claude_code", "read_ms": read_ms, "from": ago(29), "days": days});
+    let file = home.0.join("some reading.json");
+    fs::write(&file, reading.to_string()).unwrap();
+    let add = |file: &PathBuf, rest: &[&str]| {
+        let words = ["usage", "claude-code", "add", file.to_str().unwrap()];
+        said(&mut home.command_of("agent", &[&words, rest].concat()))
+    };
+    let week = ["--keep-days", "7"];
+    let not_paired = failed(
+        "This machine is not paired with a hub, or\nthe hub does not know its token any more.",
+    );
+    assert_eq!(add(&file, &week), not_paired);
+
+    let _hub = home.start("hub", LOCAL);
+    let port = home.port(1);
+    let code = home.code(port, true);
+    let pair = ["pair", &format!("http://127.0.0.1:{port}"), &code];
+    assert_eq!(said(&mut home.command_of("agent", &pair)).0, 0);
+    let rows = || -> Vec<String> {
+        let db = open(&home.data("hub.db")).unwrap();
+        let query = "SELECT day || ' ' || tokens || ' ' || model FROM token_days ORDER BY day";
+        let mut query = db.prepare(query).unwrap();
+        let rows = query.query_map([], |row| row.get(0)).unwrap();
+        rows.collect::<Result<_, _>>().unwrap()
+    };
+    // Without the number nobody knows which days are whole. A reading that left something out is never good.
+    let (exit, _, problem) = add(&file, &[]);
+    assert!(
+        exit == 1 && problem.starts_with("Nothing was taken."),
+        "{problem}"
+    );
+    let doubtful = home.0.join("some reading.json.doubtful");
+    fs::copy(&file, &doubtful).unwrap();
+    let (exit, _, problem) = add(&doubtful, &week);
+    assert!(
+        exit == 1 && problem.starts_with("Only a complete reading"),
+        "{problem}"
+    );
+    assert_eq!(rows(), [""; 0]);
+
+    let not_taken = format!(
+        "\n\nNot taken:\n- {} was not over yet.\n- 23 days at the beginning. Claude Code\n  \
+         keeps sessions for 7 days here, so some\n  of them can be gone.\n",
+        ago(0)
+    );
+    let good = |text: &str| (0, format!("{text}{not_taken}"), String::new());
+    assert_eq!(
+        add(&file, &week),
+        good("The hub took 6 days of Claude Code.")
+    );
+    let stored = [
+        format!("{} 778900 synthetic.gguf", ago(6)),
+        format!("{} 0 ", ago(5)),
+        format!("{} 0 ", ago(4)),
+        format!("{} 8 example-model-1", ago(3)),
+        format!("{} 0 ", ago(2)),
+        format!("{} 0 ", ago(1)),
+    ];
+    assert_eq!(rows(), stored);
+    let again = "The hub took 0 days of Claude Code.\nIt had 6 days already. They stay the same.";
+    assert_eq!(add(&file, &week), good(again));
+    assert_eq!(rows(), stored);
+    assert_eq!(home.log_of("hub")[2..], ["paired"]);
+    assert!(!home.log_file("agent").exists());
+
+    let db = open(&home.data("hub.db")).unwrap();
+    db.execute_batch("DELETE FROM credentials").unwrap();
+    assert_eq!(add(&file, &week), not_paired);
+}
+
 #[test]
 fn a_second_hub_waits_until_the_first_is_killed() {
     let home = Home::new("second");
@@ -1211,6 +1389,9 @@ fn wrong_words_give_only_the_usage() {
         &["price", "-0.2"],
         &["price", "0.20", typed],
         &["price", "0.20", "--from", "--synthetic-sensitive-input"],
+        &["usage", "forget", typed],
+        &["usage", "forget", "claude-code", typed, typed],
+        &["usage", "forget", "codex", typed],
     ] {
         let expected = (2, String::new(), usage.clone());
         assert_eq!(home.say_without_home(words), expected, "{words:?}");
@@ -1230,6 +1411,7 @@ fn a_hub_needs_the_full_path_of_a_home_folder() {
         &["revoke", "A Mac"],
         &["price"],
         &["price", "0.20"],
+        &["usage", "forget", "claude-code"],
     ] {
         let expected = failed("Could not find your home folder.");
         assert_eq!(home.say_without_home(words), expected, "{words:?}");

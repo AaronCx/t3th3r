@@ -1,4 +1,4 @@
-//! Gzip for the stream and for the files of the page.
+//! Gzip for the stream, for the files of the page and for a long answer.
 
 use axum::body::Bytes;
 use axum::http::header::{ACCEPT_ENCODING, CONTENT_ENCODING, HeaderMap, HeaderName};
@@ -57,7 +57,7 @@ impl Gzip {
 
 const MEMORY: &str = "memory takes everything";
 
-/// One text that never changes.
+/// One text alone.
 pub fn whole(text: &str) -> Bytes {
     let mut gzip = Gzip::new();
     gzip.write(text);

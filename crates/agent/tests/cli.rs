@@ -635,6 +635,8 @@ fn rejected_arguments_emit_only_usage() {
     assert!(help.stdout.starts_with(b"Usage: t3th3r agent"));
     let usage = std::str::from_utf8(&help.stdout).unwrap();
     assert!(!usage.contains("synthetic-sensitive-input"));
+    // Only for saved readings from before the agent reads by itself.
+    assert!(!usage.contains("agent usage"));
 
     let invalid: &[&[&str]] = &[
         &["agent", "--count", "0", "--json"],
@@ -677,6 +679,24 @@ fn rejected_arguments_emit_only_usage() {
         &["agent", "servers", "add", "1", "2"],
         &["agent", "servers", "remove"],
         &["agent", "servers", "remove", "65536"],
+        &["agent", "usage"],
+        &["agent", "usage", "claude-code", "add"],
+        &[
+            "agent",
+            "usage",
+            "codex",
+            "add",
+            "synthetic-sensitive-input",
+        ],
+        &[
+            "agent",
+            "usage",
+            "claude-code",
+            "add",
+            "synthetic-sensitive-input",
+            "--keep-days",
+            "0",
+        ],
         &["agent", "pair"],
         &["agent", "pair", "http://127.0.0.1:1"],
         &[
@@ -719,6 +739,7 @@ fn there_is_no_background_agent_and_no_hub_on_linux() {
         &["agent", "pair", "http://127.0.0.1:1", "WDJB-MJHT"],
         &["agent", "servers", "add", "1"],
         &["agent", "servers", "remove", "1"],
+        &["agent", "usage", "claude-code", "add", "synthetic.json"],
         &["hub", "run"],
         &["hub", "run", "--listen", "127.0.0.1:0"],
         &["hub", "install"],
@@ -727,6 +748,7 @@ fn there_is_no_background_agent_and_no_hub_on_linux() {
         &["hub", "revoke", "synthetic-sensitive-input"],
         &["hub", "price"],
         &["hub", "price", "0.20", "--from", "2026-01-31"],
+        &["hub", "usage", "forget", "codex"],
         &["status", "--line"],
     ];
     for command in commands {

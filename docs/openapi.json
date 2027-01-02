@@ -1151,6 +1151,245 @@
           "servers"
         ],
         "type": "object"
+      },
+      "Usage": {
+        "description": "The tokens of each day in the last 53 weeks.",
+        "properties": {
+          "days": {
+            "description": "Every day with a number of at least one source, the oldest first. **A day that is not here is not a 0:** nobody\nhas counted it.",
+            "items": {
+              "$ref": "#/components/schemas/UsageDay"
+            },
+            "type": "array"
+          },
+          "from": {
+            "description": "The first day of the 53 weeks. Each of them begins on a Sunday, and today is in the last one.",
+            "type": "string"
+          },
+          "is_exact": {
+            "description": "Whether nothing is missing from `from` until yesterday. Otherwise it is at least `tokens`. A source whose\n`state` is `none` or `does_not_count` is not missing.",
+            "type": "boolean"
+          },
+          "now_ms": {
+            "description": "The clock of the hub.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "sources": {
+            "description": "Always `claude_code`, `codex` and `own_models`, in this order.",
+            "items": {
+              "$ref": "#/components/schemas/UsageSource"
+            },
+            "type": "array"
+          },
+          "today": {
+            "description": "Today in the time zone of the hub computer. It is not over, so it is never in `days`.",
+            "type": "string"
+          },
+          "tokens": {
+            "description": "The sum of `days`. It is null if nobody has counted a day.",
+            "format": "int64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "now_ms",
+          "today",
+          "from",
+          "tokens",
+          "is_exact",
+          "sources",
+          "days"
+        ],
+        "type": "object"
+      },
+      "UsageDay": {
+        "description": "The tokens of one day, by the calendar of each source.",
+        "properties": {
+          "claude_code": {
+            "$ref": "#/components/schemas/UsageTokens",
+            "description": "It is absent if this source has no number for this day."
+          },
+          "codex": {
+            "$ref": "#/components/schemas/UsageTokens",
+            "description": "The same."
+          },
+          "day": {
+            "description": "Such as `2026-12-31`.",
+            "type": "string"
+          },
+          "level": {
+            "description": "The step of its color, from 0 for no tokens to 4. It is 4 times the share of the days with tokens that have at\nmost as many as this one, rounded up. It is absent if `tokens` is 0 and somebody is `missing`, because then\nnobody knows this day.",
+            "format": "int32",
+            "maximum": 4,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "missing": {
+            "description": "Who has no number for this day: everybody for whom the hub waits, and everybody else who has counted days and\nwas still there on this day. With one of them it is at least `tokens`. One is a source without any number, such\nas `codex`, or a machine of a source that has one, by its place in `machines`, such as `claude_code:1` for the\nsecond machine. It is absent if nobody is missing.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "tokens": {
+            "description": "The sum of its sources.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "day",
+          "tokens"
+        ],
+        "type": "object"
+      },
+      "UsageMachine": {
+        "description": "A machine that counts for a source.",
+        "properties": {
+          "device": {
+            "description": "The `id` of the machine, as in `/v1/devices`. That answer does not have a machine that is no longer paired.",
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "problem": {
+            "description": "Why its newest reading does not count. `files_unreadable`: there were sessions that it could not read.\n`keep_days_unknown`: nobody knows after how many days Claude Code deletes its sessions, so a day can have lost\nsome. It is absent if the reading counts, and if the hub no longer waits for the machine.",
+            "type": "string"
+          },
+          "read_ms": {
+            "description": "When the hub got its last good reading.",
+            "format": "int64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "since": {
+            "description": "The first day that this machine has counted. It is always null for `codex`, because those days belong to the\naccount.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "device",
+          "name",
+          "since",
+          "read_ms"
+        ],
+        "type": "object"
+      },
+      "UsageSource": {
+        "description": "Who counts tokens.",
+        "properties": {
+          "is_exact": {
+            "description": "Whether it has a whole number for every day from `from` until yesterday.",
+            "type": "boolean"
+          },
+          "machines": {
+            "description": "For `claude_code` every machine that has counted a day, also one that is no longer paired, and every machine\nfor which the hub waits. For `codex` only those for which it waits.\n\nThe hub waits for a machine on which somebody has switched this source on. It no longer waits after somebody\nhas switched it off or has revoked the machine, and if the machine has sent nothing at all for 30 days. Then\nthe machine is no longer missing on the days after its last word.",
+            "items": {
+              "$ref": "#/components/schemas/UsageMachine"
+            },
+            "type": "array"
+          },
+          "newest": {
+            "description": "The last one.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "since": {
+            "description": "The first day that it has counted. It can be earlier than `from`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "source": {
+            "description": "`claude_code`: each machine counts its own sessions. `codex`: OpenAI counts a whole account, and one machine\nasks for it. `own_models`: the model servers of the machines.",
+            "type": "string"
+          },
+          "state": {
+            "description": "`counts`: it has days here, or the hub waits for some. `none`: neither of them. `does_not_count`: the hub\ncannot count it yet. `other_account`: the last answer of Codex had less than half of the tokens of\nthe one before. So the hub keeps the days that it has and takes no new ones, until somebody runs\n`t3th3r hub usage forget codex`.",
+            "type": "string"
+          },
+          "tokens": {
+            "description": "The sum of its `days` here. It is null if it has none.",
+            "format": "int64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "source",
+          "state",
+          "since",
+          "newest",
+          "tokens",
+          "is_exact",
+          "machines"
+        ],
+        "type": "object"
+      },
+      "UsageTokens": {
+        "description": "What one source has counted on a day. The last four are the parts of `tokens`. They are absent if the source or one\nof its machines does not say them. Codex never does.",
+        "properties": {
+          "cache_new": {
+            "description": "Newly written to the cache.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "cached": {
+            "description": "Read again from the cache.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "in": {
+            "description": "New input.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "level": {
+            "description": "As in `UsageDay`, among the days of this source.",
+            "format": "int32",
+            "maximum": 4,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "out": {
+            "description": "Written by the model.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "tokens": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "tokens"
+        ],
+        "type": "object"
       }
     },
     "securitySchemes": {
@@ -1367,6 +1606,36 @@
           }
         },
         "summary": "All machines with their newest readings, again each second",
+        "tags": []
+      }
+    },
+    "/v1/usage/days": {
+      "get": {
+        "description": "For a picture with one square for each day, and one column for each week from Sunday to Saturday. The last column\nends today, so it can be shorter. It has all sources together, and each of them alone.\n\n- **A day without a number is not a 0.** It is not in `days`, or the source is not in its day.\n- **A number is exact only if nobody is `missing`.** Otherwise it is at least that much. This goes also for the\n  days before somebody has switched a source on: Codex can have a year at once, Claude Code only its last weeks.\n- **Days change only once a day,** so nobody has to ask more often than every few minutes.\n- With `Accept-Encoding: gzip` the answer is compressed. A full year then has about 20 KB instead of 80.",
+        "operationId": "usage_days",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Usage"
+                }
+              }
+            },
+            "description": "What is known about this time"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "No token, or it is not valid"
+          }
+        },
+        "summary": "The tokens of each day in the last 53 weeks",
         "tags": []
       }
     }

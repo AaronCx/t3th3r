@@ -4,6 +4,7 @@
 //! and accepts a word that it does not know. `null` means that there is no answer right now. A field
 //! that is not there means that this hub does not know the question.
 
+use crate::date::Date;
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::collections::BTreeMap;
@@ -606,4 +607,137 @@ pub struct Break {
     pub to_ms: u64,
     /// The whole length, also of the part before `from_ms`.
     pub ms: u64,
+}
+
+/// The tokens of each day in the last 53 weeks.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct Usage {
+    /// The clock of the hub.
+    pub now_ms: u64,
+    /// Today in the time zone of the hub computer. It is not over, so it is never in `days`.
+    #[schema(value_type = String)]
+    pub today: Date,
+    /// The first day of the 53 weeks. Each of them begins on a Sunday, and today is in the last one.
+    #[schema(value_type = String)]
+    pub from: Date,
+    /// The sum of `days`. It is null if nobody has counted a day.
+    #[schema(required = true)]
+    pub tokens: Option<u64>,
+    /// Whether nothing is missing from `from` until yesterday. Otherwise it is at least `tokens`. A source whose
+    /// `state` is `none` or `does_not_count` is not missing.
+    pub is_exact: bool,
+    /// Always `claude_code`, `codex` and `own_models`, in this order.
+    pub sources: Vec<UsageSource>,
+    /// Every day with a number of at least one source, the oldest first. **A day that is not here is not a 0:** nobody
+    /// has counted it.
+    pub days: Vec<UsageDay>,
+}
+
+/// Who counts tokens.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct UsageSource {
+    /// `claude_code`: each machine counts its own sessions. `codex`: OpenAI counts a whole account, and one machine
+    /// asks for it. `own_models`: the model servers of the machines.
+    pub source: Cow<'static, str>,
+    /// `counts`: it has days here, or the hub waits for some. `none`: neither of them. `does_not_count`: the hub
+    /// cannot count it yet. `other_account`: the last answer of Codex had less than half of the tokens of
+    /// the one before. So the hub keeps the days that it has and takes no new ones, until somebody runs
+    /// `t3th3r hub usage forget codex`.
+    pub state: Cow<'static, str>,
+    /// The first day that it has counted. It can be earlier than `from`.
+    #[schema(required = true, value_type = Option<String>)]
+    pub since: Option<Date>,
+    /// The last one.
+    #[schema(required = true, value_type = Option<String>)]
+    pub newest: Option<Date>,
+    /// The sum of its `days` here. It is null if it has none.
+    #[schema(required = true)]
+    pub tokens: Option<u64>,
+    /// Whether it has a whole number for every day from `from` until yesterday.
+    pub is_exact: bool,
+    /// For `claude_code` every machine that has counted a day, also one that is no longer paired, and every machine
+    /// for which the hub waits. For `codex` only those for which it waits.
+    ///
+    /// The hub waits for a machine on which somebody has switched this source on. It no longer waits after somebody
+    /// has switched it off or has revoked the machine, and if the machine has sent nothing at all for 30 days. Then
+    /// the machine is no longer missing on the days after its last word.
+    pub machines: Vec<UsageMachine>,
+}
+
+/// A machine that counts for a source.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct UsageMachine {
+    /// The `id` of the machine, as in `/v1/devices`. That answer does not have a machine that is no longer paired.
+    pub device: String,
+    pub name: String,
+    /// The first day that this machine has counted. It is always null for `codex`, because those days belong to the
+    /// account.
+    #[schema(required = true, value_type = Option<String>)]
+    pub since: Option<Date>,
+    /// When the hub got its last good reading.
+    #[schema(required = true)]
+    pub read_ms: Option<u64>,
+    /// Why its newest reading does not count. `files_unreadable`: there were sessions that it could not read.
+    /// `keep_days_unknown`: nobody knows after how many days Claude Code deletes its sessions, so a day can have lost
+    /// some. It is absent if the reading counts, and if the hub no longer waits for the machine.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub problem: Option<Cow<'static, str>>,
+}
+
+/// The tokens of one day, by the calendar of each source.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct UsageDay {
+    /// Such as `2026-12-31`.
+    #[schema(value_type = String)]
+    pub day: Date,
+    /// The sum of its sources.
+    pub tokens: u64,
+    /// The step of its color, from 0 for no tokens to 4. It is 4 times the share of the days with tokens that have at
+    /// most as many as this one, rounded up. It is absent if `tokens` is 0 and somebody is `missing`, because then
+    /// nobody knows this day.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false, maximum = 4)]
+    pub level: Option<u8>,
+    /// Who has no number for this day: everybody for whom the hub waits, and everybody else who has counted days and
+    /// was still there on this day. With one of them it is at least `tokens`. One is a source without any number, such
+    /// as `codex`, or a machine of a source that has one, by its place in `machines`, such as `claude_code:1` for the
+    /// second machine. It is absent if nobody is missing.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub missing: Vec<Cow<'static, str>>,
+    /// It is absent if this source has no number for this day.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub claude_code: Option<UsageTokens>,
+    /// The same.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub codex: Option<UsageTokens>,
+}
+
+/// What one source has counted on a day. The last four are the parts of `tokens`. They are absent if the source or one
+/// of its machines does not say them. Codex never does.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct UsageTokens {
+    pub tokens: u64,
+    /// As in `UsageDay`, among the days of this source.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false, maximum = 4)]
+    pub level: Option<u8>,
+    /// New input.
+    #[serde(rename = "in", skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub tokens_in: Option<u64>,
+    /// Read again from the cache.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub cached: Option<u64>,
+    /// Newly written to the cache.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub cache_new: Option<u64>,
+    /// Written by the model.
+    #[serde(rename = "out", skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub tokens_out: Option<u64>,
 }

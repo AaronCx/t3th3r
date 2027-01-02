@@ -126,6 +126,33 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/usage/days": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The tokens of each day in the last 53 weeks
+         * @description For a picture with one square for each day, and one column for each week from Sunday to Saturday. The last column
+         *     ends today, so it can be shorter. It has all sources together, and each of them alone.
+         *
+         *     - **A day without a number is not a 0.** It is not in `days`, or the source is not in its day.
+         *     - **A number is exact only if nobody is `missing`.** Otherwise it is at least that much. This goes also for the
+         *       days before somebody has switched a source on: Codex can have a year at once, Claude Code only its last weeks.
+         *     - **Days change only once a day,** so nobody has to ask more often than every few minutes.
+         *     - With `Accept-Encoding: gzip` the answer is compressed. A full year then has about 20 KB instead of 80.
+         */
+        get: operations["usage_days"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -683,6 +710,153 @@ export interface components {
             servers: components["schemas"]["ServerTotal"];
             vram: components["schemas"]["Total"] | null;
         };
+        /** @description The tokens of each day in the last 53 weeks. */
+        Usage: {
+            /**
+             * @description Every day with a number of at least one source, the oldest first. **A day that is not here is not a 0:** nobody
+             *     has counted it.
+             */
+            days: components["schemas"]["UsageDay"][];
+            /** @description The first day of the 53 weeks. Each of them begins on a Sunday, and today is in the last one. */
+            from: string;
+            /**
+             * @description Whether nothing is missing from `from` until yesterday. Otherwise it is at least `tokens`. A source whose
+             *     `state` is `none` or `does_not_count` is not missing.
+             */
+            is_exact: boolean;
+            /**
+             * Format: int64
+             * @description The clock of the hub.
+             */
+            now_ms: number;
+            /** @description Always `claude_code`, `codex` and `own_models`, in this order. */
+            sources: components["schemas"]["UsageSource"][];
+            /** @description Today in the time zone of the hub computer. It is not over, so it is never in `days`. */
+            today: string;
+            /**
+             * Format: int64
+             * @description The sum of `days`. It is null if nobody has counted a day.
+             */
+            tokens: number | null;
+        };
+        /** @description The tokens of one day, by the calendar of each source. */
+        UsageDay: {
+            /** @description It is absent if this source has no number for this day. */
+            claude_code?: components["schemas"]["UsageTokens"];
+            /** @description The same. */
+            codex?: components["schemas"]["UsageTokens"];
+            /** @description Such as `2026-12-31`. */
+            day: string;
+            /**
+             * Format: int32
+             * @description The step of its color, from 0 for no tokens to 4. It is 4 times the share of the days with tokens that have at
+             *     most as many as this one, rounded up. It is absent if `tokens` is 0 and somebody is `missing`, because then
+             *     nobody knows this day.
+             */
+            level?: number;
+            /**
+             * @description Who has no number for this day: everybody for whom the hub waits, and everybody else who has counted days and
+             *     was still there on this day. With one of them it is at least `tokens`. One is a source without any number, such
+             *     as `codex`, or a machine of a source that has one, by its place in `machines`, such as `claude_code:1` for the
+             *     second machine. It is absent if nobody is missing.
+             */
+            missing?: string[];
+            /**
+             * Format: int64
+             * @description The sum of its sources.
+             */
+            tokens: number;
+        };
+        /** @description A machine that counts for a source. */
+        UsageMachine: {
+            /** @description The `id` of the machine, as in `/v1/devices`. That answer does not have a machine that is no longer paired. */
+            device: string;
+            name: string;
+            /**
+             * @description Why its newest reading does not count. `files_unreadable`: there were sessions that it could not read.
+             *     `keep_days_unknown`: nobody knows after how many days Claude Code deletes its sessions, so a day can have lost
+             *     some. It is absent if the reading counts, and if the hub no longer waits for the machine.
+             */
+            problem?: string;
+            /**
+             * Format: int64
+             * @description When the hub got its last good reading.
+             */
+            read_ms: number | null;
+            /**
+             * @description The first day that this machine has counted. It is always null for `codex`, because those days belong to the
+             *     account.
+             */
+            since: string | null;
+        };
+        /** @description Who counts tokens. */
+        UsageSource: {
+            /** @description Whether it has a whole number for every day from `from` until yesterday. */
+            is_exact: boolean;
+            /**
+             * @description For `claude_code` every machine that has counted a day, also one that is no longer paired, and every machine
+             *     for which the hub waits. For `codex` only those for which it waits.
+             *
+             *     The hub waits for a machine on which somebody has switched this source on. It no longer waits after somebody
+             *     has switched it off or has revoked the machine, and if the machine has sent nothing at all for 30 days. Then
+             *     the machine is no longer missing on the days after its last word.
+             */
+            machines: components["schemas"]["UsageMachine"][];
+            /** @description The last one. */
+            newest: string | null;
+            /** @description The first day that it has counted. It can be earlier than `from`. */
+            since: string | null;
+            /**
+             * @description `claude_code`: each machine counts its own sessions. `codex`: OpenAI counts a whole account, and one machine
+             *     asks for it. `own_models`: the model servers of the machines.
+             */
+            source: string;
+            /**
+             * @description `counts`: it has days here, or the hub waits for some. `none`: neither of them. `does_not_count`: the hub
+             *     cannot count it yet. `other_account`: the last answer of Codex had less than half of the tokens of
+             *     the one before. So the hub keeps the days that it has and takes no new ones, until somebody runs
+             *     `t3th3r hub usage forget codex`.
+             */
+            state: string;
+            /**
+             * Format: int64
+             * @description The sum of its `days` here. It is null if it has none.
+             */
+            tokens: number | null;
+        };
+        /**
+         * @description What one source has counted on a day. The last four are the parts of `tokens`. They are absent if the source or one
+         *     of its machines does not say them. Codex never does.
+         */
+        UsageTokens: {
+            /**
+             * Format: int64
+             * @description Newly written to the cache.
+             */
+            cache_new?: number;
+            /**
+             * Format: int64
+             * @description Read again from the cache.
+             */
+            cached?: number;
+            /**
+             * Format: int64
+             * @description New input.
+             */
+            in?: number;
+            /**
+             * Format: int32
+             * @description As in `UsageDay`, among the days of this source.
+             */
+            level?: number;
+            /**
+             * Format: int64
+             * @description Written by the model.
+             */
+            out?: number;
+            /** Format: int64 */
+            tokens: number;
+        };
     };
     responses: never;
     parameters: never;
@@ -843,6 +1017,35 @@ export interface operations {
                 };
                 content: {
                     "text/event-stream": string;
+                };
+            };
+            /** @description No token, or it is not valid */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    usage_days: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description What is known about this time */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Usage"];
                 };
             };
             /** @description No token, or it is not valid */

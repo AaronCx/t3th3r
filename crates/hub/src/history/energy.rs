@@ -9,6 +9,7 @@ use crate::ingest::MAX_NUMBER;
 use rusqlite::{Connection, params};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use t3th3r_proto::api::{Price, Word};
+use t3th3r_proto::date::Date;
 
 const HOUR_MS: f64 = 3_600_000.0;
 /// No honest machine has as many rows in a day: one for each slot, and one more for each pause and each start
@@ -52,6 +53,14 @@ impl Day {
     pub fn has(&self, unix_ms: u64) -> bool {
         (self.from_ms..self.to_ms).contains(&unix_ms)
     }
+}
+
+/// The date of this moment in the time zone of this computer.
+pub fn date_at(db: &Connection, unix_ms: u64) -> rusqlite::Result<Date> {
+    tzset();
+    let query = "SELECT unixepoch(date(?1, 'unixepoch', 'localtime')) / 86400";
+    let second = (unix_ms / 1_000) as i64;
+    db.query_row(query, [second], |row| row.get(0)).map(Date)
 }
 
 /// What one machine has used.

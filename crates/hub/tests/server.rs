@@ -18,6 +18,7 @@ use t3th3r_hub::database::{self, open, open_and_migrate};
 use t3th3r_hub::pairing::{Role, names, new_code, new_viewer_code, revoke};
 use t3th3r_hub::server::{Listen, StartError, run, serve};
 use t3th3r_proto::api::History;
+use t3th3r_proto::date::Date;
 use t3th3r_proto::v2::unix_ms;
 use tokio::sync::oneshot;
 
@@ -28,6 +29,7 @@ const SECOND: &str = "fedcba98765432100000000000000000";
 const WRONG: &str = "BBBB-BBBB";
 const PAIR: &str = "POST /v1/pair\nHost: HOST\nContent-Type: application/json";
 const INGEST: &str = "POST /v1/ingest\nHost: HOST\nContent-Type: application/json";
+const USAGE: &str = "POST /v1/ingest/usage\nHost: HOST\nContent-Type: application/json";
 /// A browser sends this, as the page tells it.
 const PAIR_VIEWER: &str = "POST /t3th3r/v1/pair/viewer\nHost: HOST\nOrigin: http://HOST\n\
                            Content-Type: application/json";
@@ -897,6 +899,202 @@ fn the_answer_tells_what_was_wrong_with_the_buckets() {
     );
 }
 
+/// The report of a machine about its tokens, with the days given as JSON.
+fn usage(source: &str, rest: &str, days: &str) -> String {
+    format!(r#"{{"version":1,"source":"{source}","is_on":true,{rest}"days":[{days}]}}"#)
+}
+
+/// A day that is over everywhere.
+fn day_before(days: i64) -> String {
+    Date(unix_ms() as i64 / 86_400_000 - days).to_string()
+}
+
+/// The time of an answer with the days, and the rest of it. Midnight can come between two answers.
+fn without_now(answer: &[u8]) -> (u64, Value) {
+    let mut year: Value = serde_json::from_slice(answer).unwrap();
+    let parts = year.as_object_mut().unwrap();
+    let [now, _, _] = ["now_ms", "today", "from"].map(|name| parts.remove(name).unwrap());
+    (now.as_u64().unwrap(), year)
+}
+
+#[test]
+fn the_days_of_a_machine_go_in_with_its_token() {
+    let hub = Hub::start("usage");
+    let (first, second) = (hub.token(FIRST, "First"), hub.token(SECOND, "Second"));
+    let send =
+        |token: &str, body: &str| hub.ask(&format!("{USAGE}\n{}", bearer(token)), body.as_bytes());
+    let (day, before) = (day_before(5), day_before(6));
+    let row = |day: &str, tokens: u64| {
+        format!(r#"{{"day":"{day}","model":"example-model-1","tokens":{tokens}}}"#)
+    };
+    let rest = format!(r#""first":"{day}","#);
+    let days = [row(&day, 5), row(&before, 0), row("1970-01-01", 5)].join(",");
+    let body = usage("claude_code", &rest, &days);
+    let reply = send(&first, &body);
+    let expected = r#"{"stored":1,"known":0,"before_first":1,"rejected":1}"#;
+    assert_eq!((reply.status, &*reply.body), (200, expected));
+    let reply = send(&first, &body);
+    let expected = r#"{"stored":0,"known":1,"before_first":1,"rejected":1}"#;
+    assert_eq!((reply.status, &*reply.body), (200, expected));
+    let stored = "SELECT node || ' ' || source || ' ' || day || ' ' || tokens FROM token_days ORDER BY source";
+    assert_eq!(hub.rows(stored), [format!("1 claude_code {day} 5")]);
+
+    // Codex from one machine and for one account.
+    let codex = |total: u64| {
+        let day = format!(r#"{{"day":"{day}","tokens":7}}"#);
+        usage("codex", &format!(r#""total":{total},"#), &day)
+    };
+    assert_eq!(send(&second, &codex(100)).status, 200);
+    assert_eq!(send(&first, &codex(100)).error(), "409 other_machine");
+    assert_eq!(send(&second, &codex(49)).error(), "409 other_account");
+    assert_eq!(send(&second, &codex(100)).error(), "409 other_account");
+    let both = [format!("1 claude_code {day} 5"), format!("0 codex {day} 7")];
+    assert_eq!(hub.rows(stored), both);
+
+    let other = body.replace("\"version\":1", "\"version\":2");
+    assert_eq!(send(&first, &other).error(), "400 unsupported_version");
+    for broken in [
+        body.replace("\"days\"", "\"day\""),
+        body.replace("\"tokens\":5", "\"tokens\":-5"),
+    ] {
+        assert_eq!(send(&first, &broken).error(), "400 bad_request");
+    }
+    // The log has no day, no model and no number of tokens.
+    assert_eq!(
+        hub.lines()[2..],
+        [
+            "paired",
+            "paired",
+            "rejected usage_days=1",
+            "refused reason=other_machine count=1",
+            "refused reason=other_account count=1",
+            "refused reason=unsupported_version count=1",
+            "refused reason=bad_request count=1",
+        ]
+    );
+}
+
+#[test]
+fn only_a_machine_with_its_token_can_send_days() {
+    let hub = Hub::start("usage token");
+    let token = hub.token(FIRST, "First");
+    let viewer = hub.viewer("Browser");
+    let good = usage("claude_code", "", "");
+    let right = bearer(&token);
+    let own = bearer(&hub.own.1);
+    // The body is broken, but the token comes first.
+    for wrong in [
+        "X: y",
+        &bearer(WRONG),
+        &bearer(&viewer),
+        &cookie(&viewer),
+        &own,
+        &format!("{right}\n{right}"),
+    ] {
+        let reply = hub.ask(&format!("{USAGE}\n{wrong}"), b"{");
+        assert_eq!(reply.error(), "401 unauthorized", "{wrong}");
+    }
+    // The answer does not wait for the body, which never comes here.
+    let mut client = hub.connect();
+    let head = format!("{USAGE}\n{}\nContent-Length: 2097152", bearer(WRONG));
+    client.raw(&head).unwrap();
+    assert_eq!(client.reply().unwrap().error(), "401 unauthorized");
+
+    let head = format!("{USAGE}\n{right}");
+    let plain = head.replace("application/json", "text/plain");
+    assert_eq!(hub.ask(&plain, good.as_bytes()).error(), "415 not_json");
+    let foreign = format!("{head}\nOrigin: http://example.com");
+    assert_eq!(
+        hub.ask(&foreign, good.as_bytes()).error(),
+        "403 wrong_origin"
+    );
+    let get = head.replace("POST", "GET");
+    assert_eq!(hub.ask(&get, b"").error(), "405 wrong_method");
+    let page = head.replace("/v1", "/t3th3r/v1");
+    assert_eq!(hub.ask(&page, good.as_bytes()).error(), "404 not_found");
+
+    let mut long = good.clone().into_bytes();
+    long.resize(2 * 1024 * 1024 + 1, b' ');
+    assert_eq!(hub.ask(&head, &long).error(), "413 too_large");
+    long.pop();
+    assert_eq!(hub.ask(&head, &long).status, 200);
+
+    // A revoked token stops at once, also in the middle of a body.
+    let mut half = hub.connect();
+    half.raw(&format!("{head}\nContent-Length: {}", good.len()))
+        .unwrap();
+    half.stream.write_all(&good.as_bytes()[..9]).unwrap();
+    // The hub has looked at the token by then.
+    thread::sleep(Duration::from_millis(500));
+    hub.execute("DELETE FROM settings WHERE name GLOB 'usage *'");
+    assert_eq!(revoke(&hub.folder.db(), "First"), Ok(Some(Role::Machine)));
+    half.stream.write_all(&good.as_bytes()[9..]).unwrap();
+    assert_eq!(half.reply().unwrap().error(), "401 unauthorized");
+    assert_eq!(hub.ask(&head, good.as_bytes()).error(), "401 unauthorized");
+    assert_eq!(
+        hub.rows("SELECT count(*) FROM settings WHERE name GLOB 'usage *'"),
+        ["0"]
+    );
+}
+
+#[test]
+fn a_paired_browser_reads_the_tokens_of_each_day() {
+    let hub = Hub::start("usage days");
+    let (first, second) = (hub.token(FIRST, "First"), hub.token(SECOND, "Second"));
+    let viewer = hub.viewer("Browser");
+    let ways = [cookie(&viewer), bearer(&viewer), bearer(&hub.own.1)];
+    let read = || {
+        let all = BOTH.iter().flat_map(|path| {
+            let head = move |way| format!("GET {path}/usage/days\nHost: HOST\n{way}");
+            ways.iter().map(head)
+        });
+        let mut answers = all.map(|head| {
+            let reply = hub.ask(&head, b"");
+            assert_eq!(reply.status, 200, "{head}");
+            assert_eq!(reply.head[0], "content-type: application/json");
+            assert!(!reply.head.iter().any(|line| line.starts_with("set-cookie")));
+            let (now, year) = without_now(reply.body.as_bytes());
+            assert!(unix_ms().abs_diff(now) < 60_000);
+            year
+        });
+        let first = answers.next().unwrap();
+        assert!(answers.all(|answer| answer == first));
+        first
+    };
+    let empty = read();
+    assert_eq!(empty["tokens"], Value::Null);
+    assert_eq!(empty["days"], json!([]));
+    assert_eq!(empty["sources"].as_array().unwrap().len(), 3);
+
+    let [day, next] = [6, 5].map(day_before);
+    let send = |token: &str, report: String| {
+        let head = format!("{USAGE}\n{}", bearer(token));
+        assert_eq!(hub.ask(&head, report.as_bytes()).status, 200);
+    };
+    let row = |day: &str, tokens: u64| {
+        format!(r#"{{"day":"{day}","model":"example-model-1","tokens":{tokens}}}"#)
+    };
+    let first_day = format!(r#""first":"{day}","#);
+    let days = [row(&day, 5), row(&next, 0)].join(",");
+    send(&first, usage("claude_code", &first_day, &days));
+    send(&second, usage("claude_code", &first_day, &row(&day, 10)));
+    let year = read();
+    assert_eq!(
+        (&year["tokens"], &year["is_exact"]),
+        (&json!(15), &json!(false))
+    );
+    // Nobody has switched Codex on, so it is not missing.
+    assert_eq!(
+        year["days"],
+        json!([
+            {"day": day, "tokens": 15, "level": 4,
+                "claude_code": {"tokens": 15, "level": 4}},
+            {"day": next, "tokens": 0, "missing": ["claude_code:1"],
+                "claude_code": {"tokens": 0}},
+        ])
+    );
+}
+
 /// The snapshot and all buckets of the same request are more important than the list.
 #[test]
 fn a_bad_list_of_programs_costs_only_the_list() {
@@ -1211,6 +1409,7 @@ fn only_a_browser_that_is_paired_can_read() {
                 &past,
                 "/history",
                 "/history?device=unknown&metric=cpu_usage&range=5m",
+                "/usage/days",
             ];
             for rest in paths {
                 let head = format!("GET {path}{rest}\nHost: HOST\n{headers}");
@@ -1278,7 +1477,7 @@ fn the_token_of_the_hub_only_reads() {
     let one = format!("/devices/{FIRST}");
     let wrong = "0".repeat(64);
     for path in BOTH {
-        for rest in ["/devices", &one, &past] {
+        for rest in ["/devices", &one, &past, "/usage/days"] {
             let path = format!("{path}{rest}");
             for (headers, expected) in [
                 (bearer(own), 200),
@@ -1631,7 +1830,7 @@ fn a_page_of_another_program_cannot_pair_or_read() {
             ("Sec-Fetch-Site: cross-site".into(), 403),
             ("Origin: http://127.0.0.1:1".into(), 403),
         ] {
-            for rest in ["devices", "stream"] {
+            for rest in ["devices", "stream", "usage/days"] {
                 let head = format!("GET {path}/{rest}\nHost: HOST\n{headers}");
                 let reply = hub.ask(&format!("{head}\n{}", cookie(&token)), b"");
                 assert_eq!(reply.status, expected, "{rest} {headers}");
@@ -1977,6 +2176,42 @@ fn only_a_caller_that_takes_gzip_gets_the_page_with_it() {
             assert_eq!(ask("HEAD", &said), (head, vec![]));
         }
         assert_eq!(ask("HEAD", ""), (plain.0, vec![]));
+    }
+}
+
+/// A full year has about 80 KB, and the page asks for it over Tailscale too.
+#[test]
+fn only_a_caller_that_takes_gzip_gets_the_days_with_it() {
+    let hub = Hub::start("usage with gzip");
+    let token = hub.token(FIRST, "First");
+    let viewer = bearer(&hub.viewer("Browser"));
+    let days: Vec<_> = (2..360)
+        .map(|days| format!(r#"{{"day":"{}","tokens":{days}}}"#, day_before(days)))
+        .collect();
+    let body = usage("codex", "", &days.join(","));
+    let head = format!("{USAGE}\n{}", bearer(&token));
+    assert_eq!(hub.ask(&head, body.as_bytes()).status, 200);
+    for path in BOTH {
+        let ask = |said: &str| {
+            hub.bytes(&format!(
+                "GET {path}/usage/days\nHost: HOST\n{viewer}{said}"
+            ))
+        };
+        let (plain, text) = ask("\nAccept-Encoding: br");
+        let (head, body) = ask("\nAccept-Encoding: gzip, deflate");
+        let coding = "content-encoding: gzip".to_string();
+        assert!(head.contains(&coding) && !plain.contains(&coding));
+        assert!(head.contains(&"content-type: application/json".to_string()));
+        assert!(head.contains(&format!("content-length: {}", body.len())));
+        assert!(
+            body.len() < text.len() / 5,
+            "{} of {}",
+            body.len(),
+            text.len()
+        );
+        let (_, year) = without_now(&unzipped(&body));
+        assert_eq!(year["days"].as_array().unwrap().len(), 358);
+        assert!(year == without_now(&text).1);
     }
 }
 

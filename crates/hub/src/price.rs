@@ -171,6 +171,6 @@ mod tests {
 
         // A hub from before opens this file, and its row is still there.
         let version = db.pragma_query_value(None, "user_version", |row| row.get(0));
-        assert_eq!((version, port(&db)), (Ok(2), Ok(Some(1))));
+        assert_eq!((version, port(&db)), (Ok(3), Ok(Some(1))));
     }
 }

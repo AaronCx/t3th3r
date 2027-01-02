@@ -3,8 +3,10 @@
 #![cfg(unix)]
 
 use rusqlite::Connection;
-use t3th3r_hub::history::energy::Day;
-use t3th3r_hub::price;
+use t3th3r_hub::history::energy::{Day, date_at};
+use t3th3r_hub::{price, usage};
+use t3th3r_proto::date::Date;
+use t3th3r_proto::v2::UsageReport;
 
 /// 2025-01-01 00:00 UTC.
 const YEAR: i64 = 1_735_689_600;
@@ -17,9 +19,14 @@ fn on(day: i64, hour: i64, minute: i64) -> i64 {
 
 #[test]
 fn a_day_goes_from_midnight_to_midnight_in_every_time_zone() {
-    let db = Connection::open_in_memory().unwrap();
-    db.execute_batch(include_str!("../src/schema-1.sql"))
-        .unwrap();
+    let mut db = Connection::open_in_memory().unwrap();
+    for step in [
+        include_str!("../src/schema-1.sql"),
+        include_str!("../src/schema-2.sql"),
+        include_str!("../src/schema-3.sql"),
+    ] {
+        db.execute_batch(step).unwrap();
+    }
     // The number of a day in this year: 9 March is 68, 30 March 89, 25 April 115, 26 October 299,
     // 30 October 303 and 2 November 306.
     let zones = [
@@ -82,6 +89,37 @@ fn a_day_goes_from_midnight_to_midnight_in_every_time_zone() {
             assert_eq!(cents, expected, "{zone} {from}");
         }
         assert_eq!(price::all(&db).unwrap()[1].0, date, "{zone} {from}");
+
+        // The tokens of a day count from the next midnight on, here and in UTC. There is never a second row for them,
+        // and none goes away if it gets earlier again.
+        for ms in [from * 1_000, to * 1_000 - 1] {
+            assert_eq!(date_at(&db, ms as u64).unwrap().to_string(), date, "{zone}");
+        }
+        let answer = format!(
+            r#"{{"version":1,"source":"codex","is_on":true,"days":[{{"day":"{date}","tokens":5}}]}}"#
+        );
+        let answer = UsageReport::read(answer.as_bytes()).unwrap();
+        db.execute_batch("DELETE FROM token_days").unwrap();
+        let midnight_in_utc = (date.parse::<Date>().unwrap().0 + 1) * 24 * HOUR;
+        let over = to.max(midnight_in_utc) * 1_000;
+        for (ms, stored, rows) in [
+            (over - 1, 0, 0),
+            (over, 1, 1),
+            (over - 1, 0, 1),
+            (over, 1, 1),
+        ] {
+            let said = usage::store(&mut db, 1, ms as u64, &answer).unwrap();
+            assert_eq!(said.unwrap().stored, stored, "{zone} {ms}");
+            let count = "SELECT count(*) FROM token_days";
+            let count: i64 = db.query_row(count, [], |row| row.get(0)).unwrap();
+            assert_eq!(count, rows, "{zone} {ms}");
+        }
+        // It is in the year as soon as it is over, and only once.
+        for (ms, count) in [(to * 1_000 - 1, 0), (to * 1_000, 1)] {
+            let year = usage::year(&mut db, ms as u64).unwrap();
+            assert_eq!(year.days.len(), count, "{zone} {ms}");
+            assert_eq!(year.today.0 - year.from.0 - 364, (year.today.0 + 4) % 7);
+        }
     }
     unsafe { std::env::remove_var("TZ") };
 

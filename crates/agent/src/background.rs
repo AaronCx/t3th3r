@@ -16,6 +16,8 @@ pub mod ports;
 mod sender;
 mod timing;
 pub mod token;
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+pub mod usage;
 
 use crate::sampling::{self, Event};
 use asking::Asking;
