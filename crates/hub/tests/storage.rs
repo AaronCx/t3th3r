@@ -780,7 +780,7 @@ fn a_database_of_version_1_keeps_all_its_rows() {
     drop(old);
 
     hub.db = open_and_migrate(&file).unwrap();
-    assert_eq!(hub.rows("PRAGMA user_version"), ["2"]);
+    assert_eq!(hub.rows("PRAGMA user_version"), ["3"]);
     assert_eq!(all(&hub.db), before);
     let new = "SELECT facts IS NULL, may_sleep FROM nodes";
     assert_eq!(hub.rows(new), ["1 0", "1 0"]);
@@ -798,10 +798,75 @@ fn a_database_of_version_1_keeps_all_its_rows() {
     let schema = "SELECT type, name FROM sqlite_schema ORDER BY name";
     let columns = "SELECT m.name, c.* FROM sqlite_schema m, pragma_table_xinfo(m.name) c
                    WHERE m.type = 'table' ORDER BY m.name, c.cid";
-    let new = Hub::new("version 2");
+    let new = Hub::new("new version");
     for query in [schema, columns] {
         assert_eq!(hub.rows(query), new.rows(query));
     }
+}
+
+/// The next step adds a table and touches nothing else. There is no way back, so somebody tries it with a copy
+/// first.
+#[test]
+fn a_copy_of_version_2_gets_the_days_and_the_original_stays() {
+    let mut hub = Hub::new("version 2");
+    let (file, copy) = (hub.folder.join("old.db"), hub.folder.join("copy.db"));
+    let mut old = Connection::open(&file).unwrap();
+    for step in [
+        include_str!("../src/schema-1.sql"),
+        include_str!("../src/schema-2.sql"),
+    ] {
+        old.execute_batch(step).unwrap();
+    }
+    old.execute_batch(
+        "INSERT INTO settings VALUES ('port', '7433'), ('price 2026-01-01', '0.2');
+         INSERT INTO nodes VALUES (1, 'a', 'First', '{}', 1), (2, 'b', 'Second', NULL, 0);
+         INSERT INTO credentials VALUES (x'01', 'machine', 1, '127.0.0.1', NULL),
+           (x'02', 'viewer', NULL, '100.64.0.2', 'A phone');
+         INSERT INTO pair_codes VALUES (x'03', 'viewer', 5, 1, 'A tablet', 0);
+         PRAGMA user_version = 2;",
+    )
+    .unwrap();
+    store(&mut old, FIRST, ARRIVED, &example()).unwrap();
+    let tables = [
+        "settings",
+        "nodes",
+        "credentials",
+        "pair_codes",
+        "series",
+        "buckets",
+        "p10",
+        "p300",
+    ];
+    let all = |db: &Connection| tables.map(|table| rows(db, &format!("SELECT * FROM {table}")));
+    let before = all(&old);
+    assert!(before.iter().all(|rows| !rows.is_empty()));
+    let path = copy.to_str().unwrap();
+    old.execute("VACUUM INTO ?1", [path]).unwrap();
+
+    hub.db = open_and_migrate(&copy).unwrap();
+    assert_eq!(hub.rows("PRAGMA user_version"), ["3"]);
+    assert_eq!(all(&hub.db), before);
+    assert_eq!(rows(&old, "PRAGMA user_version"), ["2"]);
+    assert_eq!(all(&old), before);
+    let table = "SELECT count(*) FROM sqlite_schema WHERE name = 'token_days'";
+    assert_eq!(rows(&old, table), ["0"]);
+
+    // A day with 0 is not the same as a day that nobody counted.
+    hub.db
+        .execute_batch(
+            "INSERT INTO token_days(source, node, day, model, tokens, read_ms)
+             VALUES ('codex', 0, '2026-12-10', '', 0, 1), ('codex', 0, '2026-12-12', '', 5, 1);",
+        )
+        .unwrap();
+    let day = |day| {
+        hub.rows(&format!(
+            "SELECT tokens FROM token_days WHERE day = '2026-12-{day}'"
+        ))
+    };
+    assert_eq!([day(10), day(11), day(12)], [vec!["0"], vec![], vec!["5"]]);
+    let columns = "SELECT m.name, c.* FROM sqlite_schema m, pragma_table_xinfo(m.name) c
+                   WHERE m.type = 'table' ORDER BY m.name, c.cid";
+    assert_eq!(hub.rows(columns), Hub::new("new version 2").rows(columns));
 }
 
 #[test]
@@ -811,13 +876,13 @@ fn another_version_is_refused() {
     let version = |version: u32| {
         hub.db.pragma_update(None, "user_version", version).unwrap();
     };
-    assert_eq!(hub.rows("PRAGMA user_version"), ["2"]);
+    assert_eq!(hub.rows("PRAGMA user_version"), ["3"]);
     let before = hub.rows("SELECT * FROM sqlite_schema");
-    version(3);
+    version(4);
     assert!(matches!(open(&file), Err(OpenError::OtherVersion)));
     let newer = open_and_migrate(&file);
     assert!(matches!(newer, Err(OpenError::OtherVersion)));
-    assert_eq!(hub.rows("PRAGMA user_version"), ["3"]);
+    assert_eq!(hub.rows("PRAGMA user_version"), ["4"]);
     assert_eq!(hub.rows("SELECT * FROM sqlite_schema"), before);
 
     // Only the hub itself may create the tables.
@@ -827,7 +892,7 @@ fn another_version_is_refused() {
     assert_eq!(fs::metadata(&empty).unwrap().len(), 0);
 
     // A second start changes nothing.
-    version(2);
+    version(3);
     drop(open_and_migrate(&file).unwrap());
     assert_eq!(hub.rows("SELECT * FROM sqlite_schema"), before);
 }

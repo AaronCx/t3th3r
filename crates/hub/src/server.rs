@@ -1181,9 +1181,14 @@ mod tests {
 
     #[test]
     fn a_browser_that_is_revoked_while_it_waits_gets_no_history() {
-        Network::run(Duration::from_secs(3_600), |network| {
-            let id = "0".repeat(32);
-            let line = format!("GET /v1/history?device={id}&metric=cpu_usage&range=5m");
+        let id = "0".repeat(32);
+        let history = format!("GET /v1/history?device={id}&metric=cpu_usage&range=5m");
+        revoke_while_it_waits(history);
+        revoke_while_it_waits("GET /v1/usage/days".into());
+    }
+
+    fn revoke_while_it_waits(line: String) {
+        Network::run(Duration::from_secs(3_600), move |network| {
             let history = network.hub.history.clone();
             let another = network.runtime.block_on(history.lock_owned());
             let clients = [0, 1].map(|viewer| {

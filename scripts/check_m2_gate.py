@@ -46,7 +46,7 @@ import time
 
 
 # The versions of the tables in crates/hub that this script knows. What it reads is the same in all of them.
-SCHEMAS = 1, 2
+SCHEMAS = 1, 2, 3
 
 HOUR = 3_600_000
 MAX_STEP, MAX_WAKE_STEP = 5_000, 30_000
@@ -301,7 +301,7 @@ def copied(database):
                 raise Undecided("This is not the database of a hub, or the hub has not run yet.")
             if version not in SCHEMAS:
                 raise Undecided(f"The database has version {version}, and this script knows only the versions "
-                                f"{' and '.join(map(str, SCHEMAS))}. "
+                                f"{', '.join(map(str, SCHEMAS))}. "
                                 "Use the script that belongs to the hub.")
             yield db
 

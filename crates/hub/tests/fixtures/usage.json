@@ -1,0 +1,199 @@
+{
+  "now_ms": 1798718400000,
+  "today": "2026-12-31",
+  "from": "2025-12-28",
+  "tokens": 1461112310,
+  "is_exact": false,
+  "sources": [
+    {
+      "source": "claude_code",
+      "state": "counts",
+      "since": "2026-12-03",
+      "newest": "2026-12-30",
+      "tokens": 926112310,
+      "is_exact": false,
+      "machines": [
+        {
+          "device": "00000000000000000000000000000001",
+          "name": "Desk",
+          "since": "2026-12-03",
+          "read_ms": 1798686000000
+        },
+        {
+          "device": "00000000000000000000000000000003",
+          "name": "Laptop",
+          "since": "2026-12-05",
+          "read_ms": 1798689600000,
+          "problem": "files_unreadable"
+        }
+      ]
+    },
+    {
+      "source": "codex",
+      "state": "counts",
+      "since": "2025-12-20",
+      "newest": "2026-12-29",
+      "tokens": 535000000,
+      "is_exact": false,
+      "machines": [
+        {
+          "device": "00000000000000000000000000000002",
+          "name": "Studio",
+          "since": null,
+          "read_ms": 1798693200000
+        }
+      ]
+    },
+    {
+      "source": "own_models",
+      "state": "does_not_count",
+      "since": null,
+      "newest": null,
+      "tokens": null,
+      "is_exact": false,
+      "machines": []
+    }
+  ],
+  "days": [
+    {
+      "day": "2026-01-05",
+      "tokens": 25000000,
+      "level": 3,
+      "missing": [
+        "claude_code"
+      ],
+      "codex": {
+        "tokens": 25000000,
+        "level": 3
+      }
+    },
+    {
+      "day": "2026-03-03",
+      "tokens": 15000000,
+      "level": 2,
+      "missing": [
+        "claude_code"
+      ],
+      "codex": {
+        "tokens": 15000000,
+        "level": 2
+      }
+    },
+    {
+      "day": "2026-03-04",
+      "tokens": 15000000,
+      "level": 2,
+      "missing": [
+        "claude_code"
+      ],
+      "codex": {
+        "tokens": 15000000,
+        "level": 2
+      }
+    },
+    {
+      "day": "2026-12-03",
+      "tokens": 762091600,
+      "level": 4,
+      "missing": [
+        "claude_code:1"
+      ],
+      "claude_code": {
+        "tokens": 312091600,
+        "level": 3,
+        "in": 82000,
+        "cached": 300009000,
+        "cache_new": 10000500,
+        "out": 2000100
+      },
+      "codex": {
+        "tokens": 450000000,
+        "level": 4
+      }
+    },
+    {
+      "day": "2026-12-04",
+      "tokens": 0,
+      "missing": [
+        "claude_code:1",
+        "codex"
+      ],
+      "claude_code": {
+        "tokens": 0,
+        "in": 0,
+        "cached": 0,
+        "cache_new": 0,
+        "out": 0
+      }
+    },
+    {
+      "day": "2026-12-05",
+      "tokens": 614020700,
+      "level": 4,
+      "missing": [
+        "codex"
+      ],
+      "claude_code": {
+        "tokens": 614020700,
+        "level": 4,
+        "in": 1000700,
+        "cached": 580000000,
+        "cache_new": 29000000,
+        "out": 4020000
+      }
+    },
+    {
+      "day": "2026-12-06",
+      "tokens": 0,
+      "level": 0,
+      "claude_code": {
+        "tokens": 0,
+        "level": 0,
+        "in": 0,
+        "cached": 0,
+        "cache_new": 0,
+        "out": 0
+      },
+      "codex": {
+        "tokens": 0,
+        "level": 0
+      }
+    },
+    {
+      "day": "2026-12-29",
+      "tokens": 30000000,
+      "level": 3,
+      "missing": [
+        "claude_code:1"
+      ],
+      "claude_code": {
+        "tokens": 0,
+        "in": 0,
+        "cached": 0,
+        "cache_new": 0,
+        "out": 0
+      },
+      "codex": {
+        "tokens": 30000000,
+        "level": 4
+      }
+    },
+    {
+      "day": "2026-12-30",
+      "tokens": 10,
+      "level": 1,
+      "missing": [
+        "claude_code:1",
+        "codex"
+      ],
+      "claude_code": {
+        "tokens": 10,
+        "level": 2,
+        "in": 1,
+        "cached": 2,
+        "cache_new": 3,
+        "out": 4
+      }
+    }
+  ]
+}

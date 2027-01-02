@@ -21,6 +21,7 @@ mod programs;
 mod sampling;
 mod servers;
 mod table;
+mod usage;
 
 pub use ingest::{Agg, Bucket, Ingest, PairRequest, Paired, Problem, Status, Stored};
 pub use programs::{
@@ -29,6 +30,7 @@ pub use programs::{
 pub use sampling::{Clocks, Collected, Collector, Held, Moment, Previous, SampleWindow};
 pub use servers::{LoadedModel, MAX_MODELS, MAX_SERVERS, Server, Servers, clean_model};
 pub use table::{Entry, GpuMetrics, MAX_WHOLE, Metrics, Reading, WITHOUT_HISTORY, violations};
+pub use usage::{UsageDay, UsageProblem, UsageReport, UsageSource, UsageStored};
 
 pub const VERSION: u32 = 2;
 
@@ -482,12 +484,19 @@ pub fn read_short_object<'a, T: Deserialize<'a>>(json: &'a [u8]) -> Result<T, Re
 }
 
 fn read_number<'de, D: Deserializer<'de>, T: Deserialize<'de>>(json: D) -> Result<T, D::Error> {
-    let number = <&RawValue>::deserialize(json)?.get();
     // No u64 has more digits.
-    if number.len() > 20 {
-        return Err(D::Error::custom("too long for a number"));
+    read_short(json, 20)
+}
+
+fn read_short<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
+    json: D,
+    limit: usize,
+) -> Result<T, D::Error> {
+    let value = <&RawValue>::deserialize(json)?.get();
+    if value.len() > limit {
+        return Err(D::Error::custom("too long"));
     }
-    serde_json::from_str(number).map_err(D::Error::custom)
+    serde_json::from_str(value).map_err(D::Error::custom)
 }
 
 /// The field `status` of an object, as it stands in the JSON. An enum with a tag would keep all other fields in

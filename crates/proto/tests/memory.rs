@@ -2,7 +2,7 @@
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
-use t3th3r_proto::v2::{Ingest, ReadError};
+use t3th3r_proto::v2::{Ingest, ReadError, UsageReport};
 
 const EXAMPLE: &str = include_str!("fixtures/ingest-v2.json");
 
@@ -33,11 +33,16 @@ const BODY: usize = 2_000_000;
 /// The number of good buckets, all without a series, and of broken ones.
 type Read = Result<(usize, u64), ReadError>;
 
-fn check(what: &str, body: &str, expected: Read, limit: usize) {
+/// What this gives, and the most bytes that it had at once.
+fn measured<T>(read: impl FnOnce() -> T) -> (T, usize) {
     let before = NOW.load(SeqCst);
     PEAK.store(before, SeqCst);
-    let read = Ingest::read(body.as_bytes());
-    let used = PEAK.load(SeqCst) - before;
+    let read = read();
+    (read, PEAK.load(SeqCst) - before)
+}
+
+fn check(what: &str, body: &str, expected: Read, limit: usize) {
+    let (read, used) = measured(|| Ingest::read(body.as_bytes()));
     let read = read.map(|(ingest, broken)| {
         assert!(ingest.buckets.iter().all(|bucket| bucket.series.is_empty()));
         (ingest.buckets.len(), broken)
@@ -216,4 +221,34 @@ fn a_hostile_body_needs_little_memory() {
         Err(ReadError::Invalid),
         70 * deep.len(),
     );
+
+    hostile_days();
+}
+
+/// The same for the tokens of whole days.
+fn hostile_days() {
+    let example = r#"{"version":1,"source":"codex","is_on":true,"problem":null,"total":1,"first":null,
+        "days":[{"day":"2026-12-10","tokens":1}]}"#;
+    let check = |what: &str, body: &str, expected: Option<usize>, limit: usize| {
+        let (read, used) = measured(|| UsageReport::read(body.as_bytes()));
+        let read = read.ok().map(|report| report.days.len());
+        assert_eq!(read, expected, "{what}");
+        assert!(used < limit, "{used} bytes for {what}");
+    };
+    let with = |field: &str, value: &str| {
+        let changed = format!("\"{field}\":{value},\"old\":");
+        example.replacen(&format!("\"{field}\":"), &changed, 1)
+    };
+    check("the example", example, Some(1), LITTLE);
+    let text = format!("\"{}\"", "\u{7f}".repeat(BODY));
+    check("a text", &text, None, LITTLE);
+    for field in "version source is_on problem total first days day tokens".split(' ') {
+        check(field, &with(field, &text), None, LITTLE);
+    }
+    for item in ["0", "{}", r#"["2026-12-10","a",1,1,1,1,1]"#] {
+        check(item, &with("days", &list(item, BODY).0), None, LITTLE);
+    }
+    let (days, count) = list(r#"{"day":"2026-12-10","tokens":1}"#, BODY);
+    let count = Some(count as usize);
+    check("good days", &with("days", &days), count, 6 * BODY);
 }

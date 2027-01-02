@@ -1,9 +1,10 @@
 use std::ffi::OsString;
 use std::io::{self, Write};
 use std::net::SocketAddrV4;
+use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Instant;
-use t3th3r_proto::v2::{Collector, Servers, schema};
+use t3th3r_proto::v2::{Collector, Servers, UsageSource, schema};
 
 #[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
 mod background;
@@ -11,6 +12,8 @@ mod background;
 mod net;
 mod sampling;
 mod servers;
+#[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
+mod usage;
 #[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
 mod view;
 mod visit;
@@ -32,6 +35,8 @@ const USAGE: &str = "Usage: t3th3r agent --once --json [--programs] [--servers]
        t3th3r hub pair --viewer [NAME]
        t3th3r hub revoke NAME
        t3th3r hub price [DOLLARS [--from YYYY-MM-DD]]
+       t3th3r hub usage forget claude-code [NAME]
+       t3th3r hub usage forget codex
        t3th3r status --line [2] [--machine NAME] [--width N] [--tmux]
        t3th3r watch [--scheme NAME]
        t3th3r schema";
@@ -123,6 +128,20 @@ fn servers_command(words: &[OsString]) -> Option<ServersCommand> {
     }
 }
 
+/// What can follow `agent usage`: a file, and how many days Claude Code keeps its sessions. The help says nothing
+/// about it, because it is only for readings that somebody saved before the agent could read by itself.
+fn usage_command(words: &[OsString]) -> Option<(PathBuf, Option<u16>)> {
+    let days = |word: &OsString| digits(word.to_str()?).filter(|days| *days > 0);
+    match words {
+        [source, verb, file, rest @ ..] if source == "claude-code" && verb == "add" => match rest {
+            [] => Some((file.into(), None)),
+            [flag, word] if flag == "--keep-days" => Some((file.into(), Some(days(word)?))),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 /// What can follow `hub`.
 #[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
 #[derive(Debug, PartialEq)]
@@ -144,6 +163,11 @@ enum HubCommand {
         dollars: String,
         /// The date from which it counts, or none for today.
         from: Option<String>,
+    },
+    ForgetUsage {
+        source: UsageSource,
+        /// With the name of a machine, or none for all of them.
+        machine: Option<String>,
     },
 }
 
@@ -183,6 +207,16 @@ fn hub_command(words: &[OsString]) -> Option<HubCommand> {
             dollars: text(dollars)?,
             from: Some(text(date)?),
         }),
+        ("usage", [verb, source, rest @ ..]) if verb == "forget" => {
+            let (source, machine) = match (source.to_str()?, rest) {
+                ("claude-code", []) => (UsageSource::ClaudeCode, None),
+                ("claude-code", [name]) => (UsageSource::ClaudeCode, Some(name.to_str()?.into())),
+                // Its days belong to an account and to no machine.
+                ("codex", []) => (UsageSource::Codex, None),
+                _ => return None,
+            };
+            Some(HubCommand::ForgetUsage { source, machine })
+        }
         _ => None,
     }
 }
@@ -237,6 +271,9 @@ fn run_hub(command: HubCommand) -> ExitCode {
         HubCommand::Revoke(name) => hub::revoke(&name),
         HubCommand::ShowPrices => hub::prices(),
         HubCommand::SetPrice { dollars, from } => hub::set_price(&dollars, from.as_deref()),
+        HubCommand::ForgetUsage { source, machine } => {
+            hub::forget_usage(source, machine.as_deref())
+        }
     })
 }
 
@@ -421,6 +458,19 @@ fn main() -> ExitCode {
             }
             written
         }
+        [mode, command, words @ ..] if mode == "agent" && command == "usage" => {
+            let Some((file, keep_days)) = usage_command(words) else {
+                return usage_error();
+            };
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            return report(background::usage::add(&file, keep_days));
+            #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+            {
+                let _ = (file, keep_days);
+                eprintln!("{NOT_HERE}");
+                return ExitCode::from(2);
+            }
+        }
         [mode, options @ ..] if mode == "agent" => {
             let Some(SampleOptions {
                 count,
@@ -566,6 +616,48 @@ mod tests {
             &["remove", "-1"],
             &["remove", "add", "1"],
             &["Add", "1"],
+        ] {
+            assert_eq!(of(words), None, "{words:?}");
+        }
+    }
+
+    #[test]
+    fn a_saved_reading_has_a_file_and_a_number_of_days() {
+        let of = |words: &[&str]| {
+            let words: Vec<_> = words.iter().map(OsString::from).collect();
+            usage_command(&words)
+        };
+        let add = |rest: &[&str]| of(&[&["claude-code", "add", "a b.json"], rest].concat());
+        let file = PathBuf::from("a b.json");
+        // Without the number no day counts. It is never 30 by itself.
+        assert_eq!(add(&[]), Some((file.clone(), None)));
+        for (word, days) in [("1", 1), ("30", 30), ("365", 365)] {
+            assert_eq!(
+                add(&["--keep-days", word]),
+                Some((file.clone(), Some(days)))
+            );
+        }
+        for rest in [
+            &["--keep-days"][..],
+            &["--keep-days", "0"],
+            &["--keep-days", "-1"],
+            &["--keep-days", "+7"],
+            &["--keep-days", "7.5"],
+            &["--keep-days", "65536"],
+            &["--keep-days", "7", "7"],
+            &["--days", "7"],
+            &["7"],
+            &["other.json", "7"],
+        ] {
+            assert_eq!(add(rest), None, "{rest:?}");
+        }
+        for words in [
+            &[][..],
+            &["claude-code"],
+            &["claude-code", "add"],
+            &["claude-code", "again", "a.json"],
+            &["codex", "add", "a.json"],
+            &["add", "a.json"],
         ] {
             assert_eq!(of(words), None, "{words:?}");
         }
@@ -729,6 +821,23 @@ mod tests {
             let dollars = "0.20".into();
             assert_eq!(parse(words), Some(HubCommand::SetPrice { dollars, from }));
         }
+        let forget = |source, machine: Option<&str>| {
+            let machine = machine.map(String::from);
+            Some(HubCommand::ForgetUsage { source, machine })
+        };
+        assert_eq!(
+            parse("usage forget claude-code"),
+            forget(UsageSource::ClaudeCode, None)
+        );
+        let words = ["usage", "forget", "claude-code", "A Mac (2)"].map(OsString::from);
+        assert_eq!(
+            hub_command(&words),
+            forget(UsageSource::ClaudeCode, Some("A Mac (2)"))
+        );
+        assert_eq!(
+            parse("usage forget codex"),
+            forget(UsageSource::Codex, None)
+        );
         for invalid in [
             "",
             "synthetic",
@@ -762,6 +871,14 @@ mod tests {
             "price 0.20 --until 2026-01-31",
             "price 0.20 --from 2026-01-31 0.25",
             "price -0.2",
+            "usage",
+            "usage claude-code",
+            "usage forget",
+            "usage forget synthetic",
+            "usage forget claude_code",
+            "usage forget claude-code A Mac",
+            "usage forget codex synthetic",
+            "usage forget own-models",
         ] {
             assert_eq!(parse(invalid), None, "{invalid}");
         }

@@ -194,9 +194,9 @@ for (const [name, type] of Object.entries($defs)) {
   type.additionalProperties = false;
 }
 const answers = new Ajv2020({ strict: true, allowUnionTypes: true, formats });
-const [validDevices, validDevice, validHistory] = ["Devices", "OneDevice", "History"].map((name) =>
+const [validDevices, validDevice, validHistory, validUsage] = ["Devices", "OneDevice", "History", "Usage"].map((name) =>
   answers.compile({ $ref: `#/$defs/${name}`, $defs }));
-const [devices, hard, history] = ["devices", "devices-hard", "history"].map((name) =>
+const [devices, hard, history, usage] = ["devices", "devices-hard", "history", "usage"].map((name) =>
   JSON.parse(readFileSync(join(root, "crates", "hub", "tests", "fixtures", `${name}.json`), "utf8")));
 assert.ok(validDevices(devices), "devices.json does not conform to docs/openapi.json");
 assert.ok(validDevices(hard), "devices-hard.json does not conform to docs/openapi.json");
@@ -204,6 +204,7 @@ for (const device of devices.devices) {
   assert.ok(validDevice({ now_ms: devices.now_ms, device }), "one device does not conform to docs/openapi.json");
 }
 assert.ok(validHistory(history), "history.json does not conform to docs/openapi.json");
+assert.ok(validUsage(usage), "usage.json does not conform to docs/openapi.json");
 const mistakes = [
   ["a field that is not in the file", (d) => { d.devices[0].future = 1; }],
   ["a field of a reading that is not in the file", (d) => { d.devices[0].metrics.cpu_usage.future = 1; }],
@@ -257,9 +258,27 @@ const mistakesOfHistory = [
   ["a point with five numbers", (h) => { h.series[0].pieces[0][0] = [1, 2, 3, 4, 5]; }],
   ["a text in a point", (h) => { h.series[0].pieces[0][0][1] = "2"; }],
 ];
+const mistakesOfUsage = [
+  ["a field that is not in the file", (u) => { u.future = 1; }],
+  ["the name of a model", (u) => { u.days[3].claude_code.model = "example-model-1"; }],
+  ["a year without today", (u) => { delete u.today; }],
+  ["a year that does not say whether it is exact", (u) => { delete u.is_exact; }],
+  ["a source without a state", (u) => { delete u.sources[0].state; }],
+  ["a source that does not say when it began", (u) => { delete u.sources[2].since; }],
+  ["a machine without its last reading", (u) => { delete u.sources[0].machines[0].read_ms; }],
+  ["a problem as null", (u) => { u.sources[0].machines[0].problem = null; }],
+  ["a day without tokens", (u) => { delete u.days[0].tokens; }],
+  ["the tokens of a day as null", (u) => { u.days[0].tokens = null; }],
+  ["a source as null", (u) => { u.days[0].claude_code = null; }],
+  ["a step as null", (u) => { u.days[4].level = null; }],
+  ["a fifth step", (u) => { u.days[0].level = 5; }],
+  ["a part as null", (u) => { u.days[0].codex.cached = null; }],
+  ["a place as a number", (u) => { u.days[3].missing = [1]; }],
+];
 for (const [example, valid, controls] of [
   [devices, validDevices, mistakes],
   [history, validHistory, mistakesOfHistory],
+  [usage, validUsage, mistakesOfUsage],
 ]) {
   for (const [label, mutate] of controls) {
     const candidate = structuredClone(example);
@@ -267,7 +286,8 @@ for (const [example, valid, controls] of [
     assert.ok(!valid(candidate), `docs/openapi.json accepts ${label}`);
   }
 }
-process.stdout.write(`docs/openapi.json validated the 3 frozen answers of the hub and ${mistakes.length + mistakesOfHistory.length} negative controls.\n`);
+const controls = mistakes.length + mistakesOfHistory.length + mistakesOfUsage.length;
+process.stdout.write(`docs/openapi.json validated the 4 frozen answers of the hub and ${controls} negative controls.\n`);
 
 const { platform } = native;
 const { machine } = gateMetrics[platform];

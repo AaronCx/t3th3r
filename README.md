@@ -280,7 +280,7 @@ The exit code is 0 for a pass, 1 for a value outside its limit, and 2 if the scr
 
 ## The hub
 
-The hub is the same program in another role. It runs on one computer and keeps the history of all your machines in one database. [Its page](#the-page) shows the newest readings of all machines, their last 5 minutes and their sums in a paired browser. The browser can also read [their last 7 days](#read-the-history), but only as JSON. The interface between the agent and the hub is version 1 and can still change, so use the same build on all machines.
+The hub is the same program in another role. It runs on one computer and keeps the history of all your machines in one database. [Its page](#the-page) shows the newest readings of all machines, their last 5 minutes and their sums in a paired browser. The browser can also read [their last 7 days](#read-the-history) and [the tokens of each day](#read-the-tokens-of-each-day), but only as JSON. The interface between the agent and the hub is version 1 and can still change, so use the same build on all machines.
 
 | Command | What it does |
 | --- | --- |
@@ -293,11 +293,13 @@ The hub is the same program in another role. It runs on one computer and keeps t
 | `t3th3r hub revoke NAME` | The hub takes nothing more from the machine, or the browser can no longer read. The history of a machine stays. Put a name with spaces in quotation marks. |
 | `t3th3r hub price 0.20 [--from 2026-01-01]` | Sets your price of electricity in dollars, from this date on or from today on. See [What it costs](#what-it-costs). |
 | `t3th3r hub price` | Prints all prices and says which one counts today |
+| `t3th3r hub usage forget claude-code [NAME]` | Deletes [the days of Claude Code](#read-the-tokens-of-each-day) from one machine, or from all without a name. |
+| `t3th3r hub usage forget codex` | Deletes the days of Codex |
 | `t3th3r status --line` | Prints the state of all machines in one line, on the computer with the hub. See [In the terminal](#in-the-terminal), also for its options. |
 | `t3th3r watch [--scheme NAME]` | Shows all machines live in the terminal, only on a Mac so far and on the computer with the hub. `q` ends it. See [Watch live](#watch-live). |
 | `t3th3r hub uninstall` | Stops the hub and deletes its job and its program |
 
-`hub pair`, `hub revoke` and `hub price` also work while the hub is running.
+`hub pair`, `hub revoke`, `hub price` and `hub usage forget` also work while the hub is running.
 
 To see that the hub runs, open `http://127.0.0.1:7433` on the same computer. If this browser is not paired, the page says so. [After you pair it](#pair-a-browser), it shows [your machines](#the-page).
 
@@ -328,7 +330,7 @@ Both computers need this program. If they are not the same computer, both also n
 
 ### Pair a browser
 
-A paired browser can read the names, the hardware, the newest readings and the last 7 days of all your machines, [the names of the programs](#programs) that use the most there and [of the models](#model-servers-on-this-computer) that are loaded there, and your [price of electricity](#what-it-costs). Such names can tell something about you, so a machine can also send none [of its programs](#send-no-names-of-programs) or [of its models](#send-no-names-of-models). A paired browser cannot change anything.
+A paired browser can read the names, the hardware, the newest readings and the last 7 days of all your machines, [the names of the programs](#programs) that use the most there and [of the models](#model-servers-on-this-computer) that are loaded there, your [price of electricity](#what-it-costs), and [the tokens of each day](#read-the-tokens-of-each-day). Such names can tell something about you, so a machine can also send none [of its programs](#send-no-names-of-programs) or [of its models](#send-no-names-of-models). A paired browser cannot change anything.
 
 1. On the computer with the hub, run `t3th3r hub pair --viewer`. You can add a name, for example `t3th3r hub pair --viewer "My phone"`. The command prints a link for each address of the hub:
 
@@ -540,6 +542,22 @@ The same browser can read the past of one machine at `http://127.0.0.1:7433/t3th
 - **`power` is never a mix.** It has one `scope` for the whole answer, and only points at which every part of it had a value. If a graphics card came later, the line begins with the card. If a card with another PCI address took the place of one, there is no line until the old card is out of the range.
 - **After a time without the hub or the network** the agent sends the missing steps, and the next answer has them.
 
+#### Read the tokens of each day
+
+The hub can store how many tokens Claude Code has used on each day on each machine, and how many Codex has used in a whole account. **Nothing sends these days by itself yet, and [the page](#the-page) does not show them.** So the lists stay empty for now. A later view will show them as a year with one square for each day.
+
+The same browser reads them at `http://127.0.0.1:7433/t3th3r/v1/usage/days`. The answer has the last 53 weeks until yesterday. Each week begins on a Sunday.
+
+- **`days`** has each day with its `tokens`: all of them, and those of `claude_code` and `codex` alone. For Claude Code it also says how many were new input (`in`), read again from the cache (`cached`), newly written to it (`cache_new`) and written by the model (`out`).
+- **A day without a number is never a 0.** It is not in the list, or the source is not in its day.
+- **`missing`** says who has no number for a day: a source, or one of its machines by its place in `machines`. Then it is **at least** `tokens`. `is_exact` says whether nobody is missing in the whole time.
+- **`level`** is the step of the color, from 0 for no tokens to 4. The days with tokens are in four quarters, and equal days have the same step. So one huge day does not make all others pale.
+- **`sources`** says for each source whether it `counts`, since when, and on which machines. A machine on which Claude Code was switched on is missing on each day without a number. The hub stops waiting for it when somebody switches it off there or revokes the machine, or after 30 days in which the machine has sent nothing at all. Then it is no longer missing on the days after its last word. The days that it has sent stay.
+
+**These numbers can show when you worked, and every paired browser can read them.** The answer has no names of models, but the database has those that Claude Code used. The hub deletes each day after 400 days. To delete all days of a machine before that, also of one that you have revoked, run `t3th3r hub usage forget claude-code NAME`. A machine on which Claude Code is still switched on is then missing on these days until it sends them again. A copy of the database that you have made still has them. If Codex suddenly answers with less than half of all tokens, it is probably another account. Then its `state` is `other_account`, and the hub keeps the days that it has and takes no new ones until you run `t3th3r hub usage forget codex`.
+
+**If somebody else had the token of a machine,** the days from it can be false, and `t3th3r hub revoke` does not delete them. A day of Claude Code never changes, so the true one could not take its place. So after that also run `t3th3r hub usage forget claude-code NAME`, and `forget codex` if this machine has asked Codex. Days of Claude Code from more than 30 days ago do not come back.
+
 ### In the terminal
 
 On the computer with the hub, also over SSH, `t3th3r status --line` prints the state of all machines in one line, and [`t3th3r watch`](#watch-live) shows them live. Both need no code and change nothing on the hub.
@@ -663,7 +681,7 @@ tmux shows only the last line of a call, so `--line 2` does not help here. If si
 
 - **Each second:** the newest snapshot, with all the fields under [Read a snapshot](#read-a-snapshot), also [the names of programs](#programs) unless you [stop them](#send-no-names-of-programs), and the model servers unless you [stop those](#send-no-names-of-models). In a test on a Mac this was a little over 4 KB each time, with about 0.8 KB for the programs. An Ollama with two loaded models adds about 0.3 KB. So it is about 0.4 GB in a day. [In a pause](#pause) it is the last snapshot again and again, without the programs and the model servers.
 - **Of each model server that it [asks](#a-paired-agent-asks-by-itself) on its computer, so far only Ollama and LM Studio, also of one that another account runs:** the kind, the port, whether you added it, the version if it says it, whether it answers, how many models are on the disk, and when it last said which ones are loaded. **Of each loaded model:** its name, the most text that it can take, and its memory if the server says it reliably. No paths, prompts or answers, and no names of models that are only on the disk. With LM Link, LM Studio also lists models that run on linked computers. If a server stops answering, the names of its models go away after two minutes. Of a port that you added it also says that nobody answers there. All this is part of the snapshot of each second, and you can [see it yourself](#model-servers-in-a-snapshot).
-- **Every 10 seconds:** a step with the number, the sum, the lowest and the highest value of each reading, and when the samples were taken, how long the computer slept and how long the agent was paused. The hub stores these steps in its database. Of the snapshots it keeps the newest one and the values of the last 5 minutes, only in memory. The hardware in it also goes into the database, so that the hub still knows it after a restart: the model, the processor and the GPUs with their PCI addresses, the memory, the system version and the version of the agent. **Names of programs and models are never in the database, in the history or in a log.** The hub keeps only the newest list of programs and the newest one of model servers of each machine, in memory.
+- **Every 10 seconds:** a step with the number, the sum, the lowest and the highest value of each reading, and when the samples were taken, how long the computer slept and how long the agent was paused. The hub stores these steps in its database. Of the snapshots it keeps the newest one and the values of the last 5 minutes, only in memory. The hardware in it also goes into the database, so that the hub still knows it after a restart: the model, the processor and the GPUs with their PCI addresses, the memory, the system version and the version of the agent. **The lists of programs and of model servers are never in the database, in the history or in a log.** The hub keeps only the newest ones of each machine, in memory.
 - **Once, when you pair:** the code, the name of the computer and the random ID from `agent.node`.
 - **Where to:** only `127.0.0.1` or an address in your Tailscale network. Before it sends anything, the agent checks that this machine still has the Tailscale address with which it paired. So the token does not go into another network with the same addresses.
 
@@ -685,8 +703,8 @@ The hub listens on port 7433 of two addresses: `127.0.0.1`, and the address of t
 
 - **On the same computer** every program and every account can open the page. **Over Tailscale** every device can, if the rules of your network allow it. The page itself has no data.
 - **To store something, a machine needs a token, and so does a browser to read something.** Each gets one for a code from `hub pair`, a browser as a cookie. A machine cannot read with its token, and a browser cannot store anything. The token works only from the address that the device had when it paired. The database holds only the SHA-256 of a code or a token.
-- **A paired browser can read all machines,** also their last 7 days, the names of programs and loaded models, and your price of electricity.
-- **Every program of your account on the computer with the hub can read the same.** For [the terminal](#in-the-terminal) the hub writes a token into the file `hub.viewer`, a new one at each start. It works only on this computer and cannot change anything. Such a program could already read the database. Only the names of programs and models are new for it, because the database has none.
+- **A paired browser can read all machines,** also their last 7 days, the names of programs and loaded models, your price of electricity, and [the tokens of each day](#read-the-tokens-of-each-day).
+- **Every program of your account on the computer with the hub can read the same.** For [the terminal](#in-the-terminal) the hub writes a token into the file `hub.viewer`, a new one at each start. It works only on this computer and cannot change anything. Such a program could already read the database. Only the lists of programs and of model servers are new for it, because they are never in the database.
 - **Use only the address with numbers.** The hub refuses requests for a machine name or through `tailscale serve`. On the same computer `localhost:7433` works too.
 - **The hub has no encryption of its own.** Tailscale encrypts everything between two machines.
 - **An agent cannot check who answers on port 7433, and a browser cannot either.** While the hub is not running, another account on the same computer could take the port. It would get the tokens, the cookies, the newest readings and the names of programs and models, and it could make the agents drop the steps that still wait. So run the hub only on a computer whose accounts you trust.
@@ -695,7 +713,7 @@ The hub listens on port 7433 of two addresses: `127.0.0.1`, and the address of t
 - **Another website in your browser** cannot pair, store or read anything. The same is true for a page from another program on the same computer. The hub refuses most of their requests, and the browser does not give them the answers to the others. Such a page can open a link with a wrong code, but the hub gets a code only after you click `Pair this browser`.
 - The firewall of macOS or Windows can ask you whether other machines may reach the hub. This has not been tried yet.
 
-`hub run --listen IP:PORT` listens only on that address, and you can use it up to three times. It is meant for tests, because agents use only the two normal addresses. `hub pair` still prints those two. On another address nothing is encrypted, so others in that network can read what the machines send, also their tokens. They could also read the cookie of a browser, and with it everything that the hub knows about your machines now and in the last 7 days.
+`hub run --listen IP:PORT` listens only on that address, and you can use it up to three times. It is meant for tests, because agents use only the two normal addresses. `hub pair` still prints those two. On another address nothing is encrypted, so others in that network can read what the machines send, also their tokens. They could also read the cookie of a browser, and with it everything that the hub knows about your machines now and in the last 7 days, and the tokens of each day.
 
 ### Files of the hub
 
@@ -706,20 +724,21 @@ The hub listens on port 7433 of two addresses: `127.0.0.1`, and the address of t
 | Log | `~/Library/Logs/T3TH3R/hub.log` | `%LOCALAPPDATA%\T3TH3R\logs\hub.log` |
 | Job | `~/Library/LaunchAgents/t3th3r.hub.plist` | None |
 
-In the data folder, `hub.db`, `hub.db-wal` and `hub.db-shm` together are the database. The empty file `hub.lock` makes sure that only one hub uses it. **The database holds the names of your machines and of the paired browsers, the Tailscale addresses of both, the hardware and the readings of the machines, and your price of electricity, so keep it private.** It never holds the name of a program or a model. `hub.viewer` has the address of the hub and the token for [the terminal](#in-the-terminal), which counts until the hub ends. `hub.scheme` has the name of [the color theme in the terminal](#color-themes-in-the-terminal), after you have kept one. On a Mac only your account can open these files.
+In the data folder, `hub.db`, `hub.db-wal` and `hub.db-shm` together are the database. The empty file `hub.lock` makes sure that only one hub uses it. **The database holds the names of your machines and of the paired browsers, the Tailscale addresses of both, the hardware and the readings of the machines, your price of electricity, and [the tokens of each day](#read-the-tokens-of-each-day) with the names of the models that Claude Code used, so keep it private.** It never holds the lists of programs and of model servers. But if Claude Code has used a model on your own computer, the database has the name of that model too. `hub.viewer` has the address of the hub and the token for [the terminal](#in-the-terminal), which counts until the hub ends. `hub.scheme` has the name of [the color theme in the terminal](#color-themes-in-the-terminal), after you have kept one. On a Mac only your account can open these files.
 
-The log has the same size and times as [the log of the agent](#the-log). It holds when the hub started, its version and process number, its port, whether it found Tailscale, pairings, errors, and how many requests, buckets or series it refused and why. It holds no names, addresses, codes, tokens, readings or prices.
+The log has the same size and times as [the log of the agent](#the-log). It holds when the hub started, its version and process number, its port, whether it found Tailscale, pairings, errors, and how many requests, buckets, series or days of tokens it refused and why. It holds no names, addresses, codes, tokens, readings or prices, and no numbers of tokens.
 
 ### Limits of the hub
 
 - It keeps values for every 10 seconds for 7 days and values for every 5 minutes for 400 days. A machine can send what it measured in the last 7 days.
+- It keeps the tokens of each day for 400 days, with at most 40 models for each machine and day. A day of Claude Code never changes once it is stored, because Claude Code can delete old sessions, and then a later count is too low. A day of Codex follows each new answer.
 - One machine can store at most 150,000 steps of 10 seconds in 8 days, and at most 200 different series, such as the CPU usage or the power of one GPU. Normal use needs less than half of the steps and about 15 series. By calculation even a machine that sends false readings on purpose uses less than 4 GB, and it needs 400 days for that.
 - One device can have 16 open connections, and all devices together 64 for each address of the hub. If a device takes nothing of an answer for 30 seconds, it loses that connection. The system of the hub computer decides that. On a Mac a reader that took about 270 KB in 30 seconds lost its connection too.
 - One browser can have 4 open streams, and one device 8. One more ends the oldest. A reader that is too slow falls behind, and what it gets can be some minutes old. Then it loses its connection. A browser connects again by itself and has the newest state. A reader that stops for a while and then goes on gets the old states first, and after a longer stop it misses some. With gzip the network holds many more of them for it, in a test on a Mac about 23 minutes of three machines instead of 48 seconds. Until then it misses none and keeps its connection.
 - The newest state shows at most 32 GPUs of one machine, and it cuts names after 128 bytes and short words, such as the source of a reading, after 32.
-- An answer with the history has at most 32 series, 1,000 points for each of them and the newest 1,000 breaks. The requests of one browser for it wait for each other, so one browser cannot keep the database busy for the others or the agents.
+- An answer with the history has at most 32 series, 1,000 points for each of them and the newest 1,000 breaks. The requests of one browser for it and for the tokens of each day wait for each other, so one browser cannot keep the database busy for the others or the agents.
 - It starts when you sign in, not when the computer starts. While the computer sleeps, nobody can reach it.
-- **An older version of the program does not open the database of a newer one.** The first start of this version changes a database from before, and there is no way back. If you may want to go back, stop the hub first and copy `hub.db`, `hub.db-wal` and `hub.db-shm`.
+- **An older version of the program does not open the database of a newer one.** The first start of this version changes a database from before, and there is no way back. If you may want to go back, stop the hub first and copy `hub.db`, `hub.db-wal` and `hub.db-shm`. To go back, stop the hub, delete these three files, put all your copies in their place, and install the old program again. Never put `hub.db` alone beside a newer `hub.db-wal`, because that can break the database.
 - There is no background hub on Windows, and no hub on Linux yet.
 
 ### Check a run of 24 hours
@@ -1115,7 +1134,7 @@ On Windows, run `py -3.12 -B scripts/capture_m1_accuracy.py --gpu-temperature` s
 
 ## What’s next
 
-M1, the agent for one machine, is finished, and M2, a hub with one dashboard for several machines, has passed [its check of 24 hours](#check-a-run-of-24-hours). The agent can already run in the background. It prints snapshot format 2 and can send it to a hub. The types of that format are in `crates/proto`. What the agent asks model servers is in `crates/adapters`. The hub is in `crates/hub`. It can pair machines, store what they send, and give the newest readings, the programs that use the most, the model servers, alerts, the energy of today, the price of electricity and the history to a paired browser as JSON. Its page shows the newest readings of each machine, their last 5 minutes as a graph, the model servers with their loaded models, the sums with their cost, the alerts, the programs that use the most, and where each reading comes from and how old it is. A terminal shows the state [in one line](#in-the-terminal), also [in tmux and Claude Code](#in-tmux-and-claude-code), and [all machines live](#watch-live) with the same graphs and programs, and with the loaded models of each machine.
+M1, the agent for one machine, is finished, and M2, a hub with one dashboard for several machines, has passed [its check of 24 hours](#check-a-run-of-24-hours). The agent can already run in the background. It prints snapshot format 2 and can send it to a hub. The types of that format are in `crates/proto`. What the agent asks model servers is in `crates/adapters`. The hub is in `crates/hub`. It can pair machines, store what they send, and give the newest readings, the programs that use the most, the model servers, alerts, the energy of today, the price of electricity and the history to a paired browser as JSON. It can also store and give [the tokens of each day](#read-the-tokens-of-each-day), but nothing sends them yet. Its page shows the newest readings of each machine, their last 5 minutes as a graph, the model servers with their loaded models, the sums with their cost, the alerts, the programs that use the most, and where each reading comes from and how old it is. A terminal shows the state [in one line](#in-the-terminal), also [in tmux and Claude Code](#in-tmux-and-claude-code), and [all machines live](#watch-live) with the same graphs and programs, and with the loaded models of each machine.
 
 Linux collectors, adapters for llama.cpp, vLLM and oMLX, and the speed of model servers follow. Other planned work includes optional local inference routing, vendor API spending and estimates of the electricity cost per million tokens where measured power and throughput are available. The standalone agent has no provider or account integration. Planned subscription readings would use documented Claude Code and Codex interfaces. A versioned API for optional consumers is planned for M5.
 

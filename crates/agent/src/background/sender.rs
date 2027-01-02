@@ -308,7 +308,7 @@ impl<S: System> Sender<S> {
 
 /// Connects only to a hub on this computer, or to one in the Tailscale network in which this
 /// machine paired. Another network can use the same addresses, and it must not get the token.
-fn connect<S: System>(system: &mut S, pairing: &Pairing) -> Result<S::Connection, Failure> {
+pub fn connect<S: System>(system: &mut S, pairing: &Pairing) -> Result<S::Connection, Failure> {
     let hub = *pairing.hub.ip();
     if in_tailscale_range(hub) {
         let own = system.own_tailscale();

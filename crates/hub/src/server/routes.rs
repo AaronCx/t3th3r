@@ -12,7 +12,8 @@ use super::stream::Events;
 use crate::fleet::write_facts;
 use crate::history::{self, Question};
 use crate::ingest::store;
-use crate::pairing::{Pairing, hash, is_valid, node, pair, pair_viewer, viewer};
+use crate::pairing::{self, Pairing, hash, is_valid, node, pair, pair_viewer, viewer};
+use crate::usage::{self, Refused};
 use axum::Router;
 use axum::body::{Body, Bytes, HttpBody};
 use axum::extract::rejection::PathRejection;
@@ -33,8 +34,10 @@ use std::net::SocketAddr;
 use std::pin::Pin;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
-use t3th3r_proto::api::{Devices, History, OneDevice};
-use t3th3r_proto::v2::{Ingest, PairRequest, Paired, Problem, ReadError, Stored, unix_ms};
+use t3th3r_proto::api::{Devices, History, OneDevice, Usage};
+use t3th3r_proto::v2::{
+    Ingest, PairRequest, Paired, Problem, ReadError, Stored, UsageReport, unix_ms,
+};
 use tokio::time::timeout;
 
 /// The longest time for one request.
@@ -66,6 +69,8 @@ const NOT_FOUND: Refusal = Refusal(StatusCode::NOT_FOUND, "not_found");
 const WRONG_METHOD: Refusal = Refusal(StatusCode::METHOD_NOT_ALLOWED, "wrong_method");
 const TOO_SLOW: Refusal = Refusal(StatusCode::REQUEST_TIMEOUT, "too_slow");
 const TOO_LARGE: Refusal = Refusal(StatusCode::PAYLOAD_TOO_LARGE, "too_large");
+const OTHER_MACHINE: Refusal = Refusal(StatusCode::CONFLICT, "other_machine");
+const OTHER_ACCOUNT: Refusal = Refusal(StatusCode::CONFLICT, "other_account");
 const NOT_JSON: Refusal = Refusal(StatusCode::UNSUPPORTED_MEDIA_TYPE, "not_json");
 const WRONG_HOST: Refusal = Refusal(StatusCode::MISDIRECTED_REQUEST, "wrong_host");
 const FAILED: Refusal = Refusal(StatusCode::INTERNAL_SERVER_ERROR, "failed");
@@ -104,6 +109,15 @@ impl From<ReadError> for Refusal {
     }
 }
 
+impl From<Refused> for Refusal {
+    fn from(refused: Refused) -> Self {
+        match refused {
+            Refused::OtherMachine => OTHER_MACHINE,
+            Refused::OtherAccount => OTHER_ACCOUNT,
+        }
+    }
+}
+
 fn json(status: StatusCode, body: &impl serde::Serialize) -> Response {
     let body = serde_json::to_vec(body).expect("the answers are plain JSON");
     (status, [(CONTENT_TYPE, JSON)], body).into_response()
@@ -131,6 +145,7 @@ pub fn routes(caller: Caller) -> Router {
         .route("/v1/devices/{id}", get(device))
         .route("/v1/history", get(history))
         .route("/v1/stream", get(stream))
+        .route("/v1/usage/days", get(usage_days))
         .route("/v1/pair/viewer", post(pair_browser));
     let html = async |headers: HeaderMap| HTML.answer(&headers);
     let script = async |headers: HeaderMap| SCRIPT.answer(&headers);
@@ -146,6 +161,7 @@ pub fn routes(caller: Caller) -> Router {
         .route("/icon.png", get(icon))
         .route("/v1/pair", post(pair_machine))
         .route("/v1/ingest", post(ingest))
+        .route("/v1/ingest/usage", post(ingest_usage))
         .merge(for_viewers.clone())
         .nest("/t3th3r", for_viewers)
         .fallback(async || NOT_FOUND)
@@ -428,6 +444,47 @@ async fn history(
     hub.with_history(queue, read).await
 }
 
+/// The tokens of each day in the last 53 weeks
+///
+/// For a picture with one square for each day, and one column for each week from Sunday to Saturday. The last column
+/// ends today, so it can be shorter. It has all sources together, and each of them alone.
+///
+/// - **A day without a number is not a 0.** It is not in `days`, or the source is not in its day.
+/// - **A number is exact only if nobody is `missing`.** Otherwise it is at least that much. This goes also for the
+///   days before somebody has switched a source on: Codex can have a year at once, Claude Code only its last weeks.
+/// - **Days change only once a day,** so nobody has to ask more often than every few minutes.
+/// - With `Accept-Encoding: gzip` the answer is compressed. A full year then has about 20 KB instead of 80.
+#[cfg_attr(test, utoipa::path(
+    get,
+    path = "/v1/usage/days",
+    responses(
+        (status = 200, description = "What is known about this time", body = Usage),
+        (status = 401, description = "No token, or it is not valid", body = Problem),
+    ),
+))]
+async fn usage_days(State(caller): State<Caller>, headers: HeaderMap) -> Result<Response, Refusal> {
+    let token = viewer_token(&caller, &headers).await?;
+    let is_own = caller.is_own(&token);
+    let is_gzip = gzip::is_wanted(&headers);
+    let Caller { hub, peer, .. } = caller;
+    let queue = hash(&token);
+    let read = move |db: &mut Connection| {
+        // It can have waited, so the token can be gone by now.
+        if !is_own {
+            viewer(db, vec![token], peer.ip())?.ok_or(UNAUTHORIZED)?;
+        }
+        let year: Usage = usage::year(db, unix_ms())?;
+        let text = serde_json::to_string(&year).expect("the answers are plain JSON");
+        let kind = [(CONTENT_TYPE, JSON)];
+        Ok(if is_gzip {
+            (gzip::HEADER, kind, gzip::whole(&text)).into_response()
+        } else {
+            (kind, text).into_response()
+        })
+    };
+    hub.with_history(queue, read).await
+}
+
 /// All machines with their newest readings, again each second
 ///
 /// Server-sent events, as the HTML standard describes them. A browser reads them with `EventSource`.
@@ -525,17 +582,26 @@ async fn browser_token(caller: &Caller, headers: &HeaderMap) -> Result<String, R
     caller.hub.with_db(find).await?.ok_or(UNAUTHORIZED)
 }
 
-async fn ingest(State(caller): State<Caller>, request: Request) -> Result<Response, Refusal> {
-    let Caller { hub, peer, .. } = caller;
-    // The header has just arrived. The body can take longer.
-    let arrived = hub.now();
+/// The token of the machine that sends this request, its row and the body.
+async fn from_machine(
+    caller: &Caller,
+    request: Request,
+) -> Result<(String, i64, Vec<u8>), Refusal> {
     check_type(request.headers())?;
     let token = token(request.headers()).ok_or(UNAUTHORIZED)?;
-    let find = move |db: &Connection| node(db, &token, peer.ip())?.ok_or(UNAUTHORIZED);
     // Without a good token the hub does not take the body.
-    let early = find.clone();
-    let node = hub.with_db(move |db| early(db)).await?;
+    let (early, address) = (token.clone(), caller.peer.ip());
+    let find = move |db: &mut Connection| node(db, &early, address);
+    let node = caller.hub.with_db(find).await?.ok_or(UNAUTHORIZED)?;
     let body = read(request.into_body(), MAX_INGEST).await?;
+    Ok((token, node, body))
+}
+
+async fn ingest(State(caller): State<Caller>, request: Request) -> Result<Response, Refusal> {
+    // The header has just arrived. The body can take longer.
+    let arrived = caller.hub.now();
+    let (token, node, body) = from_machine(&caller, request).await?;
+    let Caller { hub, peer, .. } = caller;
     // A bad body can take a tenth of a second and 17 MB. So the hub also reads it inside a call to
     // the database, because there is only one at a time.
     let own = hub.clone();
@@ -546,7 +612,7 @@ async fn ingest(State(caller): State<Caller>, request: Request) -> Result<Respon
             }
         })?;
         // The token can be gone by now.
-        let node = find(db)?;
+        let node = pairing::node(db, &token, peer.ip())?.ok_or(UNAUTHORIZED)?;
         let stored = store(db, node, arrived.unix_ms, &ingest);
         // Also after an error, so that a full disk does not make a machine look offline.
         let facts = own.with_fleet(|fleet| {
@@ -574,6 +640,22 @@ async fn ingest(State(caller): State<Caller>, request: Request) -> Result<Respon
     hub.log.count("rejected buckets={}", rejected, now);
     hub.log.count("dropped series={}", lost.series, now);
     Ok(json(StatusCode::OK, &Stored { rejected }))
+}
+
+/// The tokens of whole days.
+async fn ingest_usage(State(caller): State<Caller>, request: Request) -> Result<Response, Refusal> {
+    let (token, _, body) = from_machine(&caller, request).await?;
+    let Caller { hub, peer, .. } = caller;
+    let read_and_store = move |db: &mut _| -> Result<_, Refusal> {
+        let report = UsageReport::read(&body)?;
+        // The token can be gone by now.
+        let node = pairing::node(db, &token, peer.ip())?.ok_or(UNAUTHORIZED)?;
+        Ok(usage::store(db, node, unix_ms(), &report)??)
+    };
+    let stored = hub.with_db(read_and_store).await?;
+    hub.log
+        .count("rejected usage_days={}", stored.rejected, Instant::now());
+    Ok(json(StatusCode::OK, &stored))
 }
 
 /// A foreign page cannot send this type without asking the hub first.

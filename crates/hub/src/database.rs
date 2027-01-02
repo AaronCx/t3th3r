@@ -1,14 +1,21 @@
 //! The file with the history of all machines. The functions block, and none of them reads a clock.
 
+use crate::history::energy::date_at;
+use crate::usage::{MAX_AGE, remember};
 pub use rusqlite::Connection;
 use rusqlite::{OpenFlags, OptionalExtension, TransactionBehavior};
 use std::fs;
 use std::path::Path;
 use std::time::Duration;
+use t3th3r_proto::date::Date;
 
 /// Step 1 makes version 1 out of an empty file, step 2 makes version 2, and so on. Never change a
 /// step that was in use.
-const STEPS: [&str; 2] = [include_str!("schema-1.sql"), include_str!("schema-2.sql")];
+const STEPS: [&str; 3] = [
+    include_str!("schema-1.sql"),
+    include_str!("schema-2.sql"),
+    include_str!("schema-3.sql"),
+];
 
 /// So long the hub waits for a command. Its agents wait too.
 const PATIENCE: Duration = Duration::from_secs(5);
@@ -100,6 +107,8 @@ fn connect(file: &Path) -> rusqlite::Result<Connection> {
     db.pragma_update(None, "synchronous", "FULL")?;
     // On a Mac only this reaches the disk itself. The other systems ignore it.
     db.pragma_update(None, "fullfsync", true)?;
+    // Otherwise the free part of a page can keep old rows, also those that somebody forgets. It costs no more writing.
+    db.pragma_update(None, "secure_delete", "FAST")?;
     Ok(db)
 }
 
@@ -130,9 +139,10 @@ pub(crate) fn set_port(db: &Connection, port: u16) -> rusqlite::Result<()> {
 }
 
 /// Deletes what is too old. The hub does this at its start and every hour. One pass takes at most
-/// the two oldest hours of each table. That is enough to catch up after a break, and a wrong clock
-/// cannot delete the whole history at once.
+/// the two oldest hours of each table, and the two oldest days of the tokens. That is enough to catch
+/// up after a break, and a wrong clock cannot delete the whole history at once.
 pub fn delete_old(db: &Connection, now_unix_ms: u64) -> rusqlite::Result<()> {
+    remember(db, now_unix_ms)?;
     let now = (now_unix_ms / 1_000) as i64;
     // A bucket can arrive when it is 7 days old. Its key stays longer, so that a repeat of it is
     // still known and does not count twice.
@@ -141,6 +151,10 @@ pub fn delete_old(db: &Connection, now_unix_ms: u64) -> rusqlite::Result<()> {
             format!("DELETE FROM {table} WHERE t < ?1 AND t < (SELECT min(t) FROM {table}) + 7200");
         db.execute(&delete, [now - days * 86_400])?;
     }
+    let delete = "DELETE FROM token_days WHERE day < ?1
+                  AND day < (SELECT date(min(day), '+2 days') FROM token_days)";
+    let Date(today) = date_at(db, now_unix_ms)?;
+    db.execute(delete, [Date(today - MAX_AGE).to_string()])?;
     Ok(())
 }
 

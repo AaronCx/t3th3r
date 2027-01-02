@@ -7,3 +7,4 @@ pub mod ingest;
 pub mod pairing;
 pub mod price;
 pub mod server;
+pub mod usage;

@@ -1,7 +1,9 @@
 //! Compares `docs/openapi.json` with the code. `UPDATE_OPENAPI=1` writes the file anew.
 
 use super::Hub;
-use super::routes::{__path_device, __path_devices, __path_history, __path_stream, Caller, routes};
+use super::routes::{
+    __path_device, __path_devices, __path_history, __path_stream, __path_usage_days, Caller, routes,
+};
 use crate::database::in_file;
 use crate::fleet::known;
 use crate::pairing::{Pairing, new_code, new_viewer_code, pair, pair_viewer};
@@ -35,7 +37,7 @@ use utoipa::{Modify, OpenApi};
             error without a body.",
         license(name = "MIT"),
     ),
-    paths(devices, device, history, stream),
+    paths(devices, device, history, stream, usage_days),
     security(("token" = [])),
     modifiers(&Token),
 )]
@@ -149,5 +151,5 @@ fn the_hub_has_every_path_of_the_file() {
             }
         }
     }
-    assert_eq!(asked, 4);
+    assert_eq!(asked, 5);
 }
